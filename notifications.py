@@ -4,8 +4,6 @@ from email.utils import parsedate_to_datetime
 import hashlib
 import json
 import os
-import shutil
-import subprocess
 import sys
 import threading
 from urllib.error import HTTPError, URLError
@@ -13,6 +11,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 import re
 import contributions
+import mac_alerts
 
 
 def now():
@@ -43,8 +42,9 @@ def init_db(con):
         CREATE INDEX IF NOT EXISTS notifications_updated ON notifications(updated_at DESC);
     ''')
     for key, value in {'notifications_enabled': True, 'notification_interval': 60,
-                       'desktop_notifications': True}.items():
+                       'desktop_notifications': True, 'desktop_alert_mode': 'persistent'}.items():
         con.execute('INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)', (key, json.dumps(value)))
+    mac_alerts.init_db(con)
 
 
 class APIError(RuntimeError):
@@ -113,20 +113,6 @@ class Client:
         raise APIError('Notification history is too large to read in one check; the previous checkpoint was preserved.')
 
 
-def desktop_alert(items):
-    if not items or sys.platform != 'darwin' or not shutil.which('osascript'):
-        return
-    title = 'GitHub Workdesk'
-    message = (f"{items[0]['repo']} · {items[0]['title']}" if len(items) == 1
-               else f'{len(items)} new GitHub updates. Open your Workdesk notification inbox.')
-    # Pass untrusted text as argv, never as executable AppleScript source.
-    script = 'on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run'
-    try:
-        subprocess.run(['osascript', '-e', script, title, message[:240]], capture_output=True, timeout=12)
-    except (OSError, subprocess.TimeoutExpired):
-        pass  # The durable inbox remains available if OS delivery is unavailable.
-
-
 def normalize(raw):
     subject = raw.get('subject') or {}
     updated = raw['updated_at']
@@ -144,9 +130,10 @@ def normalize(raw):
 
 
 class Monitor:
-    def __init__(self, db_conn, token_provider):
+    def __init__(self, db_conn, token_provider, mac_delivery=lambda: False):
         self.db_conn = db_conn
         self.token_provider = token_provider
+        self.mac_delivery = mac_delivery
         self.lock = threading.Lock()
         self.stop = threading.Event()
 
@@ -243,8 +230,8 @@ class Monitor:
                             (username, stamp(now()), stamp(now() + timedelta(seconds=max(opts['notification_interval'], client.interval, follow_delay))),
                              '; '.join(follow_errors) if follow_errors else None))
                 current_opts = self.settings(con)
-            if current_opts['notifications_enabled'] and current_opts['desktop_notifications']:
-                desktop_alert(alerts)
+                if self.mac_delivery() and current_opts['notifications_enabled'] and current_opts['desktop_notifications']:
+                    mac_alerts.enqueue(con, alerts, username, current_opts['desktop_alert_mode'])
             return {'status': 'success', 'new': len(alerts)}
         except Exception as exc:
             if not claimed:
@@ -288,6 +275,8 @@ class Monitor:
         while not self.stop.is_set():
             try:
                 self.poll()
+                if self.mac_delivery():
+                    mac_alerts.show_pending(self.db_conn)
             except Exception as exc:
                 print('Notification monitor:', exc, file=sys.stderr)
             self.stop.wait(5)

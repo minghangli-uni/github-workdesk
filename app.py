@@ -29,6 +29,7 @@ from urllib.error import HTTPError, URLError
 import uuid
 import webbrowser
 import notifications
+import mac_alerts
 import contributions
 import sync_diagnostics
 import local_backups
@@ -182,7 +183,8 @@ def github_token():
     return proc.stdout.strip()
 
 
-NOTIFICATIONS = notifications.Monitor(db_conn, github_token)
+NOTIFICATIONS = notifications.Monitor(db_conn, github_token,
+    mac_delivery=lambda: sys.platform == 'darwin' and HOSTED_TOKEN_PROVIDER is None)
 BACKUPS = local_backups.Backups(db_conn, default_data_dir)
 
 
@@ -448,20 +450,21 @@ def sync_github(client=None):
 
 
 def scheduled_notification(result=None, error=None):
-    if sys.platform != 'darwin' or not shutil.which('osascript'):
+    if sys.platform != 'darwin':
         return
     if error:
-        title, message = APP_NAME + ' · Sync failed', str(error)[:160]
+        title, detail = 'Daily sync failed', str(error)
     else:
         c = result['counts']
-        title = APP_NAME + ' · Daily refresh'
-        message = f'{c["reviews"]} reviews · {c["open_prs"]} open PRs · {c["issues"]} issues · {c["manual_open"]} tasks'
-    # No shell interpolation. AppleScript safely encodes strings via json escapes.
-    script = f'display notification {json.dumps(message)} with title {json.dumps(title)}'
-    try:
-        subprocess.run(['osascript', '-e', script], capture_output=True, timeout=12)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
+        title = 'Daily Workdesk refresh'
+        detail = f'{c["reviews"]} reviews · {c["open_prs"]} open PRs · {c["issues"]} issues · {c["manual_open"]} tasks'
+    with db_conn() as con:
+        opts = get_settings(con)
+        if not opts['desktop_notifications']:
+            return
+        mac_alerts.enqueue(con, [{'title': title, 'repo': detail, 'url': 'http://127.0.0.1:8765/',
+                                  'updated_at': utcnow()}], '', opts['desktop_alert_mode'])
+    mac_alerts.show_pending(db_conn)
 
 
 def agent_path():
@@ -689,7 +692,9 @@ def dashboard(filters):
                 'repositories': repo_values, 'settings': settings, 'sync': SYNC_STATE.copy(),
                 'summary': summary_counts(con), 'reminder': reminder_info(),
                 'data_dir': str(default_data_dir()), 'platform': sys.platform,
-                'notification_watcher': watcher_path().exists(), 'contributions': contributions.snapshot(con),
+                'notification_watcher': watcher_path().exists(),
+                'desktop_alert_error': mac_alerts.error(default_data_dir()) if sys.platform == 'darwin' else '',
+                'contributions': contributions.snapshot(con),
                 'storage': BACKUPS.info() if HOSTED_TOKEN_PROVIDER is None else None}
 
 
@@ -876,6 +881,11 @@ class WorkdeskAPI:
                             if not isinstance(p[key], bool):
                                 raise ValueError(f'{key} must be true or false')
                             con.execute('UPDATE settings SET value=? WHERE key=?', (json.dumps(p[key]), key))
+                    if 'desktop_alert_mode' in p:
+                        mode = p['desktop_alert_mode']
+                        if mode not in mac_alerts.MODES:
+                            raise ValueError('Choose a valid Mac alert display mode.')
+                        con.execute("UPDATE settings SET value=? WHERE key='desktop_alert_mode'", (json.dumps(mode),))
                     if 'notification_interval' in p:
                         interval = p['notification_interval']
                         if type(interval) is not int or not 60 <= interval <= 3600:
@@ -984,6 +994,8 @@ def main():
         BACKUPS.maybe_create()
     if args.command == 'check-notifications':
         result = NOTIFICATIONS.poll()
+        if NOTIFICATIONS.mac_delivery():
+            mac_alerts.show_pending(db_conn)
         print(json.dumps(result))
         return 1 if result['status'] == 'error' else 0
     if args.command == 'install-notifications':

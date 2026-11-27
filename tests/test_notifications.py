@@ -46,9 +46,11 @@ class TestNotifications(unittest.TestCase):
         self.clock = datetime(2026, 11, 10, 0, 1, tzinfo=timezone.utc)
         clock = patch.object(n, 'now', side_effect=lambda: self.clock)
         clock.start(); self.addCleanup(clock.stop)
-        alert = patch.object(n, 'desktop_alert')
-        self.alert = alert.start(); self.addCleanup(alert.stop)
-        self.monitor = n.Monitor(app.db_conn, lambda: 'test-token')
+        self.monitor = n.Monitor(app.db_conn, lambda: 'test-token', mac_delivery=lambda: True)
+
+    def cards(self):
+        with app.db_conn() as con:
+            return [dict(row) for row in con.execute('SELECT * FROM visible_mac_alerts ORDER BY id DESC')]
 
     def advance(self, seconds=120):
         self.clock += timedelta(seconds=seconds)
@@ -61,11 +63,11 @@ class TestNotifications(unittest.TestCase):
         client = FakeClient([thread()])
         self.assertEqual(self.monitor.poll(client)['new'], 0)
         self.assertEqual(self.monitor.snapshot()['unread'], 1)
-        self.assertEqual(self.alert.call_args.args[0], [])
+        self.assertEqual(self.cards(), [])
         self.advance()
         client.items = [thread(), thread('2')]
         self.assertEqual(self.monitor.poll(client)['new'], 1)
-        self.assertEqual(len(self.alert.call_args.args[0]), 1)
+        self.assertEqual(len(self.cards()), 1)
         self.advance()
         # Simulate an app restart: deduplication must live in SQLite.
         other = n.Monitor(app.db_conn, lambda: 'test-token')
@@ -80,6 +82,31 @@ class TestNotifications(unittest.TestCase):
         # Marking the old revision read cannot consume a new reply.
         other.mark_read({'username': 'sample-user', 'items': old})
         self.assertEqual(other.snapshot()['unread'], 1)
+
+    def test_new_versions_stack_above_old_cards_and_capture_their_display_mode(self):
+        self.monitor.poll(FakeClient())
+        self.advance()
+        self.monitor.poll(FakeClient([thread(updated='2026-11-10T00:02:00Z')]))
+        self.setting('desktop_alert_mode', 'brief')
+        self.advance()
+        self.monitor.poll(FakeClient([thread(updated='2026-11-10T00:04:00Z')]))
+        cards = self.cards()
+        self.assertEqual([card['mode'] for card in cards], ['brief', 'persistent'])
+        self.assertEqual([card['url'] for card in cards], ['https://github.com/example/demo/pull/42'] * 2)
+        with app.db_conn() as con:
+            con.execute('DELETE FROM mac_alerts WHERE id=?', (cards[0]['id'],))
+        self.assertEqual(self.cards(), cards[1:])
+        self.assertEqual(self.monitor.snapshot()['unread'], 1)
+
+    def test_other_accounts_cards_stay_private_and_are_retained(self):
+        self.monitor.poll(FakeClient([], 'alice'))
+        self.advance()
+        self.monitor.poll(FakeClient([thread()], 'alice'))
+        self.advance()
+        self.monitor.poll(FakeClient([], 'bob'))
+        self.assertEqual(self.cards(), [])
+        self.setting('github_username', 'alice')
+        self.assertEqual(len(self.cards()), 1)
 
     def test_disabled_and_not_due_never_contact_github(self):
         self.setting('notifications_enabled', False)
@@ -130,11 +157,11 @@ class TestNotifications(unittest.TestCase):
 
     def test_desktop_disabled_still_collects_inbox(self):
         self.monitor.poll(FakeClient())
-        self.alert.reset_mock()
         self.setting('desktop_notifications', False)
         self.advance()
         self.monitor.poll(FakeClient([thread()]))
-        self.alert.assert_not_called()
+        with app.db_conn() as con:
+            self.assertEqual(con.execute('SELECT count(*) FROM mac_alerts').fetchone()[0], 0)
         self.assertEqual(self.monitor.snapshot()['unread'], 1)
 
     def test_cross_process_lock_does_not_duplicate_or_skip_updates(self):
@@ -195,14 +222,10 @@ class TestNotificationAPI(unittest.TestCase):
         self.assertEqual(caught.exception.delay, 900)
         self.assertIn('fine-grained tokens', str(caught.exception))
 
-    def test_safe_link_and_native_notification_arguments(self):
-        payload = thread(subject={'title':'Untrusted " text \\ end run', 'type':'Issue', 'url':'javascript:alert(1)'})
-        item = n.normalize(payload)
-        self.assertEqual(item['url'], 'https://github.com/notifications')
-        with patch.object(n.sys, 'platform', 'darwin'), patch.object(n.shutil, 'which', return_value='/usr/bin/osascript'), patch.object(n.subprocess, 'run') as run:
-            n.desktop_alert([item])
-        self.assertNotIn(item['title'], run.call_args.args[0][2])
-        self.assertIn(item['title'], run.call_args.args[0][-1])
+    def test_safe_github_links(self):
+        payload = thread(subject={'title':'Untrusted " text', 'type':'Issue', 'url':'javascript:alert(1)'})
+        self.assertEqual(n.normalize(payload)['url'], 'https://github.com/notifications')
+        self.assertEqual(n.normalize(thread())['url'], 'https://github.com/example/demo/pull/42')
 
     def test_watcher_configuration_contains_no_token(self):
         import plistlib

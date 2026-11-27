@@ -212,10 +212,11 @@ class TestContributions(unittest.TestCase):
         client=Mock(interval=60)
         client.get.side_effect=lambda route: (PROFILE,{}) if route=='/user' else (pr(),{})
         client.fetch.return_value=([],{})
-        monitor=n.Monitor(app.db_conn,lambda:'test-token')
-        with patch.object(n,'desktop_alert') as alert:
-            self.assertEqual(monitor.poll(client)['new'],1)
-            self.assertEqual(len(alert.call_args.args[0]),1)
+        monitor=n.Monitor(app.db_conn,lambda:'test-token',mac_delivery=lambda: True)
+        self.assertEqual(monitor.poll(client)['new'],1)
+        with app.db_conn() as con:
+            self.assertEqual(con.execute('SELECT url FROM visible_mac_alerts').fetchone()[0],
+                             f'https://github.com/{REPO}/pull/1')
         with app.db_conn() as con:
             con.execute('UPDATE notification_monitor SET next_check=NULL')
         self.assertEqual(monitor.poll(client)['new'],0)
@@ -233,8 +234,7 @@ class TestContributions(unittest.TestCase):
         client.get.side_effect=get
         client.fetch.return_value=([{'id':'42','updated_at':DATE,'unread':True,'reason':'mention','repository':{'full_name':REPO},'subject':{'title':'Another conversation','type':'Issue','url':f'https://api.github.com/repos/{REPO}/issues/99'}}],{})
         monitor=n.Monitor(app.db_conn,lambda:'test-token')
-        with patch.object(n,'desktop_alert'):
-            self.assertEqual(monitor.poll(client)['new'],1)
+        self.assertEqual(monitor.poll(client)['new'],1)
         self.assertEqual(monitor.snapshot()['unread'],1)
         self.assertIn('no longer accessible',monitor.snapshot()['status']['error'])
 
@@ -248,11 +248,10 @@ class TestContributions(unittest.TestCase):
         client.get.side_effect=lambda route:(PROFILE,{}) if route=='/user' else (pr(),{})
         client.fetch.return_value=([],{})
         monitor=n.Monitor(app.db_conn,lambda:'test-token')
-        with patch.object(n,'desktop_alert'):
-            self.assertEqual(monitor.poll(client)['new'],1)
-            with app.db_conn() as con:con.execute('UPDATE notification_monitor SET next_check=NULL')
-            client.fetch.return_value=([{'id':'42','updated_at':DATE,'unread':True,'reason':'mention','repository':{'full_name':REPO},'subject':{'title':'Shared feature','type':'PullRequest','url':f'https://api.github.com/repos/{REPO}/pulls/1','latest_comment_url':'https://api.github.com/comments/42'}}],{})
-            self.assertEqual(monitor.poll(client)['new'],0)
+        self.assertEqual(monitor.poll(client)['new'],1)
+        with app.db_conn() as con:con.execute('UPDATE notification_monitor SET next_check=NULL')
+        client.fetch.return_value=([{'id':'42','updated_at':DATE,'unread':True,'reason':'mention','repository':{'full_name':REPO},'subject':{'title':'Shared feature','type':'PullRequest','url':f'https://api.github.com/repos/{REPO}/pulls/1','latest_comment_url':'https://api.github.com/comments/42'}}],{})
+        self.assertEqual(monitor.poll(client)['new'],0)
         self.assertEqual(len(monitor.snapshot()['items']),1)
 
     def test_settings_validation(self):

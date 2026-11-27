@@ -75,6 +75,8 @@ SOURCE_FILES=(
   start.command
   app.py
   notifications.py
+  mac_alerts.py
+  macos/NotificationPanel.swift
   contributions.py
   sync_diagnostics.py
   local_backups.py

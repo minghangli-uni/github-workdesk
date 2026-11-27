@@ -3,6 +3,7 @@
 !requirements-cloud.txt
 !app.py
 !notifications.py
+!mac_alerts.py
 !contributions.py
 !sync_diagnostics.py
 !local_backups.py
