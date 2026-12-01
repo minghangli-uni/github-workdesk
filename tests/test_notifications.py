@@ -89,14 +89,52 @@ class TestNotifications(unittest.TestCase):
         self.monitor.poll(FakeClient([thread(updated='2026-11-10T00:02:00Z')]))
         self.setting('desktop_alert_mode', 'brief')
         self.advance()
-        self.monitor.poll(FakeClient([thread(updated='2026-11-10T00:04:00Z')]))
+        self.monitor.poll(FakeClient([thread(updated='2026-11-10T00:04:00Z', reason='review_requested')]))
         cards = self.cards()
         self.assertEqual([card['mode'] for card in cards], ['brief', 'persistent'])
         self.assertEqual([card['url'] for card in cards], ['https://github.com/example/demo/pull/42'] * 2)
+        self.assertEqual([card['reason'] for card in cards], ['review_requested', 'mention'])
+        self.assertEqual([card['updated_at'] for card in cards], ['2026-11-10T00:04:00Z', '2026-11-10T00:02:00Z'])
+        self.assertEqual([card['kind'] for card in cards], ['PullRequest', 'PullRequest'])
         with app.db_conn() as con:
             con.execute('DELETE FROM mac_alerts WHERE id=?', (cards[0]['id'],))
         self.assertEqual(self.cards(), cards[1:])
         self.assertEqual(self.monitor.snapshot()['unread'], 1)
+
+    def test_legacy_mac_cards_survive_the_metadata_upgrade(self):
+        with app.db_conn() as con:
+            con.executescript("""
+                DROP TABLE mac_alerts;
+                CREATE TABLE mac_alerts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL,
+                    title TEXT NOT NULL, detail TEXT NOT NULL, url TEXT NOT NULL, mode TEXT NOT NULL
+                );
+                INSERT INTO mac_alerts VALUES (
+                    7, '', 'Earlier notification', 'example/demo', 'https://github.com/example/demo/issues/42', 'persistent'
+                );
+            """)
+        app.init_db()
+        app.init_db()
+        self.assertEqual(self.cards(), [{
+            'id': 7, 'username': '', 'title': 'Earlier notification', 'detail': 'example/demo',
+            'url': 'https://github.com/example/demo/issues/42', 'mode': 'persistent',
+            'reason': '', 'kind': '', 'updated_at': '',
+        }])
+
+    def test_followed_pr_keeps_github_reason_when_both_sources_arrive_together(self):
+        self.monitor.poll(FakeClient())
+        for minute, reason in enumerate(('mention', 'team_mention', 'review_requested'), start=2):
+            with self.subTest(reason=reason):
+                self.advance()
+                updated = f'2026-11-10T00:{minute:02}:00Z'
+                native = thread(updated=updated, reason=reason)
+                follow = thread('workdesk:pr:42', updated=updated, reason='contribution')
+                followed = ([('pr:42', updated, follow)], [], 0,
+                            {'https://github.com/example/demo/pull/42': 'workdesk:pr:42'})
+                with patch.object(n.contributions, 'followed_updates', return_value=followed):
+                    self.assertEqual(self.monitor.poll(FakeClient([native]))['new'], 1)
+                self.assertEqual(self.cards()[0]['reason'], reason)
+                self.assertEqual([item['reason'] for item in self.monitor.snapshot()['items']], [reason])
 
     def test_other_accounts_cards_stay_private_and_are_retained(self):
         self.monitor.poll(FakeClient([], 'alice'))
@@ -139,6 +177,44 @@ class TestNotifications(unittest.TestCase):
         self.assertEqual(self.monitor.poll(client)['new'], 1)
         self.assertEqual(client.accounts[0]['cursor'], '2026-11-10T00:01:00Z')
         self.assertIsNone(self.monitor.snapshot()['status']['error'])
+
+    def test_login_warning_is_persistent_once_and_retry_recovers_early(self):
+        self.monitor.poll(FakeClient())
+        self.advance()
+        self.setting('desktop_alert_mode', 'brief')
+        self.monitor.token_provider = Mock(side_effect=n.LoginRequired(n.LOGIN_MESSAGE))
+        self.assertEqual(self.monitor.poll()['status'], 'error')
+        status = self.monitor.snapshot()['status']
+        self.assertEqual(status['error_code'], 'login')
+        self.assertEqual(status['next_check'], n.stamp(self.clock + timedelta(seconds=120)))
+        self.assertEqual([(card['reason'], card['mode']) for card in self.cards()],
+                         [('notification_check_failed', 'persistent')])
+        self.assertEqual(self.monitor.poll(retry=True)['status'], 'waiting')
+        self.advance(15)
+        self.assertEqual(self.monitor.poll(retry=True)['status'], 'error')
+        self.assertEqual(len(self.cards()), 1)
+        self.advance(15)
+        self.assertEqual(self.monitor.poll(FakeClient([thread('2')]), retry=True)['new'], 1)
+        self.assertEqual([card['reason'] for card in self.cards()], ['mention'])
+        self.assertEqual(self.monitor.snapshot()['status']['last_new_count'], 1)
+        self.assertIsNone(self.monitor.snapshot()['status']['error_code'])
+
+    def test_manual_retry_respects_server_limits_but_can_skip_local_interval(self):
+        self.setting('notification_interval', 600)
+        client = FakeClient()
+        self.monitor.poll(client)
+        denied = Mock()
+        self.advance(59)
+        self.assertEqual(self.monitor.poll(denied, retry=True)['status'], 'waiting')
+        denied.get.assert_not_called()
+        self.advance(1)
+        client.fetch = Mock(side_effect=n.APIError('Rate limited', 900))
+        self.assertEqual(self.monitor.poll(client, retry=True)['status'], 'error')
+        self.advance(899)
+        self.assertEqual(self.monitor.poll(denied, retry=True)['status'], 'waiting')
+        denied.get.assert_not_called()
+        self.advance(1)
+        self.assertEqual(self.monitor.poll(FakeClient(), retry=True)['status'], 'success')
 
     def test_accounts_have_independent_baselines_and_inboxes(self):
         self.monitor.poll(FakeClient([thread()], 'alice'))

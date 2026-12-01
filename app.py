@@ -179,7 +179,7 @@ def github_token():
     proc = subprocess.run(['gh', 'auth', 'token', '--hostname', 'github.com'],
                           capture_output=True, text=True, timeout=25)
     if proc.returncode or not proc.stdout.strip():
-        raise RuntimeError('GitHub authentication is missing. Run: gh auth login')
+        raise notifications.LoginRequired(notifications.LOGIN_MESSAGE)
     return proc.stdout.strip()
 
 
@@ -463,6 +463,7 @@ def scheduled_notification(result=None, error=None):
         if not opts['desktop_notifications']:
             return
         mac_alerts.enqueue(con, [{'title': title, 'repo': detail, 'url': 'http://127.0.0.1:8765/',
+                                  'reason': 'sync_failed' if error else 'daily_sync',
                                   'updated_at': utcnow()}], '', opts['desktop_alert_mode'])
     mac_alerts.show_pending(db_conn)
 
@@ -960,11 +961,15 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
         return super().do_GET()
 
     def do_POST(self):
-        if urlparse(self.path).path == '/api/phone-access':
+        path = urlparse(self.path).path
+        if path in ('/api/phone-access', '/api/notifications/check'):
             if not self.allowed_host():
                 return self.send_json({'error': 'Only localhost requests are accepted'}, 403)
             try:
-                return self.send_json(PHONE_ACCESS.change(self.read_payload().get('action')))
+                payload = self.read_payload()
+                if path == '/api/notifications/check':
+                    return self.send_json(NOTIFICATIONS.poll(retry=True))
+                return self.send_json(PHONE_ACCESS.change(payload.get('action')))
             except Exception as exc:
                 return self.handle_error(exc)
         return super().do_POST()
@@ -979,8 +984,11 @@ def main():
     ap.add_argument('--port', type=int, default=8765)
     ap.add_argument('--time', default='09:00')
     ap.add_argument('--notify', action='store_true')
+    ap.add_argument('--retry', action='store_true', help='For check-notifications: skip local waiting time when safe.')
     ap.add_argument('--no-browser', action='store_true')
     args = ap.parse_args()
+    if args.retry and args.command != 'check-notifications':
+        ap.error('--retry is only supported with check-notifications')
     init_db()
     if args.command == 'backup':
         try:
@@ -993,7 +1001,7 @@ def main():
     if args.command in ('serve', 'sync', 'check-notifications'):
         BACKUPS.maybe_create()
     if args.command == 'check-notifications':
-        result = NOTIFICATIONS.poll()
+        result = NOTIFICATIONS.poll(retry=args.retry)
         if NOTIFICATIONS.mac_delivery():
             mac_alerts.show_pending(db_conn)
         print(json.dumps(result))

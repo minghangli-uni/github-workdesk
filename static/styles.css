@@ -142,6 +142,9 @@ html[data-theme] :is(.nav-item,.button,.icon-button,.text-button,.row-action,sel
 .notification-content>a:hover{text-decoration:underline;color:var(--accent)}
 .notification-reason{color:var(--sub);font-size:11px;margin-bottom:5px}
 .notification-error{outline:1px solid var(--amber)}
+.notification-health-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.notification-health-banner .button{flex:none}
+#notifications-panel .panel-title-row .button-row{display:flex;gap:8px;flex-wrap:wrap}
 .settings-card label.checkbox-label{flex-direction:row;align-items:center}
 .settings-card .checkbox-label input{accent-color:var(--accent);width:16px;height:16px}
 @media(max-width:700px){#notifications-panel{padding:16px}.notification-item{align-items:flex-start;flex-wrap:wrap}.notification-content{flex-basis:70%}#notifications-panel .panel-title-row{flex-wrap:wrap;gap:12px}}

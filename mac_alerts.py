@@ -24,15 +24,44 @@ def init_db(con):
     con.execute("""CREATE TABLE IF NOT EXISTS mac_alerts (
         id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL,
         title TEXT NOT NULL, detail TEXT NOT NULL, url TEXT NOT NULL,
-        mode TEXT NOT NULL
+        mode TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT ''
     )""")
+    # Existing cards have no revision metadata. Keep the cards and leave those fields empty.
+    columns = {column[1] for column in con.execute('PRAGMA table_info(mac_alerts)')}
+    for column in ('reason', 'kind', 'updated_at'):
+        if column not in columns:
+            con.execute(f"ALTER TABLE mac_alerts ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
     con.execute(f"CREATE VIEW IF NOT EXISTS visible_mac_alerts AS SELECT * FROM mac_alerts WHERE {VISIBLE}")
 
 
 def enqueue(con, items, username, mode):
-    con.executemany('INSERT INTO mac_alerts(username,title,detail,url,mode) VALUES (?,?,?,?,?)',
-                    [(username, item['title'][:1000], item['repo'][:260], item['url'], mode)
+    con.executemany('''INSERT INTO mac_alerts(username,title,detail,url,mode,reason,kind,updated_at)
+                       VALUES (?,?,?,?,?,?,?,?)''',
+                    [(username, item['title'][:1000], item['repo'][:260], item['url'], mode,
+                      item.get('reason', ''), item.get('kind', ''), item['updated_at'])
                      for item in sorted(items, key=lambda item: item['updated_at'])])
+
+
+def refine_reason(con, item, username):
+    con.execute("""UPDATE mac_alerts SET reason=? WHERE username=? AND
+                   url=? AND updated_at=? AND title=? AND reason='contribution'""",
+                (item['reason'], username, item['url'], item['updated_at'], item['title'][:1000]))
+
+
+def clear_check_warning(con):
+    con.execute("DELETE FROM mac_alerts WHERE username='' AND reason='notification_check_failed'")
+
+
+def enqueue_check_warning(con, missing_login, updated_at):
+    clear_check_warning(con)
+    enqueue(con, [{
+        'title': 'GitHub sign-in needed' if missing_login else 'GitHub notification checks failed',
+        'repo': 'Run gh auth login in Terminal' if missing_login else 'Open Workdesk for check details',
+        'url': 'http://127.0.0.1:8765/?view=notifications',
+        'reason': 'notification_check_failed',
+        'updated_at': updated_at,
+    }], '', 'persistent')
 
 
 def build(folder):
@@ -80,10 +109,19 @@ def show_pending(db_conn):
             except BlockingIOError:
                 return
             try:
-                subprocess.Popen([str(build(folder)), str(database)], start_new_session=True,
-                                 pass_fds=(lock.fileno(),), stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                process = subprocess.Popen([str(build(folder)), str(database)], start_new_session=True,
+                                           pass_fds=(lock.fileno(),), stdin=subprocess.DEVNULL,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    pass  # The panel stays alive while it has cards to display.
+                else:
+                    raise RuntimeError('The Mac notification window exited during startup.')
                 (folder / 'error.txt').unlink(missing_ok=True)
+            except RuntimeError as exc:
+                retry_after = time.monotonic() + 300
+                (folder / 'error.txt').write_text(str(exc) + ' Your GitHub updates are in the Workdesk inbox.')
             except (OSError, subprocess.SubprocessError):
                 retry_after = time.monotonic() + 300
                 (folder / 'error.txt').write_text(

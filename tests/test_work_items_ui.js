@@ -35,6 +35,21 @@ function harness(tasks = [], items = [], settings = {}) {
   return {context, el, timers};
 }
 
+test('notification banner distinguishes empty, stale, login and unreachable checks', () => {
+  const {context} = harness();
+  const at = Date.parse('2026-12-01T05:34:00Z');
+  const data = {enabled:true,desktop:true,interval:60,
+    status:{checked_at:'2026-12-01T05:33:00Z',next_check:'2026-12-01T05:34:00Z',last_new_count:0}};
+  const health = (value, error = '', desktopError = '', time = at) =>
+    context.notificationHealth(value, error, desktopError, time)?.title;
+  assert.equal(health(data), undefined);
+  assert.equal(health(data, '', '', at + 121000), 'GitHub notification checks are overdue');
+  assert.equal(health({...data,status:{...data.status,error:'Run gh auth login',error_code:'login'}}), 'GitHub sign-in needed');
+  assert.equal(health(null, 'Connection refused'), 'Notification status unavailable');
+  assert.equal(health({...data,enabled:false}), 'GitHub notification checks paused');
+  assert.equal(health(data, '', 'Panel could not start'), 'Mac notification window needs attention');
+});
+
 test('roles join verified contributions by repository and PR without inferring a submitted review', () => {
   const a = task('1', {role_author:false,role_assigned:true,was_review_requested:true});
   const b = task('2', {role_author:false,was_review_requested:true});

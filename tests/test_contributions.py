@@ -247,12 +247,14 @@ class TestContributions(unittest.TestCase):
         client=Mock(interval=60)
         client.get.side_effect=lambda route:(PROFILE,{}) if route=='/user' else (pr(),{})
         client.fetch.return_value=([],{})
-        monitor=n.Monitor(app.db_conn,lambda:'test-token')
+        monitor=n.Monitor(app.db_conn,lambda:'test-token',mac_delivery=lambda: True)
         self.assertEqual(monitor.poll(client)['new'],1)
         with app.db_conn() as con:con.execute('UPDATE notification_monitor SET next_check=NULL')
-        client.fetch.return_value=([{'id':'42','updated_at':DATE,'unread':True,'reason':'mention','repository':{'full_name':REPO},'subject':{'title':'Shared feature','type':'PullRequest','url':f'https://api.github.com/repos/{REPO}/pulls/1','latest_comment_url':'https://api.github.com/comments/42'}}],{})
+        client.fetch.return_value=([{'id':'42','updated_at':DATE,'unread':True,'reason':'team_mention','repository':{'full_name':REPO},'subject':{'title':'Shared feature','type':'PullRequest','url':f'https://api.github.com/repos/{REPO}/pulls/1','latest_comment_url':'https://api.github.com/comments/42'}}],{})
         self.assertEqual(monitor.poll(client)['new'],0)
-        self.assertEqual(len(monitor.snapshot()['items']),1)
+        self.assertEqual([item['reason'] for item in monitor.snapshot()['items']], ['team_mention'])
+        with app.db_conn() as con:
+            self.assertEqual([row[0] for row in con.execute('SELECT reason FROM visible_mac_alerts')], ['team_mention'])
 
     def test_settings_validation(self):
         self.assertEqual(c.validate_settings({'contribution_repos':['Example/Repo','example/repo']})['contribution_repos'],['example/repo'])

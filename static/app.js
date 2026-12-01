@@ -164,15 +164,62 @@ async function startSync(){try{await request('/api/sync',{method:'POST',body:'{}
 async function saveSettings(e){e.preventDefault();const payload={github_username:$('settings-username').value.trim(),focus_orgs:$('settings-orgs').value.split(',').map(x=>x.trim()).filter(Boolean),lookback_days:Number($('settings-lookback').value)};try{await request('/api/settings',{method:'POST',body:JSON.stringify(payload)});await refresh(true);toast('Settings saved. Sync again to apply GitHub history settings.')}catch(err){toast(err.message,true)}}
 async function reminder(action){try{await request('/api/reminder',{method:'POST',body:JSON.stringify({action,time:$('reminder-time').value})});await refresh(true);toast(action==='install'?'Daily GitHub sync and notification enabled':'Daily reminder disabled')}catch(e){toast(e.message,true)}}
 const notificationReasons = {contribution:'Update on a PR you follow',mention:'You were mentioned',team_mention:'Your team was mentioned',assign:'Assigned to you',review_requested:'Review requested',author:'Update on your work',comment:'Reply in a conversation',manual:'Subscribed conversation',state_change:'Status changed'};
+let manualNotificationCheck = false;
+let notificationFetchError = '';
+const notificationViewOpenedAt = Date.now();
+
+function notificationHealth(data, fetchError, desktopError, at = Date.now()) {
+  const describe = (title, message) => ({title, message});
+  if (fetchError) return describe('Notification status unavailable', fetchError);
+  if (!data) return null;
+  if (!data.enabled) return describe('GitHub notification checks paused', 'Turn on automatic checks in Settings to receive new alerts.');
+  const {status} = data;
+  if (status.error) {
+    const titles = {login:'GitHub sign-in needed', partial:'Some GitHub notifications could not be checked'};
+    const title = titles[status.error_code] || 'GitHub notification check failed';
+    const retry = status.next_check ? ' Next automatic attempt: ' + formatTime(status.next_check) + '.' : '';
+    return describe(title, status.error + retry);
+  }
+  const due = Date.parse(status.next_check || '');
+  const checked = Date.parse(status.checked_at || '');
+  const staleAfter = Number.isFinite(due) ? due + 120000
+    : Number.isFinite(checked) ? checked + data.interval * 1000 + 120000 : notificationViewOpenedAt + 120000;
+  if (at > staleAfter) return describe('GitHub notification checks are overdue', 'Use Check now to see if the checks are running.');
+  if (desktopError && data.desktop) return describe('Mac notification window needs attention', desktopError);
+  return null;
+}
+
+function renderNotificationHealth() {
+  const local = state.data && !state.data.hosted && !state.data.phone_access?.remote;
+  const warning = notificationHealth(notificationData, notificationFetchError, local && state.data.desktop_alert_error);
+  $('notification-health-banner').classList.toggle('hidden', !warning);
+  for (const [id, value] of [['notification-health-title', warning?.title || ''],
+                            ['notification-health-message', warning?.message || '']]) {
+    if ($(id).textContent !== value) $(id).textContent = value;
+  }
+  const bell = $('notification-bell');
+  bell.classList.toggle('notification-error', !!warning);
+  bell.setAttribute('aria-label', `${notificationData?.unread || 0} unread notifications${warning ? ', ' + warning.title : ''}`);
+  const button = $('notifications-check-now');
+  button.classList.toggle('hidden', !local);
+  button.disabled = manualNotificationCheck || !notificationData?.enabled;
+  button.textContent = manualNotificationCheck ? 'Checking GitHub…' : 'Check now';
+  return warning;
+}
+
 function renderNotifications(){
+  const warning=renderNotificationHealth();
   if(!notificationData)return;
   const data=notificationData;
   $('nav-notifications').textContent=data.unread;
   $('notification-count').textContent=data.unread;
-  $('notification-bell').setAttribute('aria-label',`${data.unread} unread notifications${data.status.error ? ', checks need attention' : ''}`);
-  $('notification-bell').classList.toggle('notification-error',!!data.status.error);
   document.title=(data.unread ? `(${data.unread}) ` : '')+'GitHub Workdesk';
-  const status=!data.enabled?'Automatic checks are paused.':data.status.error?`Checks need attention: ${data.status.error}`:data.status.checked_at?`Watching @${data.username} · Last checked ${formatTime(data.status.checked_at)} · Checks about every ${data.interval/60} minute(s).`:'Waiting for the first GitHub check…';
+  const last = data.status.checked_at ? 'Last successful check: ' + formatTime(data.status.checked_at) + '.'
+    : 'No successful GitHub check yet.';
+  const count = data.status.last_new_count;
+  const result = count == null ? '' : count === 0 ? ' No new alerts in that check.'
+    : ` That check found ${count} new or updated notification${count === 1 ? '' : 's'}.`;
+  const status = (warning ? warning.title + '. ' : '') + last + result;
   $('notification-status').textContent=status;
   $('notification-settings-status').textContent=status;
   $('notifications-read-all').disabled=!data.items.some(n=>n.unread);
@@ -185,7 +232,7 @@ async function refreshNotifications(){
   try{
     const next=await request('/api/notifications');
     const fresh=notificationData&&next.username===notificationData.username?next.items.filter(n=>n.alert_seq>notificationData.latest):[];
-    notificationData=next;renderNotifications();
+    notificationFetchError='';notificationData=next;renderNotifications();
     if(next.enabled&&fresh.length){
       toast(`${fresh.length} new GitHub update${fresh.length===1?'':'s'}: ${short(fresh[0].title,100)}`);
       if(!state.data?.hosted&&!state.data?.phone_access?.remote&&next.desktop&&state.data?.platform!=='darwin'&&'Notification' in window&&Notification.permission==='granted'){
@@ -195,8 +242,32 @@ async function refreshNotifications(){
         } catch (_) { /* Some browsers require a service worker; the inbox and toast still work. */ }
       }
     }
-  }catch(e){$('notification-status').textContent='Cannot refresh notifications: '+e.message;$('notification-settings-status').textContent='Cannot refresh notifications: '+e.message}
+  }catch(e){notificationFetchError=e.message;renderNotifications()}
   finally{notificationRequestRunning=false}
+}
+async function checkNotificationsNow() {
+  if (manualNotificationCheck) return;
+  manualNotificationCheck=true;
+  renderNotificationHealth();
+  try {
+    const result=await request('/api/notifications/check',{method:'POST',body:'{}'});
+    await refreshNotifications();
+    switch (result.status) {
+      case 'success':
+        toast((result.new ? `GitHub check finished. ${result.new} new or updated notification(s).`
+          : 'GitHub check finished. No new alerts.') + (result.partial ? ' Some followed PRs could not be checked.' : ''), !!result.partial);
+        break;
+      case 'waiting': toast('Try again after ' + formatTime(result.next_check) + '.'); break;
+      case 'busy': toast('A notification check is already running.'); break;
+      case 'disabled': toast('Automatic notification checks are paused.'); break;
+      case 'error': toast(result.error,true); break;
+    }
+  } catch (error) {
+    toast(error.message,true);
+  } finally {
+    manualNotificationCheck=false;
+    renderNotificationHealth();
+  }
 }
 async function markNotificationsRead(items){
   try{await request('/api/notifications/read',{method:'POST',body:JSON.stringify({username:notificationData.username,items:items.map(n=>({thread_id:n.thread_id,revision:n.revision}))})});await refreshNotifications()}
@@ -229,6 +300,8 @@ function bind(){bindViewFilters();bindPhoneAccess();bindLocalData();bindMobile()
   $('date-from').onchange=e=>{state.filter.from=e.target.value;queueFilterSave();renderTable()};
   $('date-to').onchange=e=>{state.filter.to=e.target.value;queueFilterSave();renderTable()};
   $('notification-bell').onclick=()=>switchView('notifications');
+  $('notification-health-details').onclick=()=>switchView('notifications');
+  $('notifications-check-now').onclick=checkNotificationsNow;
   $('notifications-read-all').onclick=()=>markNotificationsRead(notificationData?.items.filter(n=>n.unread)||[]);
   $('notification-settings-form').onsubmit=saveNotificationSettings;
   $('notification-browser-permission').onclick=allowBrowserNotifications;

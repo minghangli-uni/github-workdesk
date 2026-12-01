@@ -46,6 +46,10 @@
       <div class="content">
         <div id="cloud-account" class="cloud-account hidden"><span>SHARED WORKSPACE · <strong id="cloud-user"></strong></span><button id="cloud-signout" class="button button-quiet">Sign out</button></div>
         <div id="banner" class="banner hidden" role="status"></div>
+        <div id="notification-health-banner" class="banner banner-warning notification-health-banner hidden">
+          <div role="status"><strong id="notification-health-title"></strong> <span id="notification-health-message"></span></div>
+          <button type="button" id="notification-health-details" class="button button-outline">View notifications</button>
+        </div>
         <section class="page-heading"><div><div class="eyebrow" id="page-eyebrow">YOUR DAILY SNAPSHOT</div><h1 id="page-title">Good morning <span class="title-accent">✦</span></h1><p id="page-subtitle">Track what's moving, what needs a review, and what's next.</p></div><div class="header-side"><span class="pulse-dot"></span><span id="last-updated">Waiting for first sync</span></div></section>
 
         <section class="stats-grid" id="stats-grid" aria-label="Work overview">
@@ -81,7 +85,7 @@
           <p class="settings-note" id="contribution-storage-note">Following a PR sends new activity to your notification inbox while automatic notification checks are enabled. Private notes and follow preferences stay local.</p>
         </section>
         <section id="notifications-panel" class="panel hidden" aria-labelledby="inbox-title">
-          <div class="panel-title-row"><div><div class="eyebrow">GITHUB UPDATES</div><h2 id="inbox-title">Notification inbox</h2></div><button class="button button-quiet" id="notifications-read-all">Mark displayed as read</button></div>
+          <div class="panel-title-row"><div><div class="eyebrow">GITHUB UPDATES</div><h2 id="inbox-title">Notification inbox</h2></div><div class="button-row"><button class="button button-outline hidden" id="notifications-check-now" type="button">Check now</button><button class="button button-quiet" id="notifications-read-all">Mark displayed as read</button></div></div>
           <p class="settings-note" id="notification-status" role="status">Starting notification checks…</p>
           <p class="settings-note">Mentions, replies, assignments, and review requests from GitHub. Read status here is saved only in Workdesk. Showing up to 200 threads, unread first.</p>
           <div id="notifications-list"></div>

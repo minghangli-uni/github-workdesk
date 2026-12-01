@@ -13,6 +13,12 @@ import re
 import contributions
 import mac_alerts
 
+LOGIN_MESSAGE = 'GitHub authentication is missing. Run: gh auth login'
+
+
+class LoginRequired(RuntimeError):
+    """The local GitHub CLI has no usable credentials."""
+
 
 def now():
     return datetime.now(timezone.utc)
@@ -44,6 +50,10 @@ def init_db(con):
     for key, value in {'notifications_enabled': True, 'notification_interval': 60,
                        'desktop_notifications': True, 'desktop_alert_mode': 'persistent'}.items():
         con.execute('INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)', (key, json.dumps(value)))
+    columns = {row[1] for row in con.execute('PRAGMA table_info(notification_monitor)')}
+    for column, kind in (('error_code', 'TEXT'), ('retry_after', 'TEXT'), ('last_new_count', 'INTEGER')):
+        if column not in columns:
+            con.execute(f'ALTER TABLE notification_monitor ADD COLUMN {column} {kind}')
     mac_alerts.init_db(con)
 
 
@@ -140,7 +150,7 @@ class Monitor:
     def settings(self, con):
         return {r['key']: json.loads(r['value']) for r in con.execute('SELECT key,value FROM settings')}
 
-    def poll(self, client=None):
+    def poll(self, client=None, *, retry=False):
         if not self.lock.acquire(blocking=False):
             return {'status': 'busy'}
         claimed = False
@@ -168,10 +178,19 @@ class Monitor:
                 status = dict(con.execute('SELECT * FROM notification_monitor WHERE id=1').fetchone())
                 if not opts['notifications_enabled']:
                     return {'status': 'disabled'}
-                if status['next_check'] and status['next_check'] > stamp(now()):
-                    return {'status': 'waiting'}
-                con.execute('UPDATE notification_monitor SET next_check=? WHERE id=1',
-                            (stamp(now() + timedelta(seconds=opts['notification_interval'])),))
+                checked = now()
+                due = status['next_check']
+                if retry:
+                    # Older databases only stored one deadline. Keep it unless the
+                    # old delay came from missing local credentials, before any API request.
+                    due = status['retry_after']
+                    if not due and status['error'] != LOGIN_MESSAGE:
+                        due = status['next_check']
+                if due and due > stamp(checked):
+                    return {'status': 'waiting', 'next_check': due}
+                con.execute('UPDATE notification_monitor SET next_check=?,retry_after=? WHERE id=1',
+                            (stamp(checked + timedelta(seconds=opts['notification_interval'])),
+                             stamp(checked + timedelta(seconds=60))))
                 claimed = True
             client = client or Client(self.token_provider())
             user, _ = client.get('/user')
@@ -196,7 +215,6 @@ class Monitor:
             for item in items:
                 if item['url'] in followed_routes:
                     item['thread_id'] = followed_routes[item['url']]
-                    item['reason'] = 'contribution'
                     item['revision'] = hashlib.sha256(json.dumps([item['updated_at'], item['title']]).encode()).hexdigest()
                 old = combined.get(item['thread_id'])
                 if old is None or item['updated_at'] > old['updated_at']:
@@ -208,8 +226,17 @@ class Monitor:
                 seq = con.execute('SELECT COALESCE(MAX(alert_seq),0) FROM notifications').fetchone()[0]
                 for item in items:
                     old = con.execute('SELECT * FROM notifications WHERE username=? AND thread_id=?', (username, item['thread_id'])).fetchone()
-                    if old and (old['revision'] == item['revision'] or old['updated_at'] > item['updated_at']):
-                        continue
+                    if old:
+                        if old['revision'] == item['revision']:
+                            if old['reason'] == 'contribution' and item['reason'] != 'contribution':
+                                # GitHub may report the reason after the follow watcher reports the activity.
+                                # Enrich the existing inbox entry/card without reopening or duplicating it.
+                                con.execute('UPDATE notifications SET reason=? WHERE username=? AND thread_id=?',
+                                            (item['reason'], username, item['thread_id']))
+                                mac_alerts.refine_reason(con, item, username)
+                            continue
+                        if old['updated_at'] > item['updated_at']:
+                            continue
                     # First run imports the existing inbox quietly; later updates re-open a thread.
                     if account:
                         seq += 1
@@ -226,21 +253,39 @@ class Monitor:
                     # The baseline query differs from incremental queries: do not reuse its validator.
                     con.execute('INSERT OR REPLACE INTO notification_accounts VALUES (?,?,?)',
                                 (username, watermark, headers.get('Last-Modified') if account else None))
-                con.execute('''UPDATE notification_monitor SET username=?,checked_at=?,next_check=?,error=?,failures=0 WHERE id=1''',
-                            (username, stamp(now()), stamp(now() + timedelta(seconds=max(opts['notification_interval'], client.interval, follow_delay))),
-                             '; '.join(follow_errors) if follow_errors else None))
+                finished = now()
+                min_delay = max(60, client.interval, follow_delay)
+                con.execute('''UPDATE notification_monitor SET username=?,checked_at=?,next_check=?,retry_after=?,
+                               error=?,error_code=?,failures=0,last_new_count=? WHERE id=1''',
+                            (username, stamp(finished),
+                             stamp(finished + timedelta(seconds=max(opts['notification_interval'], min_delay))),
+                             stamp(finished + timedelta(seconds=min_delay)),
+                             '; '.join(follow_errors) if follow_errors else None,
+                             'partial' if follow_errors else None, len(alerts)))
+                mac_alerts.clear_check_warning(con)
                 current_opts = self.settings(con)
                 if self.mac_delivery() and current_opts['notifications_enabled'] and current_opts['desktop_notifications']:
                     mac_alerts.enqueue(con, alerts, username, current_opts['desktop_alert_mode'])
-            return {'status': 'success', 'new': len(alerts)}
+            return {'status': 'success', 'new': len(alerts), 'partial': bool(follow_errors)}
         except Exception as exc:
             if not claimed:
                 raise
             with self.db_conn() as con:
-                failures = con.execute('SELECT failures FROM notification_monitor WHERE id=1').fetchone()[0] + 1
-                delay = max(getattr(exc, 'delay', 0), min(3600, 60 * 2 ** min(failures, 6)))
-                con.execute('UPDATE notification_monitor SET error=?,failures=?,next_check=? WHERE id=1',
-                            (str(exc), failures, stamp(now() + timedelta(seconds=delay))))
+                previous = con.execute('SELECT failures,error_code FROM notification_monitor WHERE id=1').fetchone()
+                missing_login = isinstance(exc, LoginRequired)
+                code = 'login' if missing_login else 'failed'
+                failures = previous['failures'] + 1 if previous['error_code'] == code else 1
+                # A missing CLI login is a local check. Retry soon so login recovery
+                # doesn't get stuck behind the network failure backoff.
+                delay = 120 if missing_login else max(getattr(exc, 'delay', 0), min(3600, 60 * 2 ** min(failures, 6)))
+                failed_at = now()
+                con.execute('''UPDATE notification_monitor SET error=?,error_code=?,failures=?,next_check=?,
+                               retry_after=? WHERE id=1''',
+                            (str(exc), code, failures, stamp(failed_at + timedelta(seconds=delay)),
+                             stamp(failed_at + timedelta(seconds=15 if missing_login else delay))))
+                opts = self.settings(con)
+                if self.mac_delivery() and opts['notifications_enabled'] and opts['desktop_notifications'] and previous['error_code'] != code:
+                    mac_alerts.enqueue_check_warning(con, missing_login, stamp(failed_at))
             return {'status': 'error', 'error': str(exc)}
         finally:
             if lock_file:
