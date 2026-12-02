@@ -55,3 +55,25 @@ test('a failed AI send restores the original draft for retry', async () => {
   assert.equal(chat.prompt.disabled, false);
   assert.deepEqual(chat.messages, []);
 });
+
+test('AI work items require a quoted action by the selected handle and keep only supplied links', () => {
+  const context = vm.createContext({});
+  const dailyWork = fs.readFileSync(path.join(__dirname, '../static/daily-work.js'), 'utf8');
+  vm.runInContext(dailyWork + '\n' + assistant, context);
+  const evidence = '@owner will prepare the release notes.';
+  const other = '@owner-team will run the benchmarks.';
+  const source = 'https://github.com/Example/Project/issues/123';
+  const notes = evidence + ' ' + source + '\n' + other;
+  const good = {evidence, title:'Prepare release notes', status:'todo', url:source};
+  const reply = JSON.stringify([
+    good, good,
+    {...good, evidence:other, title:'Run benchmarks'},
+    {...good, evidence:'@owner will push a release.', title:'Push release'},
+    {...good, title:'Draft the changelog', url:'https://github.com/example/project/issues/999'},
+  ]);
+  const items = context.parseAIWorkItems(reply, notes, 'owner');
+  assert.equal(items.length, 2);
+  assert.equal(items[0].title, good.title);
+  assert.equal(items[0].url, source.toLowerCase());
+  assert.equal(items[1].url, '');
+});

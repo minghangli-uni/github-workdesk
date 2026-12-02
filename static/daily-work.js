@@ -160,7 +160,8 @@ function dailyWorkReport(data, range, saved, now = new Date()) {
   for (const entry of saved?.entries || []) {
     const local = workspaceTimeParts(entry.timestamp, zone);
     if (!dailyContains(selected, local)) continue;
-    const item = {...entry, day:local.day, time:local.time.slice(0, 5), description:'', manual:true};
+    const item = {...entry, ...dailyGitHubItem(entry.url), day:local.day,
+      time:local.time.slice(0, 5), description:'', manual:true};
     work.set(dailyItemKey(item), item);
   }
 

@@ -148,6 +148,7 @@ def init_db():
           id TEXT PRIMARY KEY,
           title TEXT NOT NULL,
           timestamp TEXT NOT NULL,
+          url TEXT NOT NULL DEFAULT '',
           status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN ('todo','doing','done'))
         );
         CREATE INDEX IF NOT EXISTS daily_work_entries_timestamp ON daily_work_entries(timestamp);
@@ -170,6 +171,10 @@ def init_db():
           completed INTEGER NOT NULL
         );
         ''')
+        with con:
+            con.execute('BEGIN IMMEDIATE')
+            if not any(row['name'] == 'url' for row in con.execute('PRAGMA table_info(daily_work_entries)')):
+                con.execute("ALTER TABLE daily_work_entries ADD COLUMN url TEXT NOT NULL DEFAULT ''")
         sync_diagnostics.migrate(con, 'sync_runs')
         notifications.init_db(con)
         contributions.init_db(con)
@@ -871,7 +876,7 @@ def save_daily_work_status(payload):
     return {'ok': True}
 
 
-def save_daily_work_entry(payload):
+def daily_work_values(payload):
     title = payload.get('title')
     timestamp = payload.get('timestamp')
     if not isinstance(title, str) or not 1 <= len(title.strip()) <= 300:
@@ -882,20 +887,55 @@ def save_daily_work_entry(payload):
         datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
     except ValueError:
         raise ValueError('Choose a valid date and time.') from None
+    return title.strip(), timestamp
+
+
+def save_daily_work_entry(payload):
+    title, timestamp = daily_work_values(payload)
     item_id = payload.get('id')
     with db_conn() as con:
         if item_id is None:
             item_id = 'manual:' + uuid.uuid4().hex
             con.execute('INSERT INTO daily_work_entries(id,title,timestamp) VALUES (?,?,?)',
-                        (item_id, title.strip(), timestamp))
+                        (item_id, title, timestamp))
         else:
             if not isinstance(item_id, str):
                 raise ValueError('Invalid Daily Work item.')
             updated = con.execute('UPDATE daily_work_entries SET title=?,timestamp=? WHERE id=?',
-                                  (title.strip(), timestamp, item_id))
+                                  (title, timestamp, item_id))
             if updated.rowcount != 1:
                 raise KeyError('Daily Work item not found.')
         return dict(con.execute('SELECT * FROM daily_work_entries WHERE id=?', (item_id,)).fetchone())
+
+
+def add_daily_work_entries(payload):
+    entries = payload.get('entries') if isinstance(payload, dict) else None
+    if not isinstance(entries, list) or not 1 <= len(entries) <= 30:
+        raise ValueError('Select 1 to 30 work items to add.')
+    rows = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError('Invalid work item.')
+        title, timestamp = daily_work_values(entry)
+        status, url = entry.get('status', 'todo'), entry.get('url', '')
+        if status not in ('todo', 'doing', 'done'):
+            raise ValueError('Choose a valid Daily Work status.')
+        if not isinstance(url, str) or (url and not re.fullmatch(
+                r'https://github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/[1-9][0-9]{0,9}', url, re.ASCII)):
+            raise ValueError('Use a GitHub issue or pull request link.')
+        rows.append((title, timestamp, url, status))
+
+    added = 0
+    with db_conn() as con:
+        con.execute('BEGIN IMMEDIATE')
+        for title, timestamp, url, status in rows:
+            if con.execute('SELECT 1 FROM daily_work_entries WHERE timestamp=? AND title=? AND url=?',
+                           (timestamp, title, url)).fetchone():
+                continue
+            con.execute('INSERT INTO daily_work_entries(id,title,timestamp,url,status) VALUES (?,?,?,?,?)',
+                        ('manual:' + uuid.uuid4().hex, title, timestamp, url, status))
+            added += 1
+    return {'added': added, 'existing': len(rows) - added}
 
 
 class WorkdeskAPI:
@@ -1065,6 +1105,8 @@ class WorkdeskAPI:
                     raise ValueError('Expected a Daily Work item.')
                 save = save_daily_work_status if uri.path.endswith('/status') else save_daily_work_entry
                 return self.send_json(save(p))
+            if uri.path == '/api/daily-work/entries/batch':
+                return self.send_json(add_daily_work_entries(p))
             if uri.path == '/api/contributions':
                 with db_conn() as con:
                     contributions.update(con, p)

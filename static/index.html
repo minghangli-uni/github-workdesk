@@ -257,7 +257,15 @@
             </div>
             <p id="ai-context-note" class="ai-note"></p>
           </details>
-          <label class="ai-prompt-label" for="ai-prompt">Message</label>
+          <div id="ai-work-item-options" class="ai-work-item-options" hidden>
+            <label for="ai-work-item-owner">GitHub handle in the notes</label>
+            <input id="ai-work-item-owner" type="text" maxlength="40" autocomplete="off" spellcheck="false" placeholder="e.g. @your-handle">
+            <p class="ai-note">Paste your notes below. Your model will receive the notes and this handle. You can review the work items before saving.</p>
+          </div>
+          <div class="ai-prompt-heading">
+            <label class="ai-prompt-label" for="ai-prompt">Message</label>
+            <button type="button" id="ai-work-item-toggle" class="ai-text-button" aria-pressed="false" aria-controls="ai-work-item-options">Extract work items</button>
+          </div>
           <textarea id="ai-prompt" rows="2" maxlength="8000" required placeholder="Ask a question or draft something…"></textarea>
           <div class="ai-compose-actions">
             <button type="button" id="ai-voice" class="button button-outline ai-voice" aria-pressed="false" hidden>

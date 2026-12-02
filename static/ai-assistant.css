@@ -55,7 +55,8 @@
 .ai-context-options input { margin:0; width:auto; accent-color:var(--accent) }
 .ai-panel .ai-note { margin:5px 0; color:var(--sub); font-size:11px; line-height:1.55 }
 .ai-panel p.ai-error { color:var(--red) }
-.ai-panel .ai-prompt-label, .ai-panel .ai-range label, .ai-panel .ai-setup label {
+.ai-panel .ai-prompt-label, .ai-panel .ai-range label, .ai-panel .ai-setup label,
+.ai-work-item-options label, .ai-work-item-review label {
   display:grid; gap:3px; min-width:0; margin:0; color:var(--sub); font-size:12px; font-weight:600;
 }
 .ai-panel textarea, .ai-panel input:not([type=checkbox]), .ai-panel select {
@@ -74,6 +75,20 @@
 .ai-panel .ai-text-button { border:0; padding:5px 2px; background:transparent; color:var(--accent);
   font:inherit; font-size:12px; cursor:pointer; text-align:left }
 .ai-panel .ai-text-button:hover { text-decoration:underline }
+.ai-prompt-heading { display:flex; align-items:baseline; justify-content:space-between; gap:8px }
+#ai-work-item-toggle { padding:0 }
+.ai-work-item-options { margin-bottom:9px }
+.ai-work-item-options label { margin-bottom:4px }
+#ai-work-item-options:not([hidden]) ~ #ai-prompt { max-height:min(220px,24dvh) }
+#ai-work-item-toggle[aria-pressed=true] { text-decoration:underline; font-weight:700 }
+.ai-work-item-review { display:grid; gap:10px; margin:0 0 14px }
+.ai-work-item-review fieldset { display:grid; gap:10px; min-width:0; margin:0; padding:0; border:0 }
+.ai-work-item-review legend { margin-bottom:6px; font-weight:700 }
+.ai-work-item-review label.ai-work-item-select { display:flex; align-items:center; gap:6px }
+.ai-work-item-row { display:grid; gap:5px; border:1px solid var(--border); border-radius:9px; padding:8px }
+.ai-work-item-row blockquote { margin:0; color:var(--sub); font-size:11px; overflow-wrap:anywhere }
+.ai-work-item-row a { color:var(--accent); font-size:12px }
+.ai-work-item-review button { justify-self:start }
 .ai-setup { overflow:auto; padding:15px; min-height:0 }
 .ai-setup form { display:grid; gap:12px; margin:0 0 10px }
 .ai-oauth-button {

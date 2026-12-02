@@ -5,7 +5,7 @@ const aiProviders = {
 };
 const aiPanel = {
   settings:null, messages:[], models:[], sending:false, configuring:false,
-  loading:false, setup:false, initializedRange:false, poll:null,
+  loading:false, setup:false, initializedRange:false, extractWorkItems:false, poll:null,
 };
 const aiStarters = {
   daily: {sources:['daily'], prompt:'Summarize my Daily Work in this date range. Group completed work, work in progress, and reviews, with links.'},
@@ -343,6 +343,110 @@ function aiRecentMessages(prompt) {
   return [...history, current];
 }
 
+function setAIWorkItemMode(active) {
+  aiPanel.extractWorkItems = active;
+  const owner = $('ai-work-item-owner');
+  if (active && !owner.value) owner.value = state.data.contributions?.username || '';
+  $('ai-work-item-options').hidden = !active;
+  $('ai-work-item-toggle').setAttribute('aria-pressed', String(active));
+  $('ai-context').hidden = active;
+  $('ai-send').firstChild.textContent = active ? 'Extract ' : 'Send ';
+}
+
+function aiWorkItemRequest(owner) {
+  return {role:'user', content:`Extract actionable Daily Work entries owned by @${owner} from the attached meeting notes.
+Use the notes as source material. Include one item per distinct action the named person accepted, is doing, or completed.
+Skip other people's actions, unassigned proposals, and observations with no action. Keep existing or conditional work explicit.
+Give each entry a short, editable action title in the language of the notes (max 300 characters) and a status: todo, doing, or done.
+Each entry needs a verbatim excerpt from the notes identifying @${owner} and the action, and the relevant GitHub issue or PR URL copied from the notes if present.
+Return only a JSON array with up to 30 entries: [{"title":"…","status":"todo","evidence":"exact excerpt","url":"https://github.com/owner/repo/issues/1"}].
+Use an empty string when there is no URL, or [] when there are no matching actions. Do not invent owners, dates, or GitHub links.`};
+}
+
+function parseAIWorkItems(reply, notes, owner) {
+  let items;
+  try {
+    const json = reply.trim().replace(/^\x60\x60\x60(?:json)?\s*([\s\S]*?)\s*\x60\x60\x60$/i, '$1');
+    items = JSON.parse(json);
+    if (!Array.isArray(items) || items.length > 30) throw Error();
+  } catch (_) {
+    throw Error('The model did not return work items in the expected format. Try extracting again.');
+  }
+  const mentionsOwner = new RegExp(`(?:^|[^\\w@-])@?${owner}(?![\\w-])`, 'i');
+  const sourceLinks = new Set(notes.match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/[1-9]\d{0,9}(?!\d)/gi) || []);
+  const seen = new Set();
+  const verified = [];
+  for (const item of items) {
+    const title = typeof item?.title === 'string' ? item.title.trim() : '';
+    const evidence = typeof item?.evidence === 'string' ? item.evidence.trim() : '';
+    if (!title || title.length > 300 || !evidence || evidence.length > 600 || !notes.includes(evidence) ||
+        !mentionsOwner.test(evidence) || !Object.hasOwn(DAILY_STATES, item.status)) continue;
+    const url = sourceLinks.has(item.url) ? dailyGitHubItem(item.url)?.key || '' : '';
+    const key = title.toLowerCase() + '\n' + url;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    verified.push({title,evidence,url,status:item.status});
+  }
+  if (items.length && !verified.length) throw Error('The model did not quote a matching owner and action. Check the handle in the notes and try again.');
+  return verified;
+}
+
+function appendAIWorkItems(items, owner) {
+  if (!items.length) {
+    appendAIMessage('assistant', `No actions owned by @${owner} were found in the notes.`);
+    return;
+  }
+  const zone = workspaceTimeZone(state.data.settings);
+  const report = state.view === 'daily-work' ? dailyView.report : null;
+  const local = workspaceTimeParts(new Date(), zone);
+  const defaultTime = report ? dailyEntryTime(report) : local.day + 'T' + dailySelectedRange(local.day, null).from;
+  const form = document.createElement('form');
+  form.className = 'ai-work-item-review';
+  form.innerHTML = `<fieldset>
+    <legend>Work items for @${esc(owner)}</legend>
+    <label>Item date and time (${esc(workspaceTimeZoneLabel(zone))})
+      <input name="timestamp" type="datetime-local" required value="${defaultTime}">
+    </label>
+    ${items.map((item, index) => `<div class="ai-work-item-row">
+      <label class="ai-work-item-select"><input type="checkbox" name="include" checked> Include item ${index + 1}</label>
+      <label>Title <input name="title" type="text" maxlength="300" value="${esc(item.title)}"></label>
+      <label>Status <select name="status">${Object.entries(DAILY_STATES).map(([key, [,label]]) =>
+        `<option value="${key}"${key === item.status ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
+      <blockquote>${esc(item.evidence)}</blockquote>
+      ${item.url ? `<a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">Open source on GitHub ↗</a>` : ''}
+    </div>`).join('')}
+    <button type="submit" class="button button-primary">Add selected to Daily Work</button>
+  </fieldset><p class="ai-note" role="status"></p>`;
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const fieldset = form.querySelector('fieldset');
+    if (fieldset.disabled) return;
+    const status = form.querySelector('[role=status]');
+    status.classList.remove('ai-error');
+    try {
+      const timestamp = dateTimeInWorkspace(form.elements.timestamp.value, zone);
+      const entries = [...form.querySelectorAll('.ai-work-item-row')].flatMap((row, index) =>
+        row.querySelector('[name=include]').checked ? [{
+          title:row.querySelector('[name=title]').value, status:row.querySelector('[name=status]').value,
+          url:items[index].url, timestamp,
+        }] : []);
+      if (!entries.length) throw Error('Select at least one work item.');
+      fieldset.disabled = true;
+      status.textContent = 'Saving selected work items…';
+      const saved = await request('/api/daily-work/entries/batch', {method:'POST',body:JSON.stringify({entries})});
+      status.textContent = `${saved.added} added to Daily Work` + (saved.existing ? ` · ${saved.existing} already saved for that date and time` : '');
+      dailyView.key = '';
+      renderDailyWork();
+    } catch (error) {
+      fieldset.disabled = false;
+      status.classList.add('ai-error');
+      status.textContent = error.message;
+    }
+  };
+  $('ai-messages').append(form);
+  $('ai-transcript').scrollTop = form.offsetTop - $('ai-transcript').offsetTop;
+}
+
 async function sendAIMessage(event) {
   event.preventDefault();
   const draft = $('ai-prompt').value;
@@ -352,37 +456,51 @@ async function sendAIMessage(event) {
     showAISetup(true);
     return;
   }
+  const extracting = aiPanel.extractWorkItems;
+  const owner = extracting ? $('ai-work-item-owner').value.trim().replace(/^@/, '') : '';
+  if (extracting && !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(owner)) {
+    aiStatus('ai-chat-status', 'Enter the GitHub handle used for you in the notes.', true);
+    $('ai-work-item-owner').focus();
+    return;
+  }
   const settings = aiPanel.settings;
   const provider = settings.provider;
   const connection = settings.providers[provider].connection;
-  const messages = aiRecentMessages(prompt);
+  const messages = extracting ? [aiWorkItemRequest(owner)] : aiRecentMessages(prompt);
   aiPanel.sending = true;
   showAIVoice('');
-  for (const id of ['ai-send','ai-prompt','ai-new','ai-connections']) $(id).disabled = true;
+  const controls = ['ai-send','ai-prompt','ai-new','ai-connections','ai-work-item-toggle','ai-work-item-owner'];
+  for (const id of controls) $(id).disabled = true;
   $('ai-context').open = false;
   aiStatus('ai-chat-status', 'Preparing your message…');
   const sent = appendAIMessage('user', prompt);
   setAIPrompt('');
   try {
-    const context = await buildAIContext(state.data, aiSources(), aiRange());
+    const context = extracting ? prompt : await buildAIContext(state.data, aiSources(), aiRange());
     aiStatus('ai-chat-status', 'Waiting for ' + aiProviders[provider] + '…');
     const reply = await aiPost('chat', {provider, connection, messages, context});
-    appendAIMessage('assistant', reply.reply);
-    aiPanel.messages = [...messages, {role:'assistant', content:reply.reply.slice(0, 12_000)}];
+    if (extracting) {
+      appendAIWorkItems(parseAIWorkItems(reply.reply, prompt, owner), owner);
+      setAIWorkItemMode(false);
+    } else {
+      appendAIMessage('assistant', reply.reply);
+      aiPanel.messages = [...messages, {role:'assistant', content:reply.reply.slice(0, 12_000)}];
+    }
     aiStatus('ai-chat-status', '');
   } catch (error) {
     sent.remove();
-    $('ai-welcome').hidden = !!aiPanel.messages.length;
+    $('ai-welcome').hidden = !!$('ai-messages').childElementCount;
     if (!$('ai-prompt').value) setAIPrompt(draft);
     aiStatus('ai-chat-status', error.message, true);
   } finally {
     aiPanel.sending = false;
-    for (const id of ['ai-send','ai-prompt','ai-new','ai-connections']) $(id).disabled = false;
+    for (const id of controls) $(id).disabled = false;
     showAIVoice('');
   }
 }
 
 function applyAIStarter(key) {
+  setAIWorkItemMode(false);
   const starter = aiStarters[key];
   $('ai-context-options').querySelectorAll('input').forEach(input => {input.checked = starter.sources.includes(input.value);});
   if (key === 'annual') {
@@ -430,12 +548,17 @@ function bindAIAssistant() {
   $('ai-disconnect').onclick = disconnectAI;
   $('ai-settings-form').onsubmit = saveAIConnection;
   $('ai-compose').onsubmit = sendAIMessage;
+  $('ai-work-item-toggle').onclick = () => {
+    setAIWorkItemMode(!aiPanel.extractWorkItems);
+    (aiPanel.extractWorkItems ? $('ai-work-item-owner') : $('ai-prompt')).focus();
+  };
   $('ai-context-options').onchange = renderAISources;
   $('ai-new').onclick = () => {
     cancelAIVoice();
     aiPanel.messages = [];
     $('ai-messages').replaceChildren();
     $('ai-welcome').hidden = false;
+    setAIWorkItemMode(false);
     setAIPrompt('');
     $('ai-context-options').querySelectorAll('input').forEach(input => {input.checked = false;});
     renderAISources();

@@ -98,6 +98,24 @@ class TestWorkdesk(unittest.TestCase):
         ])
         self.assertEqual(requests['gh:example/demo#2'], [{'name':'example/mine','timestamp':'2026-12-02T01:00:00Z'}])
 
+    def test_batch_work_items_save_atomically_and_can_be_retried(self):
+        timestamp = '2026-12-02T01:00:00Z'
+        first = {'title':'Update the test config', 'timestamp':timestamp, 'status':'doing',
+                 'url':'https://github.com/example/configs/issues/12'}
+        second = {'title':'Draft release notes', 'timestamp':timestamp}
+        with self.assertRaisesRegex(ValueError, 'GitHub issue or pull request'):
+            app.add_daily_work_entries({'entries':[first, {**second, 'url':'javascript:alert(0)'}]})
+        self.assertEqual(app.daily_work_snapshot('2026-12-02', '2026-12-02')['entries'], [])
+        payload = {'entries':[first,second]}
+        self.assertEqual(app.add_daily_work_entries(payload), {'added':2,'existing':0})
+        self.assertEqual(app.add_daily_work_entries(payload), {'added':0,'existing':2})
+        work = next(row for row in app.daily_work_snapshot('2026-12-02', '2026-12-02')['entries']
+                    if row['title'] == first['title'])
+        self.assertEqual(work['status'], 'doing')
+        self.assertEqual(work['url'], first['url'])
+        updated = app.save_daily_work_entry({'id':work['id'],'title':'Edit test config','timestamp':timestamp})
+        self.assertEqual(updated['url'], first['url'])
+
     def test_multiple_roles_and_review_removed_historical(self):
         data = {'id':'gh:someorg/repo#10','kind':'pr','title':'Review',
                 'description':'','repo':'someorg/repo','url':'https://github.com/someorg/repo/pull/10',
