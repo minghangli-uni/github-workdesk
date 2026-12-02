@@ -308,9 +308,17 @@ function appendAIMessage(role, text, scroll = true) {
   const label = document.createElement('span');
   label.className = 'ai-message-label';
   label.textContent = role === 'user' ? 'You' : 'Assistant';
-  const content = document.createElement('p');
-  content.textContent = text;
-  message.append(label, content);
+  const markdown = aiMessageMarkdown(text);
+  const content = document.createElement('div');
+  content.className = 'ai-message-content';
+  const showContent = raw => {
+    content.classList.toggle('ai-markdown', !!markdown && !raw);
+    if (markdown && !raw) content.innerHTML = markdown.html;
+    else content.textContent = text;
+  };
+  showContent(false);
+  const actions = document.createElement('div');
+  actions.className = 'ai-message-actions';
   const copy = document.createElement('button');
   copy.type = 'button';
   copy.textContent = role === 'user' ? 'Copy request' : 'Copy response';
@@ -323,7 +331,21 @@ function appendAIMessage(role, text, scroll = true) {
       aiStatus('ai-chat-status', 'Clipboard unavailable. You can select and copy the message.', true);
     }
   };
-  message.append(copy);
+  actions.append(copy);
+  if (markdown?.switchable) {
+    let raw = false;
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'ai-text-button';
+    toggle.textContent = 'View raw Markdown';
+    toggle.onclick = () => {
+      raw = !raw;
+      showContent(raw);
+      toggle.textContent = raw ? 'View rendered Markdown' : 'View raw Markdown';
+    };
+    actions.append(toggle);
+  }
+  message.append(label, content, actions);
   $('ai-welcome').hidden = true;
   $('ai-messages').append(message);
   if (scroll) {

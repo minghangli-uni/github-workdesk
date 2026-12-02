@@ -1013,6 +1013,7 @@ class WorkdeskAPI:
             mobile_assets = {'work-items.js': 'text/javascript', 'view-filters.js': 'text/javascript', 'phone-access.js': 'text/javascript', 'mobile.js': 'text/javascript', 'mobile.css': 'text/css',
                              'ai-assistant.js': 'text/javascript', 'ai-context.js': 'text/javascript', 'ai-assistant.css': 'text/css',
                              'ai-voice.js': 'text/javascript', 'ai-voice-worklet.js': 'text/javascript',
+                             'ai-markdown.js': 'text/javascript', 'vendor/markdown-it.min.js': 'text/javascript',
                              'icon-192.png': 'image/png', 'icon-512.png': 'image/png'}
             name = uri.path.removeprefix('/static/')
             if uri.path.startswith('/static/') and name in mobile_assets:

@@ -77,3 +77,23 @@ test('AI work items require a quoted action by the selected handle and keep only
   assert.equal(items[0].url, source.toLowerCase());
   assert.equal(items[1].url, '');
 });
+
+test('the Markdown view recognizes formatted text and keeps other formats out of the toggle', () => {
+  const markdownit = require('../static/vendor/markdown-it.min.js');
+  const context = vm.createContext({markdownit});
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/ai-markdown.js'), 'utf8'), context);
+  const render = context.aiMessageMarkdown;
+  assert.equal(render('Plain text\nwith a newline.'), null);
+  assert.equal(render('{"title":"**literal**"}'), null);
+  assert.equal(render('<section><b>HTML</b></section>'), null);
+  assert.equal(render('---\nname: example\nactive: true'), null);
+  assert.equal(render('\x60\x60\x60json\n{"name":"example"}\n\x60\x60\x60').switchable, false);
+  const markdown = render('## Update\n\n- [x] Complete\n\n [Work](https://example.net/)'
+    + ' [Unsafe](javascript:alert(1)) ![Alt text](https://example.net/img)\n\n<script>unsafe</script>');
+  assert.equal(markdown.switchable, true);
+  assert.match(markdown.html, /<h2>Update<\/h2>/);
+  assert.match(markdown.html, /<input type="checkbox"[^>]*checked>/);
+  assert.match(markdown.html, /href="https:\/\/example\.net\/"[^>]*rel="noopener noreferrer"/);
+  assert.match(markdown.html, /Alt text/);
+  assert.doesNotMatch(markdown.html, /href="javascript:|<script>|<img/);
+});

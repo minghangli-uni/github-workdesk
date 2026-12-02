@@ -61,10 +61,25 @@
 .ai-message { display:grid; gap:5px; margin-bottom:14px }
 .ai-message.ai-user { margin-left:24px }
 .ai-message-label { color:var(--sub); font-size:11px; font-weight:700 }
-.ai-message p { margin:0; padding:10px 12px; border:1px solid var(--border); border-radius:10px;
+.ai-message-content { min-width:0; padding:10px 12px; border:1px solid var(--border); border-radius:10px;
   font-size:13px; line-height:1.65; white-space:pre-wrap; overflow-wrap:anywhere }
-.ai-user p { background:var(--surface2) }
-.ai-message .ai-text-button { justify-self:start }
+.ai-user .ai-message-content { background:var(--surface2) }
+.ai-message-actions { display:flex; flex-wrap:wrap; gap:2px 12px }
+.ai-markdown { white-space:normal; overflow-x:auto }
+.ai-markdown > :first-child { margin-top:0 }
+.ai-markdown > :last-child { margin-bottom:0 }
+.ai-markdown :is(h1,h2,h3,h4,h5,h6) { font-size:1.12em; margin:1em 0 .45em }
+.ai-markdown :is(p,ul,ol,pre,blockquote,table) { margin:.55em 0 }
+.ai-markdown :is(ul,ol) { padding-left:1.45em }
+.ai-markdown pre { white-space:pre; overflow-x:auto; padding:8px; background:var(--bg); border-radius:6px }
+.ai-markdown code { font-size:.94em; background:var(--bg); border-radius:3px }
+.ai-markdown blockquote { border-left:3px solid var(--border); padding-left:10px; color:var(--sub) }
+.ai-markdown table { border-collapse:collapse }
+.ai-markdown :is(th,td) { text-align:left; border:1px solid var(--border); padding:4px 7px }
+.ai-markdown th { background:var(--surface2) }
+.ai-markdown a { color:var(--accent); text-decoration:underline }
+.ai-markdown input[type=checkbox] { vertical-align:middle; accent-color:var(--accent); margin:0 }
+.ai-task-progress { display:inline-block; min-width:13px; text-align:center; color:var(--accent) }
 .ai-compose { padding:10px 15px 12px; border-top:1px solid var(--border); background:var(--surface2); overflow:auto; max-height:75% }
 .ai-compose details { margin-bottom:9px; border:1px solid var(--border); border-radius:9px; background:var(--surface); padding:7px 9px }
 .ai-compose summary { color:var(--text); cursor:pointer; font-size:12px; font-weight:650; padding:2px 0 }
