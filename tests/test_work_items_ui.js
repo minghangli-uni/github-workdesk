@@ -16,9 +16,9 @@ function harness(tasks = [], items = [], settings = {}) {
   const el = id => {
     if (!elements.has(id)) {
       const classes = new Set();
-      elements.set(id, {value:'', textContent:'', innerHTML:'', checked:false, firstChild:{textContent:''},
+      elements.set(id, {value:'', textContent:'', innerHTML:'', checked:false, firstChild:{textContent:''}, attributes:{},
         classList:{toggle:(key, on)=>on?classes.add(key):classes.delete(key),add:key=>classes.add(key),contains:key=>classes.has(key)},
-        setAttribute(){},querySelectorAll:()=>[],contains:()=>false});
+        setAttribute(key, value){this.attributes[key]=value;},querySelectorAll:()=>[],contains:()=>false});
     }
     return elements.get(id);
   };
@@ -63,7 +63,7 @@ test('local Mac GitHub links use the same opener and keep their comment fragment
   assert.deepEqual(sent, addresses.map(url => ['/api/open-github-link',url]));
 });
 
-test('Focus Mode can pause or resume Mac alerts from either notification view', async () => {
+test('the shared header switches Focus Mode on and off with an accessible pressed state', async () => {
   const {context, el} = harness();
   context.state.data.platform = 'darwin';
   vm.runInContext('notificationData = {desktop: true, focus: {enabled: false, queued: 0}}', context);
@@ -73,16 +73,32 @@ test('Focus Mode can pause or resume Mac alerts from either notification view', 
     calls.push([path, enabled]);
     return {focus: {enabled, queued: 2}};
   };
+  const toggle = el('notification-focus-toggle');
+  const stateLabel = el('notification-focus-state');
+  context.renderNotificationFocus();
+  assert.equal(toggle.classList.contains('hidden'), false);
+  assert.equal(toggle.attributes['aria-pressed'], 'false');
+  assert.equal(stateLabel.textContent, 'Off');
   await context.toggleNotificationFocus();
-  assert.equal(el('notification-focus-inbox-status').textContent, 'Focus Mode is on. 2 alerts queued.');
-  assert.equal(el('notification-focus-settings-status').textContent, 'Focus Mode is on. 2 alerts queued.');
+  assert.equal(toggle.attributes['aria-pressed'], 'true');
+  assert.equal(stateLabel.textContent, 'On');
+  assert.match(toggle.title, /2 alerts queued/);
   await context.toggleNotificationFocus();
-  assert.equal(el('notification-focus-inbox-status').textContent, '2 alerts waiting to appear.');
+  assert.equal(toggle.attributes['aria-pressed'], 'false');
+  assert.equal(stateLabel.textContent, 'Off');
+  assert.equal(toggle.title, '2 alerts waiting to appear');
   context.state.data.phone_access = {remote:true};
   context.renderNotificationFocus();
-  assert.equal(el('notification-focus-inbox').classList.contains('hidden'), true);
+  assert.equal(toggle.classList.contains('hidden'), true);
   await context.toggleNotificationFocus();
   assert.deepEqual(calls, [['/api/notification-focus', true], ['/api/notification-focus', false]]);
+
+  const html = read('index.html');
+  const header = html.match(/<header class="topbar">([\s\S]*?)<\/header>/)[1];
+  assert.match(header, /id="today-label"[\s\S]*id="notification-focus-toggle"[\s\S]*id="notification-bell"/);
+  assert.doesNotMatch(header, /check-github-notifications/);
+  assert.match(html, /id="check-github-notifications" type="button">Check GitHub notifications<\/button>/);
+  assert.doesNotMatch(html, /notifications-check-now|notification-focus-inbox|notification-focus-settings/);
 });
 
 test('notification banner distinguishes empty, stale, login and unreachable checks', () => {

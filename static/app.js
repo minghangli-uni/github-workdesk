@@ -166,6 +166,7 @@ async function reminder(action){try{await request('/api/reminder',{method:'POST'
 const notificationReasons = {contribution:'Update on a PR you follow',mention:'You were mentioned',team_mention:'Your team was mentioned',assign:'Assigned to you',review_requested:'Review requested',author:'Update on your work',comment:'Reply in a conversation',manual:'Subscribed conversation',state_change:'Status changed'};
 let manualNotificationCheck = false;
 let notificationFocusSaving = false;
+let notificationFocusVersion = 0;
 let notificationFetchError = '';
 const notificationViewOpenedAt = Date.now();
 
@@ -185,7 +186,7 @@ function notificationHealth(data, fetchError, desktopError, at = Date.now()) {
   const checked = Date.parse(status.checked_at || '');
   const staleAfter = Number.isFinite(due) ? due + 120000
     : Number.isFinite(checked) ? checked + data.interval * 1000 + 120000 : notificationViewOpenedAt + 120000;
-  if (at > staleAfter) return describe('GitHub notification checks are overdue', 'Use Check now to see if the checks are running.');
+  if (at > staleAfter) return describe('GitHub notification checks are overdue', 'Use Check GitHub notifications in the inbox to retry.');
   if (desktopError && data.desktop) return describe('Mac notification window needs attention', desktopError);
   return null;
 }
@@ -197,22 +198,20 @@ function supportsMacFocus() {
 
 function renderNotificationFocus() {
   const focus = notificationData?.focus;
-  const local = supportsMacFocus();
+  const button = $('notification-focus-toggle');
   const enabled = focus?.enabled === true;
   const queued = focus?.queued || 0;
+  button.classList.toggle('hidden', !supportsMacFocus());
+  button.disabled = !focus;
+  button.setAttribute('aria-busy', String(notificationFocusSaving));
+  button.setAttribute('aria-pressed', String(enabled));
+  $('notification-focus-state').textContent = enabled ? 'On' : 'Off';
   const count = `${queued} alert${queued === 1 ? '' : 's'}`;
-  for (const view of ['inbox', 'settings']) {
-    const button = $('notification-focus-' + view);
-    const status = $('notification-focus-' + view + '-status');
-    button.classList.toggle('hidden', !local);
-    button.disabled = !focus || notificationFocusSaving;
-    button.setAttribute('aria-pressed', String(enabled));
-    status.classList.toggle('hidden', !local || (!enabled && !queued && view === 'inbox'));
-    status.textContent = enabled
-      ? (queued ? `Focus Mode is on. ${count} queued.` : 'Focus Mode is on. New desktop alerts will wait here.')
-      : queued ? (notificationData.desktop ? `${count} waiting to appear.` : `${count} queued. Turn on desktop alerts to replay them.`)
-      : 'Pause desktop alerts and replay them in time order when you turn Focus Mode off.';
-  }
+  button.title = enabled
+    ? (queued ? `Turn Focus Mode off · ${count} queued` : 'Turn Focus Mode off')
+    : queued
+      ? (notificationData.desktop ? `${count} waiting to appear` : `${count} queued · Desktop alerts are off`)
+      : 'Turn Focus Mode on to pause desktop alerts';
 }
 
 async function toggleNotificationFocus() {
@@ -224,6 +223,7 @@ async function toggleNotificationFocus() {
       method: 'POST', body: JSON.stringify({enabled: !notificationData.focus.enabled}),
     });
     notificationData.focus = result.focus;
+    notificationFocusVersion++;
   } catch (error) {
     toast(error.message, true);
   } finally {
@@ -244,10 +244,10 @@ function renderNotificationHealth() {
   const bell = $('notification-bell');
   bell.classList.toggle('notification-error', !!warning);
   bell.setAttribute('aria-label', `${notificationData?.unread || 0} unread notifications${warning ? ', ' + warning.title : ''}`);
-  const button = $('notifications-check-now');
+  const button = $('check-github-notifications');
   button.classList.toggle('hidden', !local);
   button.disabled = manualNotificationCheck || !notificationData?.enabled;
-  button.textContent = manualNotificationCheck ? 'Checking GitHub…' : 'Check now';
+  button.textContent = manualNotificationCheck ? 'Checking GitHub notifications…' : 'Check GitHub notifications';
   return warning;
 }
 
@@ -273,8 +273,10 @@ function renderNotifications(){
 async function refreshNotifications(){
   if(notificationRequestRunning)return;
   notificationRequestRunning=true;
+  const focusVersion=notificationFocusVersion;
   try{
     const next=await request('/api/notifications');
+    if(focusVersion!==notificationFocusVersion)next.focus=notificationData.focus;
     const fresh=notificationData&&next.username===notificationData.username?next.items.filter(n=>n.alert_seq>notificationData.latest):[];
     notificationFetchError='';notificationData=next;renderNotifications();
     if(next.enabled&&fresh.length&&!(supportsMacFocus()&&next.focus?.enabled)){
@@ -374,9 +376,8 @@ function bind(){bindViewFilters();bindPhoneAccess();bindLocalData();bindMobile()
   $('date-to').onchange=e=>{state.filter.to=e.target.value;queueFilterSave();renderTable()};
   $('notification-bell').onclick=()=>switchView('notifications');
   $('notification-health-details').onclick=()=>switchView('notifications');
-  $('notifications-check-now').onclick=checkNotificationsNow;
-  $('notification-focus-inbox').onclick=toggleNotificationFocus;
-  $('notification-focus-settings').onclick=toggleNotificationFocus;
+  $('notification-focus-toggle').onclick=toggleNotificationFocus;
+  $('check-github-notifications').onclick=checkNotificationsNow;
   $('notifications-read-all').onclick=()=>markNotificationsRead(notificationData?.items.filter(n=>n.unread)||[]);
   $('notification-settings-form').onsubmit=saveNotificationSettings;
   $('notification-browser-permission').onclick=allowBrowserNotifications;

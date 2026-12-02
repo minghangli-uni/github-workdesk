@@ -144,8 +144,10 @@ html[data-theme] :is(.nav-item,.button,.icon-button,.text-button,.row-action,sel
 .notification-error{outline:1px solid var(--amber)}
 .notification-health-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .notification-health-banner .button{flex:none}
-.notification-focus-toggle[aria-pressed="true"]{color:var(--accent-ink);background:var(--accent);border-color:var(--accent)}
-#notification-focus-settings-status{margin:8px 0 18px}
+.top-notifications{display:flex;align-items:center;gap:inherit;flex:none}
+#notification-focus-toggle{background:#eee8f9;border-color:#cfc0e8;color:#3d295a}
+#notification-focus-toggle[aria-pressed="true"]{background:#42266e;border-color:#a188d4;color:#fff}
+#notification-focus-state{min-width:3ch;text-align:center;font-size:.9em}
 #notifications-panel .panel-title-row .button-row{display:flex;gap:8px;flex-wrap:wrap}
 .settings-card label.checkbox-label{flex-direction:row;align-items:center}
 .settings-card .checkbox-label input{accent-color:var(--accent);width:16px;height:16px}
