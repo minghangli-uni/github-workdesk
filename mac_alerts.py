@@ -83,6 +83,10 @@ def build(folder):
                 'CFBundleExecutable': executable.name,
                 'CFBundlePackageType': 'APPL',
                 'LSUIElement': True,
+                'NSAppleEventsUsageDescription': (
+                    'Workdesk checks the URLs of open browser tabs when you click a notification '
+                    'so it can open the matching comment or page in a tab you already have.'
+                ),
             }))
             subprocess.run(['/usr/bin/xcrun', 'swiftc', str(SOURCE), '-o', str(target),
                             '-module-cache-path', str(folder / 'module-cache'), '-lsqlite3'],

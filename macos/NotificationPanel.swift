@@ -3,6 +3,153 @@ import SQLite3
 
 private let workdeskLinks = ["http://127.0.0.1:8765/", "http://127.0.0.1:8765/?view=notifications"]
 
+private enum Browser: String, CaseIterable {
+    case chrome = "com.google.Chrome"
+    case safari = "com.apple.Safari"
+
+    var minimizedProperty: String { self == .safari ? "miniaturized" : "minimized" }
+}
+
+private struct BrowserTab {
+    let windowID: String
+    let index: Int
+    let address: String
+}
+
+private enum ExistingBrowserTab {
+    // Match the conversation, ignoring query parameters, fragments and PR subpages.
+    static func pageKey(_ address: String) -> String? {
+        guard let parts = URLComponents(string: address), parts.user == nil, parts.password == nil else { return nil }
+        let host = parts.host?.lowercased() ?? ""
+        let path = parts.percentEncodedPath.lowercased()
+        if parts.scheme == "http", parts.port == 8765, ["127.0.0.1", "localhost", "[::1]", "::1"].contains(host),
+           path.isEmpty || path == "/" {
+            return "workdesk"
+        }
+        guard parts.scheme == "https", host == "github.com", parts.port == nil else { return nil }
+        let segments = path.split(separator: "/")
+        if segments == ["notifications"] { return "/notifications" }
+        guard segments.count >= 4, ["pull", "issues", "discussions"].contains(segments[2]),
+              segments[3].range(of: "^[1-9][0-9]*$", options: .regularExpression) != nil else { return nil }
+        if segments.count > 4 {
+            guard segments[2] == "pull", ["files", "changes", "commits", "checks", "activity"].contains(segments[4]) else { return nil }
+        }
+        return segments.prefix(4).joined(separator: "/")
+    }
+
+    static func candidates(_ tabs: [BrowserTab], for address: String) -> [BrowserTab] {
+        guard let key = pageKey(address) else { return [] }
+        let matching = tabs.filter { pageKey($0.address) == key }
+        return matching.filter { $0.address == address } + matching.filter { $0.address != address }
+    }
+
+    static func focus(_ url: URL) -> Bool {
+        let address = url.absoluteString
+        guard pageKey(address) != nil else { return false }
+        let workspace = NSWorkspace.shared
+        let running = Set(workspace.runningApplications.compactMap(\.bundleIdentifier))
+        var browsers = Browser.allCases.filter { running.contains($0.rawValue) }
+        if let front = workspace.frontmostApplication?.bundleIdentifier,
+           let browser = Browser(rawValue: front), let position = browsers.firstIndex(of: browser) {
+            browsers.remove(at: position)
+            browsers.insert(browser, at: 0)
+        }
+        for browser in browsers {
+            for tab in candidates(tabs(in: browser), for: address) {
+                if select(tab, in: browser, destination: address) { return true }
+            }
+        }
+        return false
+    }
+
+    private static func execute(_ source: String) -> NSAppleEventDescriptor? {
+        guard let script = NSAppleScript(source: source) else { return nil }
+        var error: NSDictionary?
+        let result = script.executeAndReturnError(&error)
+        return error == nil ? result : nil
+    }
+
+    static func listScript(_ browser: Browser) -> String {
+        """
+        set tabsFound to {}
+        if application id "\(browser.rawValue)" is not running then return tabsFound
+        tell application id "\(browser.rawValue)"
+            with timeout of 4 seconds
+                repeat with browserWindow in every window
+                    try
+                        set windowID to (id of browserWindow) as text
+                        set addresses to URL of every tab of browserWindow
+                        repeat with tabIndex from 1 to (count of addresses)
+                            set tabAddress to item tabIndex of addresses
+                            if tabAddress is not missing value then set end of tabsFound to {windowID, tabIndex as integer, tabAddress}
+                        end repeat
+                    end try
+                end repeat
+            end timeout
+        end tell
+        return tabsFound
+        """
+    }
+
+    private static func tabs(in browser: Browser) -> [BrowserTab] {
+        guard let result = execute(listScript(browser)), result.numberOfItems > 0 else { return [] }
+        return (1...result.numberOfItems).compactMap { offset in
+            guard let tab = result.atIndex(offset), let windowID = tab.atIndex(1)?.stringValue,
+                  let index = tab.atIndex(2)?.int32Value, index > 0,
+                  let address = tab.atIndex(3)?.stringValue else { return nil }
+            return BrowserTab(windowID: windowID, index: Int(index), address: address)
+        }
+    }
+
+    private static func quote(_ value: String) -> String {
+        let escaped = value.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\r", with: "\\r")
+            .replacingOccurrences(of: "\n", with: "\\n")
+        return "\"" + escaped + "\""
+    }
+
+    static func selectScript(_ tab: BrowserTab, in browser: Browser, destination: String) -> String? {
+        // Window IDs remain stable when the front window changes. Recheck the
+        // URL because tabs can move or navigate between listing and selection.
+        guard let numericID = Int(tab.windowID), numericID >= 0 else { return nil }
+        let windowID = browser == .safari ? String(numericID) : quote(tab.windowID)
+        let makeCurrent = browser == .safari ? "set current tab of matchedWindow to matchedTab"
+            : "set active tab index of matchedWindow to \(tab.index)"
+        return """
+        if application id "\(browser.rawValue)" is not running then return false
+        tell application id "\(browser.rawValue)"
+            with timeout of 4 seconds
+                set matchedWindow to window id \(windowID)
+                set matchedTab to tab \(tab.index) of matchedWindow
+                considering case
+                    if (URL of matchedTab) is not \(quote(tab.address)) then return false
+                end considering
+                \(makeCurrent)
+                try
+                    set \(browser.minimizedProperty) of matchedWindow to false
+                end try
+                set index of matchedWindow to 1
+                considering case
+                    set currentAddress to URL of matchedTab
+                    if currentAddress is not \(quote(tab.address)) then return false
+                    if currentAddress is not \(quote(destination)) then set URL of matchedTab to \(quote(destination))
+                end considering
+                try
+                    activate
+                end try
+                return true
+            end timeout
+        end tell
+        """
+    }
+
+    private static func select(_ tab: BrowserTab, in browser: Browser, destination: String) -> Bool {
+        guard let script = selectScript(tab, in: browser, destination: destination) else { return false }
+        return execute(script)?.booleanValue == true
+    }
+}
+
 struct Alert: Equatable {
     let id: Int64
     let title: String
@@ -460,7 +607,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
               parts.user == nil, parts.password == nil else { return }
         let github = parts.scheme == "https" && parts.host == "github.com" && parts.port == nil
         let dashboard = workdeskLinks.contains(value)
-        if github || dashboard { NSWorkspace.shared.open(url) }
+        guard github || dashboard else { return }
+        if !ExistingBrowserTab.focus(url) { NSWorkspace.shared.open(url) }
     }
 
     private func dismissAll() {
