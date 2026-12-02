@@ -20,6 +20,12 @@ class TestAssistant(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         self.assistant = ai.Assistant(lambda: Path(self.folder.name), 'GitHub Workdesk')
 
+    def test_long_dictated_draft_can_use_the_full_conversation_budget(self):
+        draft = {'role':'user', 'content':'x' * 18_000}
+        self.assertEqual(ai.chat_messages({'messages':[draft]}), [draft])
+        with self.assertRaises(ai.AIError):
+            ai.chat_messages({'messages':[{**draft, 'content':draft['content'] + 'x'}]})
+
     def test_configured_keys_are_private_and_do_not_follow_an_endpoint_change(self):
         data = self.assistant.configure({'provider': 'compatible', 'model': 'local-model',
                                          'endpoint': ai.LOCAL_ENDPOINT, 'key': 'test-private-key'})

@@ -610,6 +610,10 @@ async function sendAIMessage(event) {
   const draft = $('ai-prompt').value;
   const prompt = draft.trim();
   if (!prompt || aiRecording || aiPanel.sending || aiPanel.configuring) return;
+  if (prompt.length > $('ai-prompt').maxLength) {
+    aiStatus('ai-chat-status', 'Shorten the draft before sending.', true);
+    return;
+  }
   if (!canContinueAIChat()) {
     aiStatus('ai-chat-status', 'Start a new chat to send a message using the active connection.', true);
     return;

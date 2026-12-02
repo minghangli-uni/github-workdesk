@@ -112,7 +112,7 @@ def chat_messages(payload):
         role = 'assistant' if index % 2 else 'user'
         if (not isinstance(message, dict) or message.get('role') != role
                 or not isinstance(message.get('content'), str) or not message['content'].strip()
-                or len(message['content']) > (12_000 if role == 'assistant' else 8_000)):
+                or len(message['content']) > (12_000 if role == 'assistant' else 18_000)):
             raise AIError('A chat message is empty, too long, or out of order.')
         history.append({'role': role, 'content': message['content']})
     if sum(len(message['content']) for message in history) > 18_000:

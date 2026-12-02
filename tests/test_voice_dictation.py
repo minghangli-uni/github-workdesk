@@ -42,6 +42,11 @@ class TestVoiceDictation(TestCase):
                 transcribe(audio)
         request.assert_not_called()
 
+    @patch('voice_dictation._request', return_value={'engine': ENGINE, 'model': MODEL, 'text': ''})
+    def test_silent_segment_returns_an_empty_transcript(self, request):
+        self.assertEqual(transcribe(recording()), {'text': ''})
+        request.assert_called_once()
+
     @patch('voice_dictation._request')
     def test_readiness_requires_the_downloaded_local_qwen_model(self, request):
         request.return_value = {'models': [{'engine': ENGINE, 'id': MODEL, 'downloaded': False}]}

@@ -96,6 +96,6 @@ def transcribe(audio):
     if result.get('engine') != ENGINE or result.get('model') != MODEL:
         raise AIError('TypeWhisper did not return a transcription from the local Qwen3 model.', 502)
     text = result.get('text')
-    if not isinstance(text, str) or not text.strip():
-        raise AIError('No speech was recognised. Try speaking a little closer to the microphone.')
+    if not isinstance(text, str):
+        raise AIError('TypeWhisper did not return transcription text.', 502)
     return {'text': text.strip()}
