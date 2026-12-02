@@ -1,7 +1,11 @@
 'use strict';
 
 // Cache appearance for first paint; the database stores the saved preference.
-const AVAILABLE_THEMES = new Set(['system', 'github-light', 'github-dark', 'linear-dark', 'catppuccin-mocha', 'nord', 'dracula']);
+const AVAILABLE_THEMES = new Set([
+  'system', 'github-light', 'github-dark', 'linear-dark', 'catppuccin-mocha', 'nord', 'dracula',
+  'vscode-light-plus', 'quiet-light', 'solarized-light', 'rose-pine-dawn',
+  'vscode-dark-plus', 'monokai', 'solarized-dark', 'one-dark', 'tokyo-night', 'gruvbox-dark',
+]);
 let notificationData = null;
 let notificationRequestRunning = false;
 let selectedTheme = 'system';

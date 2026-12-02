@@ -293,18 +293,52 @@ test('choosing contribution status switches to the matching tab and resets do no
   assert.equal(h.context.contributionView.drafts.get('pr:1'),'Private unsaved note');
 });
 
-test('all status colour pairs meet 4.5:1 text contrast in light and dark modes', () => {
-  const css = read('styles.css');
-  const matches = [...css.matchAll(/--status-(\w+)-(bg|fg):(#\w{6})/g)];
-  assert.equal(matches.length,24);
+function colourContrast(first, second) {
   function luminance(hex) {
     const rgb=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255).map(v=>v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4);
     return rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722;
   }
+  const a = luminance(first), b = luminance(second);
+  return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+}
+
+test('all status colour pairs meet 4.5:1 text contrast in light and dark modes', () => {
+  const css = read('styles.css');
+  const matches = [...css.matchAll(/--status-(\w+)-(bg|fg):(#\w{6})/g)];
+  assert.equal(matches.length,24);
   for (let i=0;i<matches.length;i+=2) {
-    const a=luminance(matches[i][3]),b=luminance(matches[i+1][3]);
-    const ratio=(Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+    const ratio = colourContrast(matches[i][3], matches[i+1][3]);
     assert.ok(ratio>=4.5, `${matches[i][1]} has ${ratio.toFixed(2)}:1 contrast`);
+  }
+});
+
+test('new appearance palettes keep text, links and controls readable', () => {
+  const css = read('styles.css');
+  const html = read('index.html');
+  const palettes = {
+    Light: ['vscode-light-plus', 'quiet-light', 'solarized-light', 'rose-pine-dawn'],
+    Dark: ['vscode-dark-plus', 'monokai', 'solarized-dark', 'one-dark', 'tokyo-night', 'gruvbox-dark'],
+  };
+  const pairs = [
+    ['text', 'bg'], ['text', 'surface2'], ['sub', 'surface3'], ['muted', 'table-header'],
+    ['nav-text', 'side'], ['nav-active-text', 'nav-active-bg'], ['accent', 'surface'],
+    ['accent-ink', 'accent'], ['accent2', 'surface2'], ['red', 'surface2'],
+    ['amber', 'surface2'], ['green', 'surface2'],
+  ];
+  for (const [scheme, themes] of Object.entries(palettes)) {
+    const group = html.split(`<optgroup label="${scheme} themes">`)[1]?.split('</optgroup>')[0];
+    assert.ok(group, `Missing ${scheme} theme group`);
+    for (const theme of themes) {
+      assert.ok(group.includes(`value="${theme}"`), `${theme} missing from ${scheme} options`);
+      const block = css.split(`html[data-theme="${theme}"] {`)[1]?.split('}')[0];
+      assert.ok(block?.includes(`color-scheme:${scheme.toLowerCase()};`), `Missing ${theme} palette`);
+      const colours = Object.fromEntries([...block.matchAll(/--([\w-]+):(#[\da-f]{6})/g)]
+        .map(([, token, hex]) => [token, hex]));
+      for (const [fg, bg] of pairs) {
+        const ratio = colourContrast(colours[fg], colours[bg]);
+        assert.ok(ratio >= 4.5, `${theme} ${fg}/${bg} has ${ratio.toFixed(2)}:1 contrast`);
+      }
+    }
   }
 });
 
