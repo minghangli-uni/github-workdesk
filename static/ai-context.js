@@ -111,7 +111,7 @@ async function buildAIContext(data, sources, range) {
   }
   const last = data.runs.find(run => run.finished_at && ['success','limited','partial'].includes(run.status));
   const header = [
-    `Workdesk date range ${range.start} – ${range.end} (${workspaceTimeZoneLabel(zone)}).`,
+    `Workdesk date range ${range.start} – ${range.end} (${workspaceTimeZoneLabel(zone, data.settings)}).`,
     dailySnapshot ? `Daily Work hours ${range.from}–${range.to}.` : '',
     'Open PRs and issues are current snapshots when included.',
     last ? `Last GitHub sync ${last.finished_at} (${last.status}). Coverage depends on local sync history.`

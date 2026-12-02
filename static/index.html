@@ -183,7 +183,11 @@
             <p class="settings-note" id="notification-delivery-note"></p>
             <p class="settings-note hidden" id="notification-window-error" role="status"></p>
             <p class="settings-note" id="notification-local-note">GitHub may require a longer check interval. Background checks use your <code>gh auth login</code> credentials.</p>
-          </div><div class="panel settings-card"><div class="eyebrow">APPEARANCE</div><h2>Theme</h2><p>Choose a familiar developer palette. Your preference is saved with your Workdesk data and included in backups.</p><label>Time zone<select id="workspace-time-zone"></select></label><label>Colour theme<select id="theme-select">
+          </div><div class="panel settings-card"><div class="eyebrow">APPEARANCE</div><h2>Theme</h2><p>Choose a familiar developer palette. Your preference is saved with your Workdesk data and included in backups.</p>
+              <label>Find a time zone<input id="workspace-time-zone-search" type="search" placeholder="Country or city" autocomplete="off"></label>
+              <label>Time zone<select id="workspace-time-zone"></select></label>
+              <p id="workspace-time-zone-results" class="settings-note" role="status" hidden></p>
+              <label>Colour theme<select id="theme-select">
                 <option value="system">Follow system</option>
                 <optgroup label="Light themes">
                   <option value="github-light">GitHub Light</option>
@@ -329,6 +333,7 @@
   <script src="/static/mobile.js" defer></script>
   <script src="/static/local-data.js" defer></script>
   <script src="/static/phone-access.js" defer></script>
+  <script src="/static/time-zone-cities.js" defer></script>
   <script src="/static/time-zone.js" defer></script>
   <script src="/static/ai-context.js" defer></script>
   <script src="/static/ai-voice.js" defer></script>

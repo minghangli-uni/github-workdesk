@@ -23,6 +23,7 @@ Closed-app iPhone push alerts are not enabled by this connection.
 - **My contributions:** active and historical PRs, authored/co-authored commits, submitted reviews, contribution evidence, private notes, and followed PR updates.
 - **Review queue:** requests for your review; removed requests are not automatically assumed to have been reviewed.
 - **Weekly Work Report:** in Daily Work, select This week or Last week for a Monday–Sunday report in your workspace time zone and selected daily hours. Work items stay together in date order, with a status marker for each. Under Review lists pending requests dated within the range. Awaiting Reviewer lists newly opened PRs that require approval and have no pending reviewer. Copy Markdown also includes your review queue and current cross-repository blockers.
+- **Workspace time zone:** search by country or city in Settings. The offline picker groups capitals and representative cities by region. City names come from [GeoNames (CC BY 4.0)](https://www.geonames.org/export/), and time-zone identifiers come from the [IANA Time Zone Database](https://www.iana.org/time-zones).
 - **Issues:** assigned issues and issues you created.
 - **Personal tasks:** title, priority, due date, notes, links, completion status and history, independent of GitHub.
 - **Roles and status:** separate role badges backed by contribution evidence, with purple Merged, red Closed without merge, green Open and grey Draft badges across the work table and contributions. A removed review request never implies a submitted review.

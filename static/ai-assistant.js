@@ -59,7 +59,7 @@ function renderAISources() {
   const provider = aiPanel.settings?.provider;
   const destination = provider === 'compatible' ? new URL(aiPanel.settings.providers.compatible.endpoint).host
     : aiProviders[provider] || 'the connected model';
-  const ranges = 'Dates use ' + workspaceTimeZoneLabel(zone) + '. Open PRs and issues show the current snapshot.';
+  const ranges = 'Dates use ' + workspaceTimeZoneLabel(zone, state.data.settings) + '. Open PRs and issues show the current snapshot.';
   $('ai-context-note').textContent = sources.length
     ? `Selected titles, statuses, dates and links are sent to ${destination} with this message. ${ranges}`
     : 'Only this conversation is sent. Select sources to include current Workdesk records.';
@@ -517,7 +517,7 @@ function appendAIWorkItems(items, owner) {
   form.className = 'ai-work-item-review';
   form.innerHTML = `<fieldset>
     <legend>Work items for @${esc(owner)}</legend>
-    <label>Item date and time (${esc(workspaceTimeZoneLabel(zone))})
+    <label>Item date and time (${esc(workspaceTimeZoneLabel(zone, state.data.settings))})
       <input name="timestamp" type="datetime-local" required value="${defaultTime}">
     </label>
     ${items.map((item, index) => `<div class="ai-work-item-row">

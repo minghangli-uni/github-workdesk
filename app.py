@@ -185,6 +185,7 @@ def init_db():
             'focus_orgs': DEFAULT_ORGS,
             'lookback_days': 365,
             'workspace_timezone': '',
+            'workspace_timezone_location': '',
             'theme': 'system',
             'theme_configured': False,
             'view_filters': {},
@@ -1004,6 +1005,8 @@ class WorkdeskAPI:
                 return self.serve_static('daily-work.js', 'text/javascript; charset=utf-8')
             if uri.path == '/static/time-zone.js':
                 return self.serve_static('time-zone.js', 'text/javascript; charset=utf-8')
+            if uri.path == '/static/time-zone-cities.js':
+                return self.serve_static('time-zone-cities.js', 'text/javascript; charset=utf-8')
             if uri.path == '/static/pr-readiness.js':
                 return self.serve_static('pr-readiness.js', 'text/javascript; charset=utf-8')
             if uri.path == '/static/app.js':
@@ -1137,8 +1140,12 @@ class WorkdeskAPI:
                         con.execute("UPDATE settings SET value=? WHERE key='view_filters'", (json.dumps(saved),))
                     if 'workspace_timezone' in p:
                         zone = p['workspace_timezone']
+                        location = p.get('workspace_timezone_location', '')
                         if not isinstance(zone, str) or (zone and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_+/-]{0,95}', zone)):
                             raise ValueError('Choose a valid time zone.')
+                        if (not isinstance(location, str) or len(location) > 160
+                                or any(ord(char) < 32 for char in location)):
+                            raise ValueError('Choose a valid time zone city.')
                         if zone:
                             try:
                                 ZoneInfo(zone)
@@ -1146,6 +1153,8 @@ class WorkdeskAPI:
                                 if sys.platform != 'win32':
                                     raise ValueError('Choose a valid time zone.') from None
                         con.execute("UPDATE settings SET value=? WHERE key='workspace_timezone'", (json.dumps(zone),))
+                        con.execute("UPDATE settings SET value=? WHERE key='workspace_timezone_location'",
+                                    (json.dumps(location if zone else ''),))
                     if 'theme' in p:
                         theme = p['theme']
                         if not isinstance(theme, str) or theme not in THEMES:

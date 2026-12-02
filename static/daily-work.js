@@ -181,7 +181,7 @@ function dailyWorkReport(data, range, saved, now = new Date()) {
     empty:'No pending cross-repository dependencies on PRs opened by the end of this range.',
     items:blockers.sort((a,b) => a.key.localeCompare(b.key)),
   });
-  return {...selected, today, username, zone, weekly, sections};
+  return {...selected, today, username, zone, zoneLabel:workspaceTimeZoneLabel(zone, data.settings), weekly, sections};
 }
 
 function dailyItemKey(item) {
@@ -207,7 +207,7 @@ function markdownText(value) {
 
 function dailyWorkMarkdown(report, sections) {
   const heading = (report.weekly ? 'Weekly Work Report · ' : '') + dailyDateLabel(report);
-  const markdown = [`## ${heading}\n${report.from}–${report.to} · ${workspaceTimeZoneLabel(report.zone)}`];
+  const markdown = [`## ${heading}\n${report.from}–${report.to} · ${report.zoneLabel}`];
   if (report.weekly) markdown.push('Review queues, blockers and manual item statuses reflect the current Workdesk snapshot.');
   for (const {title, empty, items} of sections) {
     const rows = items.map(item => {
@@ -259,7 +259,7 @@ function renderDailyWork() {
   DAILY_RANGE_FIELDS.forEach((field, index) => { $('daily-' + field).value = values[index]; });
   for (const preset of DAILY_PRESETS) $('daily-' + preset).setAttribute('aria-pressed', String(report.preset === preset));
   $('daily-dateline').textContent = (report.weekly ? 'Weekly Work Report · ' : '') + dailyDateLabel(report);
-  $('daily-window').textContent = `Daily hours · ${workspaceTimeZoneLabel(report.zone)}`;
+  $('daily-window').textContent = `Daily hours · ${report.zoneLabel}`;
   const entryTime = $('daily-entry-time');
   if (!entryTime.value || (previous && !dailyView.editing && !$('daily-entry-title').value
       && entryTime.value === dailyEntryTime(previous))) {

@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const daily = vm.createContext({});
-for (const file of ['time-zone.js', 'daily-work.js']) {
+for (const file of ['time-zone-cities.js', 'time-zone.js', 'daily-work.js']) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static', file), 'utf8'), daily);
 }
 
@@ -226,4 +226,26 @@ test('China standard time uses the Harbin label for saved Shanghai and Harbin se
     assert.equal(daily.workspaceTimeParts(now, report.zone).time, '01:00:00');
     assert.match(daily.dailyWorkMarkdown(report, report.sections), /07:00–19:00 · Asia\/Harbin/);
   }
+});
+
+test('the offline picker finds capitals and regional cities with their distinct clock rules', () => {
+  const catalog = daily.workspaceZoneCatalog();
+  assert.deepEqual(Array.from(catalog.slice(0,2), group => group.region), ['Asia','Europe']);
+  const countries = Object.fromEntries(Array.from(catalog, group => [group.region, group.cities]));
+  const zones = Object.fromEntries(countries.Oceania.filter(city => city.label.startsWith('Australia / '))
+    .map(city => [city.label.split(' / ')[1], city.zone]));
+  assert.equal(zones.Canberra, 'Australia/Sydney');
+  assert.equal(zones.Melbourne, 'Australia/Melbourne');
+  assert.equal(zones.Perth, 'Australia/Perth');
+  assert.equal(zones.Sydney, 'Australia/Sydney');
+  assert.equal(daily.findWorkspaceCity(catalog, zones.Sydney, 'Australia / Canberra').label, 'Australia / Canberra');
+  assert.equal(daily.findWorkspaceCity(catalog, 'Asia/Shanghai').label, 'China / Harbin');
+  assert.equal(daily.findWorkspaceCity(catalog, 'Asia/Shanghai', 'China / Beijing').label, 'China / Beijing');
+  const instant = '2026-12-02T00:00:00Z';
+  assert.equal(daily.workspaceTimeParts(instant, zones.Melbourne).time, '11:00:00');
+  assert.equal(daily.workspaceTimeParts(instant, zones.Perth).time, '08:00:00');
+  assert.equal(daily.workspaceTimeParts(instant, zones.Adelaide).time, '10:30:00');
+  const data = {settings:{workspace_timezone:zones.Canberra,workspace_timezone_location:'Australia / Canberra'}, tasks:[]};
+  const report = daily.dailyWorkReport(data, null, null, new Date(instant));
+  assert.match(daily.dailyWorkMarkdown(report, report.sections), /Australia \/ Canberra/);
 });
