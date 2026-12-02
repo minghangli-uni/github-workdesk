@@ -57,7 +57,7 @@ test('Daily Work filters review requests, completed activity and manual items by
   const report = daily.dailyWorkReport(data, range, saved, now);
   assert.equal(report.sections[0].items.map(item => item.description).join(', '),
     'Issue closed, , Review, Merged');
-  assert.equal(report.sections[1].items.map(item => item.title).join(','), 'Example 8,Example 4');
+  assert.equal(report.sections[1].items.map(item => item.title).join(','), 'Example 4');
   assert.equal(report.sections[2].items.map(item => item.title).join(','), 'Example 5,Undated pending request');
   const all = daily.dailyFilteredSections(report, 'all');
   const markdown = daily.dailyWorkMarkdown(report, all);
@@ -66,16 +66,51 @@ test('Daily Work filters review requests, completed activity and manual items by
   assert.match(markdown, /- \[x\] example\/demo — \[Example 7\].*#pullrequestreview-27.* — Review/);
   assert.match(markdown, /Waiting review — Reviewers: earlier-teammate, reviewer-one/);
   assert.match(markdown, /### To Review\n\n- \[ \] example\/demo/);
-  assert.doesNotMatch(markdown, /Evening notes|comment-22|approved|@reviewer-one|Example 3|Example 6/);
+  assert.doesNotMatch(markdown, /Evening notes|comment-22|approved|@reviewer-one|Example [368]/);
   const open = daily.dailyFilteredSections(report, 'outstanding');
   assert.equal(open[0].items.map(item => item.title).join(','), 'Plan the release');
   const narrower = daily.dailyWorkReport(data, {...range,start:'2026-12-01',end:'2026-12-01'}, saved, now);
   assert.equal(narrower.sections[0].items.length, 0);
-  assert.equal(narrower.sections[1].items.map(item => item.title).join(','), 'Example 8,Example 4');
+  assert.equal(narrower.sections[1].items.length, 0);
   assert.equal(narrower.sections[2].items.length, 0);
   const doneOnly = daily.dailyFilteredSections(report, 'done');
-  assert.equal(doneOnly[1].items.length, 2);
+  assert.equal(doneOnly[1].items.length, 1);
   assert.equal(doneOnly[2].items.length, 2);
+});
+
+test('Under Review requires an in-range request or a recent opening while awaiting review', () => {
+  const data = {
+    settings:{workspace_timezone:'Australia/Melbourne', last_synced_user:'fixture'},
+    tasks:[
+      task(1),
+      task(2),
+      task(3),
+      task(4),
+      task(5, {created_at:'2026-12-01T20:10:00Z'}),
+      task(6, {created_at:'2026-12-01T21:00:00Z'}),
+      task(7),
+    ],
+    contributions:{username:'fixture', items:[{...task(5), status:'Awaiting review'}]},
+  };
+  const saved = {review_requests:{
+    'gh:example/demo#1':[{name:'previous-day',timestamp:'2026-12-01T06:30:00Z'}],
+    'gh:example/demo#2':[{name:'in-hours',timestamp:'2026-12-01T20:00:00Z'}],
+    'gh:example/demo#3':[{name:'outside-hours',timestamp:'2026-12-02T08:01:00Z'}],
+    'gh:example/demo#4':[{name:'next-day',timestamp:'2026-12-02T20:00:00Z'}],
+    'gh:example/demo#6':[{name:'undated-new',timestamp:null}],
+    'gh:example/demo#7':[{name:'undated-old',timestamp:null}],
+  }};
+  const range = {start:'2026-12-02', end:'2026-12-02', from:'07:00', to:'19:00'};
+  const now = new Date('2026-12-03T05:00:00Z');
+  const underReview = (dates = {}) => daily.dailyWorkReport(data, {...range,...dates}, saved, now).sections[1].items;
+  assert.deepEqual(Array.from(underReview(), item => [item.title,item.day,item.time,item.description]), [
+    ['Example 2','2026-12-02','07:00','Waiting review'],
+    ['Example 5','2026-12-02','07:10','Ready for review'],
+    ['Example 6','2026-12-02','08:00','Opened · review request date unavailable'],
+  ]);
+  assert.deepEqual(Array.from(underReview().find(item => item.number === '6').reviewers), ['undated-new']);
+  assert.equal(underReview({start:'2026-12-01'})[0].title, 'Example 1');
+  assert.equal(underReview({end:'2026-12-03'}).at(-1).title, 'Example 4');
 });
 
 test('manual timestamps keep their instant when viewed in another time zone', () => {
