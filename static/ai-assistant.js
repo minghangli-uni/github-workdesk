@@ -613,8 +613,55 @@ function applyAIStarter(key) {
   $('ai-prompt').focus();
 }
 
+function bindAIPanelResize() {
+  const panel = $('ai-panel');
+  const handle = $('ai-resize');
+  const key = 'workdesk.ai.panelSize';
+  const resize = (width, height) => {
+    panel.style.setProperty('--ai-panel-width', Math.round(width) + 'px');
+    panel.style.setProperty('--ai-panel-height', Math.round(height) + 'px');
+  };
+  const save = () => {
+    const {width, height} = panel.getBoundingClientRect();
+    try {
+      localStorage.setItem(key, JSON.stringify({width, height}));
+    } catch (_) { /* The current tab still keeps the adjusted size. */ }
+  };
+  try {
+    const size = JSON.parse(localStorage.getItem(key));
+    if (size && Number.isFinite(size.width) && Number.isFinite(size.height)) resize(size.width, size.height);
+  } catch (_) { /* Use the default size if storage is unavailable. */ }
+
+  let drag = null;
+  handle.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    const {width, height} = panel.getBoundingClientRect();
+    drag = {id:event.pointerId, x:event.clientX, y:event.clientY, width, height};
+    handle.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  };
+  handle.onpointermove = event => {
+    if (drag?.id !== event.pointerId) return;
+    resize(drag.width + drag.x - event.clientX, drag.height + drag.y - event.clientY);
+  };
+  handle.onlostpointercapture = event => {
+    if (drag?.id !== event.pointerId) return;
+    drag = null;
+    save();
+  };
+  handle.onkeydown = event => {
+    const delta = {ArrowLeft:[24,0], ArrowRight:[-24,0], ArrowUp:[0,24], ArrowDown:[0,-24]}[event.key];
+    if (!delta) return;
+    event.preventDefault();
+    const {width, height} = panel.getBoundingClientRect();
+    resize(width + delta[0], height + delta[1]);
+    save();
+  };
+}
+
 function bindAIAssistant() {
   bindAIVoice();
+  bindAIPanelResize();
   const prompt = $('ai-prompt');
   prompt.addEventListener('input', resizeAIPrompt);
   let promptWidth;
