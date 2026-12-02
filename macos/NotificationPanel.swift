@@ -78,14 +78,15 @@ private enum ExistingBrowserTab {
         }
 
         var availableBrowsers: [Browser] = []
+        var existingWindows: [(Browser, String)] = []
         for browser in browsers {
-            guard let tabs = tabs(in: browser, search: &search) else {
+            guard let windows = windows(in: browser, search: &search) else {
                 search.mayHaveWindows = true
                 continue
             }
-            let matches = candidates(tabs, for: address)
-            search.mayHaveWindows = search.mayHaveWindows || !tabs.isEmpty
-            search.details.append("\(browser.rawValue): \(tabs.count) tabs, \(matches.count) matching.")
+            let matches = candidates(windows.tabs, for: address)
+            search.mayHaveWindows = search.mayHaveWindows || !windows.ids.isEmpty
+            search.details.append("\(browser.rawValue): \(windows.ids.count) windows, \(windows.tabs.count) tabs, \(matches.count) matching.")
             for tab in matches {
                 if select(tab, in: browser, destination: address, search: &search) {
                     search.outcome = "Reused an existing browser tab."
@@ -93,8 +94,18 @@ private enum ExistingBrowserTab {
                 }
             }
             availableBrowsers.append(browser)
+            existingWindows.append(contentsOf: windows.ids.map { (browser, $0) })
         }
 
+        for (browser, windowID) in existingWindows {
+            let script = newTabScript(in: browser, windowID: windowID, destination: address)
+            if execute(script, in: browser, stage: "new tab", search: &search)?.booleanValue == true {
+                search.outcome = "Opened a new tab in an existing browser window."
+                return search
+            }
+        }
+
+        guard !search.mayHaveWindows else { return search }
         for browser in availableBrowsers {
             let script = newWindowScript(in: browser, destination: address)
             if execute(script, in: browser, stage: "new window", search: &search)?.booleanValue == true {
@@ -122,12 +133,14 @@ private enum ExistingBrowserTab {
 
     static func listScript(_ browser: Browser) -> String {
         """
+        set windowsFound to {}
         set tabsFound to {}
-        if application id "\(browser.rawValue)" is not running then return tabsFound
+        if application id "\(browser.rawValue)" is not running then return {windowsFound, tabsFound}
         tell application id "\(browser.rawValue)"
             with timeout of 4 seconds
                 repeat with browserWindow in every window
                     set windowID to (id of browserWindow) as text
+                    set end of windowsFound to windowID
                     set addresses to URL of every tab of browserWindow
                     repeat with tabIndex from 1 to (count of addresses)
                         set tabAddress to item tabIndex of addresses
@@ -137,20 +150,26 @@ private enum ExistingBrowserTab {
                 end repeat
             end timeout
         end tell
-        return tabsFound
+        return {windowsFound, tabsFound}
         """
     }
 
-    private static func tabs(in browser: Browser, search: inout BrowserSearch) -> [BrowserTab]? {
-        guard let result = execute(listScript(browser), in: browser, stage: "listing", search: &search) else { return nil }
+    private static func windows(in browser: Browser, search: inout BrowserSearch) -> (ids: [String], tabs: [BrowserTab])? {
+        guard let result = execute(listScript(browser), in: browser, stage: "listing", search: &search),
+              let windowIDs = result.atIndex(1), let browserTabs = result.atIndex(2) else { return nil }
+        var ids: [String] = []
+        for offset in 0..<windowIDs.numberOfItems {
+            guard let id = windowIDs.atIndex(offset + 1)?.stringValue else { return nil }
+            ids.append(id)
+        }
         var tabs: [BrowserTab] = []
-        for offset in 0..<result.numberOfItems {
-            guard let tab = result.atIndex(offset + 1), let windowID = tab.atIndex(1)?.stringValue,
+        for offset in 0..<browserTabs.numberOfItems {
+            guard let tab = browserTabs.atIndex(offset + 1), let windowID = tab.atIndex(1)?.stringValue,
                   let index = tab.atIndex(2)?.int32Value, index > 0,
                   let address = tab.atIndex(3)?.stringValue else { return nil }
             tabs.append(BrowserTab(windowID: windowID, index: Int(index), address: address))
         }
-        return tabs
+        return (ids, tabs)
     }
 
     private static func quote(_ value: String) -> String {
@@ -181,6 +200,18 @@ private enum ExistingBrowserTab {
         return windowScript(browser, windowID: tab.windowID, action: action)
     }
 
+    static func newTabScript(in browser: Browser, windowID: String, destination: String) -> String {
+        let makeCurrent = browser == .safari ? "set current tab of matchedWindow to createdTab"
+            : "set active tab index of matchedWindow to (count of tabs of matchedWindow)"
+        let action = """
+        set createdTab to make new tab at end of tabs of matchedWindow with properties {URL:\(quote(destination))}
+        try
+            \(makeCurrent)
+        end try
+        """
+        return windowScript(browser, windowID: windowID, action: action)
+    }
+
     static func newWindowScript(in browser: Browser, destination: String) -> String {
         let create = browser == .safari
             ? "make new document with properties {URL:\(quote(destination))}"
@@ -192,6 +223,7 @@ private enum ExistingBrowserTab {
         if application id "\(browser.rawValue)" is not running then return false
         tell application id "\(browser.rawValue)"
             with timeout of 4 seconds
+                if (count of windows) is not 0 then return false
                 \(create)
                 try
                     activate
@@ -267,7 +299,7 @@ private func openWorkdeskLink(_ value: String, allowLocal: Bool = false, allowWe
         return nil
     }
     if search.mayHaveWindows {
-        saveBrowserSearch(search, outcome: "Could not reuse or open a browser window.", fromPanel: allowLocal)
+        saveBrowserSearch(search, outcome: "Could not reuse an existing page or open a tab.", fromPanel: allowLocal)
         if let browser = search.blockedBrowser {
             let name = browser == .chrome ? "Google Chrome" : "Safari"
             return "Check that Workdesk Notifications can control \(name) in System Settings → Privacy & Security → Automation, then try again."
