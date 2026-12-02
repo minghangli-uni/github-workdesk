@@ -179,6 +179,10 @@ class Assistant:
             os.close(fd)
         with closing(sqlite3.connect(path, timeout=25)) as con, con:
             con.execute('CREATE TABLE IF NOT EXISTS ai_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)')
+            con.execute('''CREATE TABLE IF NOT EXISTS ai_chats (
+                id TEXT PRIMARY KEY, provider TEXT NOT NULL, connection TEXT NOT NULL,
+                title TEXT NOT NULL, updated_at TEXT NOT NULL, messages TEXT NOT NULL
+            )''')
             if write:
                 con.execute('BEGIN IMMEDIATE')
             yield con
@@ -385,6 +389,51 @@ class Assistant:
         return [{'id': model['slug'], 'label': model.get('display_name') or model['slug']}
                 for model in data.get('models', []) if model.get('visibility') == 'list' and model.get('slug')]
 
+    @staticmethod
+    def read_chat(con, chat_id):
+        if not isinstance(chat_id, str) or not re.fullmatch(r'[0-9a-f]{32}', chat_id):
+            raise AIError('Choose a valid saved chat.')
+        row = con.execute('SELECT provider, connection, title, updated_at, messages FROM ai_chats WHERE id=?',
+                          (chat_id,)).fetchone()
+        if not row:
+            raise AIError('This saved chat could not be found.', 404)
+        provider, connection, title, updated_at, messages = row
+        return {'id':chat_id, 'provider':provider, 'connection':connection, 'title':title,
+                'updated_at':updated_at, 'messages':json.loads(messages)}
+
+    def history(self, chat_id=None):
+        with self.db() as con:
+            if chat_id is not None:
+                return self.read_chat(con, chat_id)
+            rows = con.execute('SELECT id, title, provider, updated_at FROM ai_chats ORDER BY updated_at DESC, rowid DESC')
+            return {'chats':[{'id':chat_id, 'title':title, 'provider':provider, 'updated_at':updated_at}
+                             for chat_id, title, provider, updated_at in rows]}
+
+    def checked_chat(self, con, payload):
+        chat = self.read_chat(con, payload['chat_id'])
+        if (chat['provider'], chat['connection']) != (payload['provider'], payload.get('connection')):
+            raise AIError('This chat uses a different AI connection. Start a new chat to use the active connection.', 409)
+        if payload.get('revision') != len(chat['messages']):
+            raise AIError('This chat changed in another tab. Reopen it from History before sending.', 409)
+        return chat
+
+    def save_turn(self, payload, answer):
+        chat_id = payload['chat_id']
+        prompt = payload['messages'][-1]['content']
+        turn = [{'role':'user', 'content':prompt}, {'role':'assistant', 'content':answer}]
+        now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
+        with self.db(write=True) as con:
+            if chat_id is None:
+                chat_id = uuid.uuid4().hex
+                title = ' '.join(prompt.split())[:90]
+                con.execute(f'INSERT INTO ai_chats VALUES (?,?,?,?,{now},?)',
+                            (chat_id, payload['provider'], payload.get('connection', ''), title, json.dumps(turn)))
+            else:
+                chat = self.checked_chat(con, payload)
+                con.execute(f'UPDATE ai_chats SET updated_at={now}, messages=? WHERE id=?',
+                            (json.dumps(chat['messages'] + turn), chat_id))
+        return chat_id
+
     def chat(self, payload):
         provider = payload.get('provider')
         if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
@@ -392,6 +441,8 @@ class Assistant:
         messages = chat_messages(payload)
         with self.db() as con:
             saved = self.read(con, provider, {})
+            if payload.get('chat_id') is not None:
+                self.checked_chat(con, payload)
         if payload.get('connection') != saved.get('connection', ''):
             raise AIError('The connection changed. Reopen AI Assistant and start a new chat.', 409)
         model = saved.get('model', DEFAULT_MODELS[provider])
@@ -408,7 +459,11 @@ class Assistant:
             self.chat_slots.release()
         if not isinstance(answer, str) or not answer.strip():
             raise AIError('The model returned an empty reply. Try a different prompt.', 502)
-        return {'reply': answer.strip(), 'model': model}
+        answer = answer.strip()
+        result = {'reply':answer, 'model':model}
+        if 'chat_id' in payload:
+            result['chat_id'] = self.save_turn(payload, answer)
+        return result
 
     def complete(self, provider, model, key, saved, messages):
         if provider in ('chatgpt', 'openai'):

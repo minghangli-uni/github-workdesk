@@ -4,7 +4,7 @@ const aiProviders = {
   chatgpt:'ChatGPT plan', openai:'OpenAI API', claude:'Claude API', compatible:'Compatible API',
 };
 const aiPanel = {
-  settings:null, messages:[], models:[], sending:false, configuring:false,
+  settings:null, messages:[], chat:null, historyOpen:false, historyLoad:0, models:[], sending:false, configuring:false,
   loading:false, setup:false, initializedRange:false, extractWorkItems:false, poll:null,
 };
 const aiStarters = {
@@ -70,9 +70,7 @@ function applyAISettings(settings) {
   aiPanel.settings = settings;
   if (previous && (previous.provider !== settings.provider ||
       previous.providers[previous.provider].connection !== settings.providers[settings.provider].connection)) {
-    $('ai-messages').replaceChildren();
-    aiPanel.messages = [];
-    $('ai-welcome').hidden = false;
+    showAIChat(null);
   }
   const current = settings.providers[settings.provider];
   const label = aiReady() ? `${aiProviders[settings.provider]} · ${current.model}` : 'Connect a model to start';
@@ -138,8 +136,9 @@ function setAIPrompt(value) {
 function showAISetup(show) {
   if (show) cancelAIVoice();
   aiPanel.setup = show;
-  $('ai-setup').hidden = !show;
-  $('ai-chat').hidden = show;
+  aiPanel.historyOpen = false;
+  aiPanel.historyLoad++;
+  renderAISection();
   $('ai-connections').setAttribute('aria-pressed', String(show));
   if ($('ai-panel').hidden) return;
   if (show) $('ai-provider').focus();
@@ -173,7 +172,7 @@ async function toggleAI(open) {
   try {
     const settings = await loadAISettings();
     if (settings.chatgpt.pending) pollAIAuth();
-    showAISetup(aiPanel.setup);
+    if (!aiPanel.historyOpen) showAISetup(aiPanel.setup);
     if (aiPanel.setup && settings.provider === 'chatgpt' && settings.chatgpt.eligible
         && !settings.providers.chatgpt.model) await loadAIModels();
   } catch (error) {
@@ -303,7 +302,7 @@ async function disconnectAI() {
   }
 }
 
-function appendAIMessage(role, text) {
+function appendAIMessage(role, text, scroll = true) {
   const message = document.createElement('article');
   message.className = 'ai-message ai-' + role;
   const label = document.createElement('span');
@@ -327,18 +326,112 @@ function appendAIMessage(role, text) {
   message.append(copy);
   $('ai-welcome').hidden = true;
   $('ai-messages').append(message);
-  const transcript = $('ai-transcript');
-  transcript.scrollTop = role === 'assistant' ? message.offsetTop - transcript.offsetTop : transcript.scrollHeight;
+  if (scroll) {
+    const transcript = $('ai-transcript');
+    transcript.scrollTop = role === 'assistant' ? message.offsetTop - transcript.offsetTop : transcript.scrollHeight;
+  }
   return message;
 }
 
 function aiRecentMessages(prompt) {
   const current = {role:'user', content:prompt};
-  const history = aiPanel.messages.slice(-20);
+  const history = aiPanel.messages.slice(-20).map(item => item.role === 'assistant'
+    ? {...item, content:item.content.slice(0, 12_000)} : item);
   while (history.length && history.reduce((length, item) => length + item.content.length, prompt.length) > 18_000) {
     history.splice(0, 2);
   }
   return [...history, current];
+}
+
+function renderAISection() {
+  const history = aiPanel.historyOpen;
+  $('ai-history-panel').hidden = !history;
+  $('ai-history-toggle').setAttribute('aria-expanded', String(history));
+  $('ai-setup').hidden = history || !aiPanel.setup;
+  $('ai-chat').hidden = history || aiPanel.setup;
+}
+
+function canContinueAIChat() {
+  const chat = aiPanel.chat;
+  const settings = aiPanel.settings;
+  return !chat || (settings && chat.provider === settings.provider &&
+    chat.connection === settings.providers[settings.provider].connection);
+}
+
+function showAIChat(chat) {
+  aiPanel.chat = chat;
+  aiPanel.messages = chat?.messages || [];
+  $('ai-messages').replaceChildren();
+  $('ai-welcome').hidden = !!aiPanel.messages.length;
+  for (const {role, content} of aiPanel.messages) appendAIMessage(role, content, false);
+  const transcript = $('ai-transcript');
+  transcript.scrollTop = transcript.scrollHeight;
+  aiStatus('ai-chat-status', canContinueAIChat() ? '' : 'This chat uses another AI connection. Start a new chat to use the active connection.');
+}
+
+function resetAIComposer() {
+  cancelAIVoice();
+  setAIWorkItemMode(false);
+  setAIPrompt('');
+  $('ai-context').open = false;
+  $('ai-context-options').querySelectorAll('input').forEach(input => {input.checked = false;});
+  renderAISources();
+}
+
+function startAIChat() {
+  showAIChat(null);
+  showAISetup(false);
+  resetAIComposer();
+}
+
+async function toggleAIHistory() {
+  if (aiPanel.sending || aiPanel.configuring) return;
+  cancelAIVoice();
+  aiPanel.historyOpen = !aiPanel.historyOpen;
+  const load = ++aiPanel.historyLoad;
+  renderAISection();
+  if (!aiPanel.historyOpen) return;
+  const list = $('ai-history-list');
+  list.replaceChildren();
+  aiStatus('ai-history-status', 'Loading chats…');
+  try {
+    const {chats} = await request('/api/ai/chats');
+    if (load !== aiPanel.historyLoad) return;
+    aiStatus('ai-history-status', chats.length ? '' : 'Your saved chats will appear here.');
+    for (const chat of chats) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'ai-history-item';
+      if (chat.id === aiPanel.chat?.id) button.setAttribute('aria-current', 'true');
+      const title = document.createElement('strong');
+      title.textContent = chat.title;
+      const date = document.createElement('span');
+      date.textContent = `${aiProviders[chat.provider]} · ${formatTime(chat.updated_at)}`;
+      button.append(title, date);
+      button.onclick = () => openAIChat(chat.id);
+      list.append(button);
+    }
+  } catch (error) {
+    if (load === aiPanel.historyLoad) aiStatus('ai-history-status', error.message, true);
+  }
+}
+
+async function openAIChat(id) {
+  const load = aiPanel.historyLoad;
+  const list = $('ai-history-list');
+  const buttons = list.querySelectorAll('button');
+  buttons.forEach(button => {button.disabled = true;});
+  try {
+    const chat = await request('/api/ai/chats?' + new URLSearchParams({id}));
+    if (load !== aiPanel.historyLoad) return;
+    showAISetup(false);
+    resetAIComposer();
+    showAIChat(chat);
+  } catch (error) {
+    if (load === aiPanel.historyLoad) aiStatus('ai-history-status', error.message, true);
+  } finally {
+    buttons.forEach(button => {button.disabled = false;});
+  }
 }
 
 function setAIWorkItemMode(active) {
@@ -450,6 +543,10 @@ async function sendAIMessage(event) {
   const draft = $('ai-prompt').value;
   const prompt = draft.trim();
   if (!prompt || aiRecording || aiPanel.sending || aiPanel.configuring) return;
+  if (!canContinueAIChat()) {
+    aiStatus('ai-chat-status', 'Start a new chat to send a message using the active connection.', true);
+    return;
+  }
   if (!aiReady()) {
     showAISetup(true);
     return;
@@ -476,13 +573,15 @@ async function sendAIMessage(event) {
   try {
     const context = extracting ? prompt : await buildAIContext(state.data, aiSources(), aiRange());
     aiStatus('ai-chat-status', 'Waiting for ' + aiProviders[provider] + '…');
-    const reply = await aiPost('chat', {provider, connection, messages, context});
+    const savedChat = extracting ? {} : {chat_id: aiPanel.chat?.id ?? null, revision:aiPanel.messages.length};
+    const reply = await aiPost('chat', {provider, connection, messages, context, ...savedChat});
     if (extracting) {
       appendAIWorkItems(parseAIWorkItems(reply.reply, prompt, owner), owner);
       setAIWorkItemMode(false);
     } else {
       appendAIMessage('assistant', reply.reply);
-      aiPanel.messages = [...messages, {role:'assistant', content:reply.reply.slice(0, 12_000)}];
+      aiPanel.chat = {id:reply.chat_id, provider, connection};
+      aiPanel.messages.push({role:'user', content:prompt}, {role:'assistant', content:reply.reply});
     }
     aiStatus('ai-chat-status', '');
   } catch (error) {
@@ -526,6 +625,8 @@ function bindAIAssistant() {
   }).observe(prompt);
   $('ai-launch').onclick = () => toggleAI($('ai-panel').hidden);
   $('ai-close').onclick = () => toggleAI(false);
+  $('ai-history-toggle').onclick = toggleAIHistory;
+  $('ai-history-new').onclick = startAIChat;
   $('ai-panel').addEventListener('keydown', event => {
     if (event.key === 'Escape' && !event.defaultPrevented) {
       event.stopPropagation();
@@ -551,18 +652,7 @@ function bindAIAssistant() {
     (aiPanel.extractWorkItems ? $('ai-work-item-owner') : $('ai-prompt')).focus();
   };
   $('ai-context-options').onchange = renderAISources;
-  $('ai-new').onclick = () => {
-    cancelAIVoice();
-    aiPanel.messages = [];
-    $('ai-messages').replaceChildren();
-    $('ai-welcome').hidden = false;
-    setAIWorkItemMode(false);
-    setAIPrompt('');
-    $('ai-context-options').querySelectorAll('input').forEach(input => {input.checked = false;});
-    renderAISources();
-    aiStatus('ai-chat-status', '');
-    $('ai-prompt').focus();
-  };
+  $('ai-new').onclick = startAIChat;
   $('ai-panel').querySelectorAll('[data-ai-starter]').forEach(button => {
     button.onclick = () => applyAIStarter(button.dataset.aiStarter);
   });

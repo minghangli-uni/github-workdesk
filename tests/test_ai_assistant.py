@@ -55,6 +55,30 @@ class TestAssistant(unittest.TestCase):
             self.assistant.chat(payload)
             self.assertEqual(upstream.call_args.kwargs['body']['messages'][1]['content'], 'Summarize this.')
 
+    def test_chat_history_survives_restart_and_rejects_stale_turns(self):
+        settings = self.assistant.configure({'provider':'compatible', 'model':'test', 'endpoint':ai.LOCAL_ENDPOINT})
+        request = {'provider':'compatible', 'connection':settings['providers']['compatible']['connection'],
+                   'messages':[{'role':'user', 'content':'First question'}], 'chat_id':None,
+                   'context':'Do not store this attachment'}
+        with patch.object(self.assistant, 'complete', return_value='First reply'):
+            chat_id = self.assistant.chat(request)['chat_id']
+        assistant = ai.Assistant(lambda: Path(self.folder.name), 'GitHub Workdesk')
+        chat = assistant.history(chat_id)
+        self.assertEqual(assistant.history()['chats'][0]['title'], 'First question')
+        self.assertEqual(chat['messages'][0]['content'], 'First question')
+        self.assertNotIn(request['context'], json.dumps(chat))
+        follow_up = {**request, 'chat_id':chat_id, 'revision':2,
+                     'messages':chat['messages'] + [{'role':'user', 'content':'Next question'}]}
+        with patch.object(assistant, 'complete', return_value='Next reply') as complete:
+            self.assertEqual(assistant.chat(follow_up)['chat_id'], chat_id)
+            self.assertEqual(assistant.history(chat_id)['messages'][-1]['content'], 'Next reply')
+            with self.assertRaisesRegex(ai.AIError, 'changed in another tab'):
+                assistant.chat(follow_up)
+            complete.assert_called_once()
+        with patch.object(assistant, 'complete', return_value='Separate reply'):
+            self.assertNotEqual(assistant.chat(request)['chat_id'], chat_id)
+        self.assertEqual(len(assistant.history()['chats']), 2)
+
     @unittest.skipUnless(importlib.util.find_spec('jwt'), 'optional ChatGPT OAuth dependency')
     def test_oauth_validates_state_and_signature_and_refreshes_rotating_token(self):
         from cryptography.hazmat.primitives.asymmetric import rsa

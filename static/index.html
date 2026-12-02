@@ -218,11 +218,17 @@
       <header class="ai-header">
         <div class="ai-mark" aria-hidden="true">✦</div>
         <div class="ai-heading"><h2 id="ai-title">Workdesk AI</h2><p id="ai-connection-label">Connect a model to start</p></div>
+        <button id="ai-history-toggle" type="button" class="ai-text-button" aria-expanded="false" aria-controls="ai-history-panel">History</button>
         <button id="ai-connections" type="button" class="ai-icon-button" aria-label="AI connections" title="AI connections">
           <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/><path stroke-width="4" stroke-linecap="round" d="M8 7h.01M16 12h.01M10 17h.01"/></svg>
         </button>
         <button id="ai-close" type="button" class="ai-icon-button" aria-label="Collapse AI Assistant" title="Collapse"><span aria-hidden="true">−</span></button>
       </header>
+      <section id="ai-history-panel" class="ai-history" aria-label="Chat history" hidden>
+        <header><h3>Chat history</h3><button type="button" id="ai-history-new" class="button button-outline">New chat</button></header>
+        <p class="ai-note" id="ai-history-status" role="status"></p>
+        <div id="ai-history-list"></div>
+      </section>
       <div id="ai-chat" class="ai-chat">
         <div class="ai-transcript" id="ai-transcript" role="log" aria-label="Conversation" tabindex="0">
           <div id="ai-welcome" class="ai-welcome">

@@ -30,6 +30,14 @@
 .ai-icon-button span { font-size:20px; line-height:1 }
 .ai-icon-button:hover, .ai-starters button:hover { border-color:var(--accent) }
 .ai-chat { display:flex; flex-direction:column; flex:1; min-height:0 }
+.ai-history { padding:15px; min-height:0; overflow:auto }
+.ai-history header { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px }
+.ai-history h3 { margin:0; font-size:15px }
+.ai-history-item { display:grid; gap:4px; width:100%; margin:6px 0; padding:9px 10px; text-align:left;
+  border:1px solid var(--border); border-radius:9px; color:var(--text); background:var(--surface2);
+  font:inherit; font-size:13px; overflow-wrap:anywhere; cursor:pointer }
+.ai-history-item:hover, .ai-history-item[aria-current] { border-color:var(--accent) }
+.ai-history-item span { color:var(--sub); font-size:11px }
 .ai-transcript { flex:1; min-height:56px; overflow:auto; overscroll-behavior:contain; padding:15px }
 .ai-welcome { padding:9px 1px 12px }
 .ai-welcome h3 { margin:0 0 14px; font-size:17px }

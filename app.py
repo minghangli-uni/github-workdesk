@@ -1252,6 +1252,8 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
             return self.send_json({'error': 'AI Assistant is available on this Workdesk computer.'}, 403)
         if uri.path == '/api/ai/settings':
             return self.send_json(AI.settings())
+        if uri.path == '/api/ai/chats':
+            return self.send_json(AI.history(parse_qs(uri.query, keep_blank_values=True).get('id', [None])[0]))
         if uri.path == '/api/ai/voice':
             return self.send_json(voice_dictation.status())
         if uri.path == ai_assistant.CALLBACK_PATH:
