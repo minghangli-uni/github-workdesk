@@ -69,16 +69,17 @@ test('local Mac external links use the same opener and keep their exact destinat
   assert.deepEqual(sent, addresses.map(url => ['/api/open-web-link',url]));
 });
 
-test('a failed native dispatch preserves Workdesk and offers a new tab', async () => {
+test('a failed native dispatch preserves Workdesk and requests a separate browser window', async () => {
   const {context, el} = harness();
   context.state.data.platform = 'darwin';
   const url = 'https://github.com/example/project/issues/5#issuecomment-1';
   context.request = async () => { throw Error('Browser automation unavailable'); };
   const opened = [];
   const tab = {opener:context.window, location:{replace:address => opened.push(address)}};
-  context.window.open = (address, target) => {
+  context.window.open = (address, target, features) => {
     assert.equal(address, 'about:blank');
     assert.equal(target, '_blank');
+    assert.equal(features, 'popup');
     return tab;
   };
   await context.openWebLink(webLinkClick(url));
@@ -92,6 +93,12 @@ test('a failed native dispatch preserves Workdesk and offers a new tab', async (
   const direct = webLinkClick(url, {}, ['data-direct-browser-link']);
   await context.openWebLink(direct);
   assert.notEqual(direct.defaultPrevented, true);
+
+  context.window.open = () => tab;
+  const confirmed = webLinkClick(url, {}, ['data-direct-browser-link']);
+  await context.openWebLink(confirmed);
+  assert.equal(confirmed.defaultPrevented, true);
+  assert.deepEqual(opened, [url, url]);
 });
 
 test('the shared header switches Focus Mode on and off with an accessible pressed state', async () => {

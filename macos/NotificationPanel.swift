@@ -29,31 +29,26 @@ private enum ExistingBrowserTab {
         guard var parts = URLComponents(string: address), let host = parts.host?.lowercased(), !host.isEmpty,
               let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),
               parts.user == nil, parts.password == nil else { return nil }
-        let path = parts.percentEncodedPath
-        if parts.scheme == "http", parts.port == 8765, ["127.0.0.1", "localhost", "[::1]", "::1"].contains(host),
-           path.isEmpty || path == "/" {
-            return "workdesk"
-        }
-        // GitHub PR subpages and comment anchors belong to the same conversation.
-        if scheme == "https", host == "github.com", parts.port == nil || parts.port == 443 {
-            let segments = path.lowercased().split(separator: "/")
-            if segments.count >= 4, ["pull", "issues", "discussions"].contains(segments[2]),
-               segments[3].range(of: "^[1-9][0-9]*$", options: .regularExpression) != nil {
-                let isConversation = segments.count == 4
-                let isPRSubpage = segments.count > 4 && segments[2] == "pull"
-                    && ["files", "changes", "commits", "checks", "activity"].contains(segments[4])
-                if isConversation || isPRSubpage { return "github:" + segments.prefix(4).joined(separator: "/") }
-            }
-            if segments.count == 2 {
-                parts.percentEncodedPath = "/" + segments.joined(separator: "/")
-                parts.query = nil
-            }
-        }
         parts.scheme = scheme
         parts.host = host
         if parts.percentEncodedPath.isEmpty { parts.percentEncodedPath = "/" }
         if parts.port == (scheme == "https" ? 443 : 80) { parts.port = nil }
-        parts.fragment = nil
+        if scheme == "http", parts.port == 8765, ["127.0.0.1", "localhost", "[::1]", "::1"].contains(host) {
+            parts.host = "127.0.0.1"
+        }
+        if scheme == "https", host == "github.com", parts.port == nil {
+            // A comment anchor selects a position on the same GitHub page.
+            // Keep the path and query so views like Files and Conversation stay separate.
+            parts.fragment = nil
+            if parts.percentEncodedPath == "/" { return parts.string }
+            var path = parts.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false)
+            if path.count >= 3 {
+                path[1] = Substring(path[1].lowercased())
+                path[2] = Substring(path[2].lowercased())
+                if path.last == "" { path.removeLast() }
+                parts.percentEncodedPath = path.joined(separator: "/")
+            }
+        }
         return parts.string
     }
 
@@ -82,7 +77,7 @@ private enum ExistingBrowserTab {
             search.details.append("The default browser is running and does not expose scriptable tabs.")
         }
 
-        var windows: [(Browser, String)] = []
+        var availableBrowsers: [Browser] = []
         for browser in browsers {
             guard let tabs = tabs(in: browser, search: &search) else {
                 search.mayHaveWindows = true
@@ -97,13 +92,13 @@ private enum ExistingBrowserTab {
                     return search
                 }
             }
-            if let window = tabs.first?.windowID { windows.append((browser, window)) }
+            availableBrowsers.append(browser)
         }
 
-        for (browser, window) in windows {
-            let script = newTabScript(in: browser, windowID: window, destination: address)
-            if execute(script, in: browser, stage: "new tab", search: &search)?.booleanValue == true {
-                search.outcome = "Opened a new tab in an existing browser window."
+        for browser in availableBrowsers {
+            let script = newWindowScript(in: browser, destination: address)
+            if execute(script, in: browser, stage: "new window", search: &search)?.booleanValue == true {
+                search.outcome = "Opened a new browser window."
                 return search
             }
         }
@@ -169,7 +164,8 @@ private enum ExistingBrowserTab {
     static func selectScript(_ tab: BrowserTab, in browser: Browser, destination: String) -> String? {
         // Window IDs remain stable when the front window changes. Recheck the
         // URL because tabs can move or navigate between listing and selection.
-        guard !tab.windowID.isEmpty, tab.index > 0 else { return nil }
+        guard !tab.windowID.isEmpty, tab.index > 0,
+              let destinationKey = pageKey(destination), pageKey(tab.address) == destinationKey else { return nil }
         let makeCurrent = browser == .safari ? "set current tab of matchedWindow to matchedTab"
             : "set active tab index of matchedWindow to \(tab.index)"
         let action = """
@@ -185,16 +181,25 @@ private enum ExistingBrowserTab {
         return windowScript(browser, windowID: tab.windowID, action: action)
     }
 
-    static func newTabScript(in browser: Browser, windowID: String, destination: String) -> String {
-        let makeCurrent = browser == .safari ? "set current tab of matchedWindow to createdTab"
-            : "set active tab index of matchedWindow to (count of tabs of matchedWindow)"
-        let action = """
-        set createdTab to make new tab at end of tabs of matchedWindow with properties {URL:\(quote(destination))}
-        try
-            \(makeCurrent)
-        end try
+    static func newWindowScript(in browser: Browser, destination: String) -> String {
+        let create = browser == .safari
+            ? "make new document with properties {URL:\(quote(destination))}"
+            : """
+            set createdWindow to make new window
+            set URL of active tab of createdWindow to \(quote(destination))
+            """
+        return """
+        if application id "\(browser.rawValue)" is not running then return false
+        tell application id "\(browser.rawValue)"
+            with timeout of 4 seconds
+                \(create)
+                try
+                    activate
+                end try
+                return true
+            end timeout
+        end tell
         """
-        return windowScript(browser, windowID: windowID, action: action)
     }
 
     private static func windowScript(_ browser: Browser, windowID: String, action: String) -> String {
@@ -233,9 +238,11 @@ private enum ExistingBrowserTab {
     }
 }
 
-private func saveBrowserSearch(_ search: BrowserSearch, outcome: String) {
+private func saveBrowserSearch(_ search: BrowserSearch, outcome: String, fromPanel: Bool) {
     let reportURL = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("browser-search.txt")
-    try? (search.details + [outcome]).joined(separator: "\n").write(to: reportURL, atomically: true, encoding: .utf8)
+    let source = fromPanel ? "Source: notification panel." : "Source: dashboard link."
+    try? ([source] + search.details + [outcome]).joined(separator: "\n")
+        .write(to: reportURL, atomically: true, encoding: .utf8)
 }
 
 // A nil result means the browser took the link.
@@ -256,11 +263,11 @@ private func openWorkdeskLink(_ value: String, allowLocal: Bool = false, allowWe
 
     let search = ExistingBrowserTab.open(url)
     if let outcome = search.outcome {
-        saveBrowserSearch(search, outcome: outcome)
+        saveBrowserSearch(search, outcome: outcome, fromPanel: allowLocal)
         return nil
     }
     if search.mayHaveWindows {
-        saveBrowserSearch(search, outcome: "Could not reuse an existing window. No new window was opened.")
+        saveBrowserSearch(search, outcome: "Could not reuse or open a browser window.", fromPanel: allowLocal)
         if let browser = search.blockedBrowser {
             let name = browser == .chrome ? "Google Chrome" : "Safari"
             return "Check that Workdesk Notifications can control \(name) in System Settings → Privacy & Security → Automation, then try again."
@@ -268,7 +275,8 @@ private func openWorkdeskLink(_ value: String, allowLocal: Bool = false, allowWe
         return "Try again with a Chrome or Safari window open, or copy the link and paste it into your browser."
     }
     let opened = NSWorkspace.shared.open(url)
-    saveBrowserSearch(search, outcome: opened ? "Opened the link with no reusable window." : "The default browser could not open the link.")
+    saveBrowserSearch(search, outcome: opened ? "Opened the link in the default browser." : "The default browser could not open the link.",
+                      fromPanel: allowLocal)
     return opened ? nil : "The default browser could not open the link."
 }
 

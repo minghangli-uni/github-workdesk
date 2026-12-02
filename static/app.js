@@ -338,31 +338,39 @@ async function notificationWatcher(action){
   catch(e){toast(e.message,true)}
 }
 
+function openSeparateBrowserWindow(address) {
+  const targetWindow = window.open('about:blank', '_blank', 'popup');
+  if (!targetWindow) return false;
+  targetWindow.opener = null;
+  targetWindow.location.replace(address);
+  return true;
+}
+
 const openingWebLinks = new Set();
 async function openWebLink(event) {
   const workspace = state.data;
   if (workspace?.platform !== 'darwin' || workspace.hosted || workspace.phone_access?.remote) return;
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   const link = event.target.closest?.('a[href]');
-  if (!link || link.hasAttribute('download') || link.hasAttribute('data-direct-browser-link')) return;
+  if (!link || link.hasAttribute('download')) return;
   let url;
   try { url = new URL(link.href); } catch (_) { return; }
   if (!['http:', 'https:'].includes(url.protocol) || url.origin === window.location.origin || url.username || url.password) return;
-  event.preventDefault();
   const address = url.href;
+  if (link.hasAttribute('data-direct-browser-link')) {
+    if (openSeparateBrowserWindow(address)) event.preventDefault();
+    return;
+  }
+  event.preventDefault();
   if (openingWebLinks.has(address)) return;
   openingWebLinks.add(address);
   try {
     await request('/api/open-web-link', {method: 'POST', body: JSON.stringify({url: address})});
   } catch (_) {
-    // The browser can block an asynchronous popup. A direct link still provides
-    // a fresh tab without navigating away from the dashboard.
-    const tab = window.open('about:blank', '_blank');
-    if (tab) {
-      tab.opener = null;
-      tab.location.replace(address);
-    } else {
-      banner(`<strong>Browser tab reuse is unavailable.</strong> <a href="${esc(address)}" target="_blank" rel="noopener noreferrer" data-direct-browser-link>Open in a new tab ↗</a>`);
+    // Request a separate window if the Mac helper is unavailable. Keep a
+    // direct link for browsers that block an asynchronous window open.
+    if (!openSeparateBrowserWindow(address)) {
+      banner(`<strong>Browser automation is unavailable.</strong> <a href="${esc(address)}" target="_blank" rel="noopener noreferrer" data-direct-browser-link>Open in a new window ↗</a>`);
     }
   } finally {
     openingWebLinks.delete(address);
