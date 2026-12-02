@@ -376,6 +376,25 @@ html[data-theme] .small-badge.role-requested {
 .status-progress,.status-committed {--pill-bg:var(--status-blue-bg);--pill-fg:var(--status-blue-fg)}
 .attention-review,.role-requested {--pill-bg:var(--status-amber-bg);--pill-fg:var(--status-amber-fg)}
 html[data-theme] .small-badge.status-unknown {border-style:dashed}
+.work-table .pr-next-cell {min-width:118px;white-space:normal}
+.pr-next-button {font-family:inherit;cursor:pointer;text-align:left}
+.pr-next-meta {font-size:11px;color:var(--sub);margin-top:5px}
+.pr-detail {padding:12px 4px;color:var(--text);white-space:normal}
+.pr-detail-heading {display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px}
+.pr-detail h3,.pr-detail h4 {margin:0;font-size:14px}
+.pr-detail p,.pr-detail ul {margin:6px 0;color:var(--sub);font-size:12px}
+.pr-detail ul {padding-left:18px}
+.pr-detail li {margin:4px 0;overflow-wrap:anywhere}
+.pr-detail a {color:var(--accent);font-size:12px;text-decoration:underline;text-underline-offset:2px}
+.pr-detail-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:12px;margin-top:12px}
+.pr-detail-grid>div {border:1px solid var(--border);background:var(--surface2);border-radius:9px;padding:10px;min-width:0}
+#next-action-filter {flex:none}
+#next-action-select {max-width:100%}
+@media(max-width:700px) {
+  .work-table .pr-next-cell {grid-column:1/-1;min-width:0}
+  .work-table .pr-detail-row td {grid-column:1/-1}
+  .work-table .pr-next-cell::before {content:'Next action';display:block;font-size:10px;color:var(--muted);margin-bottom:5px;text-transform:uppercase;letter-spacing:.08em}
+}
 html[data-theme] .small-badge.role-badge {white-space:normal;line-height:1.45;padding:4px 8px;font-size:11px}
 .filter-tools {display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:0 22px 12px}
 #contributions-panel .filter-tools {padding:10px 0 0}

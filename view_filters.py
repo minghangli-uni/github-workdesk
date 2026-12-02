@@ -7,7 +7,8 @@ ROLES = {'all', 'author', 'assigned', 'review_requested', 'reviewer', 'coauthor'
 STATUS = {'any', 'outstanding', 'finished', 'open', 'draft', 'merged', 'closed_unmerged',
           'closed_issue', 'closed_unknown', 'todo', 'in_progress', 'blocked', 'done', 'snoozed', 'committed'}
 TABLE = {'period': {'all','7','30','90','365','custom'}, 'dateField': {'updated_at','created_at','closed_at'},
-         'role': ROLES, 'status': STATUS, 'repo': 200, 'query': 300, 'from': 'date', 'to': 'date'}
+         'role': ROLES, 'status': STATUS, 'repo': 200, 'query': 300, 'from': 'date', 'to': 'date',
+         'nextAction': {'all','mine','others','ci','ready','draft','blocked','unknown'}}
 CONTRIBUTIONS = {'tab': {'active','history'}, 'repo': 200, 'role': ROLES,
                  'status': {'any','open','draft','merged','closed_unmerged','closed_unknown','committed'},
                  'period': {'all','7','30','90','365'}, 'query': 300, 'discussion': bool, 'sort': {'activity','mine'}}

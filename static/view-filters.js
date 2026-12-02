@@ -4,7 +4,7 @@ const TABLE_FILTER_RULES = {
   period: ['all','7','30','90','365','custom'], dateField: ['updated_at','created_at','closed_at'],
   repo: 200, role: ['all', ...Object.keys(WORK_ROLES)],
   status: ['any','outstanding','finished','open','draft','merged','closed_unmerged','closed_issue','closed_unknown','todo','in_progress','blocked','done','snoozed'],
-  query: 300, from: 'date', to: 'date'
+  query: 300, from: 'date', to: 'date', nextAction: PR_NEXT_ACTIONS
 };
 const CONTRIBUTION_FILTER_DEFAULTS = {tab:'active',repo:'all',role:'all',status:'any',period:'all',query:'',discussion:false,sort:'activity'};
 const CONTRIBUTION_FILTER_RULES = {tab:['active','history'],repo:200,role:['all',...Object.keys(WORK_ROLES)],
@@ -18,7 +18,7 @@ let filterSaveMessage = '';
 let filterSaveFailed = false;
 
 function defaultTaskFilters(view) {
-  return {period:'all',dateField:'updated_at',repo:'all',role:'all',status:view === 'overview' ? 'outstanding' : 'any',query:'',from:'',to:''};
+  return {period:'all',dateField:'updated_at',repo:'all',role:'all',status:view === 'overview' ? 'outstanding' : 'any',query:'',from:'',to:'',nextAction:'all'};
 }
 function cleanFilters(value, defaults, rules) {
   const result = {...defaults};
@@ -78,6 +78,10 @@ function renderTableFilters() {
     if ($(id).value !== state.filter[key]) $(id).value = state.filter[key];
   }
   $('custom-dates').classList.toggle('hidden', state.filter.period !== 'custom');
+  const showNextAction = PR_VIEWS.includes(state.view);
+  $('next-action-filter').classList.toggle('hidden', !showNextAction);
+  $('next-action-column').classList.toggle('hidden', !showNextAction);
+  $('next-action-select').value = state.filter.nextAction;
   showFilterSaveStatus();
 }
 function renderContributionFilters() {

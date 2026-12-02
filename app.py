@@ -34,6 +34,7 @@ import voice_dictation
 import notifications
 import mac_alerts
 import contributions
+import pr_readiness
 import sync_diagnostics
 import local_backups
 import phone_access
@@ -171,6 +172,7 @@ def init_db():
         sync_diagnostics.migrate(con, 'sync_runs')
         notifications.init_db(con)
         contributions.init_db(con)
+        pr_readiness.init_db(con)
         for key, value in {
             'github_username': DEFAULT_USERNAME,
             'focus_orgs': DEFAULT_ORGS,
@@ -229,18 +231,28 @@ class GitHubClient:
         url = 'https://api.github.com' + route
         if params:
             url += '?' + urlencode(params)
-        req = Request(url, headers={
+        data = self._request(url)
+        if params is None:
+            self._detail_cache[route] = data
+        return data
+
+    def graphql(self, query):
+        data = self._request('https://api.github.com/graphql', json.dumps({'query': query}).encode())
+        if not isinstance(data, dict):
+            raise ValueError('GitHub returned an unexpected GraphQL response.')
+        return data
+
+    def _request(self, url, body=None):
+        req = Request(url, data=body, headers={
             'Authorization': f'Bearer {self.token}',
             'Accept': 'application/vnd.github+json',
             'X-GitHub-Api-Version': '2022-11-28',
             'User-Agent': 'github-workdesk/1.0',
+            **({'Content-Type': 'application/json'} if body is not None else {}),
         })
         try:
             with urlopen(req, timeout=35) as response:
-                data = json.load(response)
-                if params is None:
-                    self._detail_cache[route] = data
-                return data
+                return json.load(response)
         except HTTPError as exc:
             try:
                 msg = json.loads(exc.read().decode()).get('message', '')
@@ -438,15 +450,19 @@ def sync_github(client=None):
                     assigned_complete = False
         with db_conn() as con:
             open_prs = [dict(row) for row in con.execute(
-                """SELECT id,repo,role_author,role_review FROM tasks
-                   WHERE source='github' AND kind='pr' AND github_state='open' AND is_draft=0
-                   AND (role_author=1 OR role_review=1)"""
-            ) if row['role_author'] or row['id'] in review_ids]
-        daily_warnings = sync_daily_review_requests(client, username, open_prs)
+                """SELECT id,repo,role_author,role_review,is_draft FROM tasks
+                   WHERE source='github' AND kind='pr' AND github_state='open'
+                   AND (role_author=1 OR role_review=1) ORDER BY updated_at DESC"""
+            ) if row['role_author'] or row['id'] in review_ids or not review_complete]
+        daily_warnings = sync_daily_review_requests(client, username, [
+            pr for pr in open_prs if not pr['is_draft'] and (pr['role_author'] or pr['id'] in review_ids)])
+        SYNC_STATE['message'] = 'Checking PR tests, reviews and merge readiness'
+        pr_errors, pr_warnings = pr_readiness.sync(db_conn, client, username, (pr['id'] for pr in open_prs), utcnow)
+        errors.extend(pr_errors)
         SYNC_STATE['message'] = 'Finding your contributions and checking commit evidence'
         contribution_report = contributions.sync(db_conn, client, profile, opts, since)
         errors.extend('Contributions: ' + error for error in contribution_report['errors'])
-        warnings = [*contribution_report['warnings'], *daily_warnings]
+        warnings = [*contribution_report['warnings'], *daily_warnings, *pr_warnings]
         with db_conn() as con:
             old = con.execute("SELECT * FROM tasks WHERE source='github' AND (role_review=1 OR role_assigned=1)").fetchall()
             for task in old:
@@ -727,6 +743,7 @@ def dashboard(filters):
                 'notification_watcher': watcher_path().exists(),
                 'desktop_alert_error': mac_alerts.error(default_data_dir()) if sys.platform == 'darwin' else '',
                 'contributions': contributions.snapshot(con),
+                'pr_readiness': pr_readiness.snapshot(con, data, contributions.account(con)),
                 'storage': BACKUPS.info() if HOSTED_TOKEN_PROVIDER is None else None}
 
 
@@ -942,6 +959,8 @@ class WorkdeskAPI:
                 return self.serve_static('daily-work.js', 'text/javascript; charset=utf-8')
             if uri.path == '/static/time-zone.js':
                 return self.serve_static('time-zone.js', 'text/javascript; charset=utf-8')
+            if uri.path == '/static/pr-readiness.js':
+                return self.serve_static('pr-readiness.js', 'text/javascript; charset=utf-8')
             if uri.path == '/static/app.js':
                 return self.serve_static('app.js', 'text/javascript; charset=utf-8')
             if uri.path == '/static/styles.css':

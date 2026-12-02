@@ -26,7 +26,7 @@ function harness(tasks = [], items = [], settings = {}) {
     window:{matchMedia:()=>({matches:false,addEventListener(){}}),location:{origin:'http://127.0.0.1:8765'},scrollTo(){}}, URL,
     localStorage:{getItem:()=>null,setItem(){}}, setTimeout:fn=>{timers.set(++timerId,fn);return timerId;}, clearTimeout:id=>timers.delete(id),
     input:{tasks,contributions:{items,username:'owner'},settings:{focus_orgs:[],...settings},repositories:[...new Set(tasks.map(t=>t.repo))]}});
-  for (const name of ['work-items.js','view-filters.js','contributions.js','time-zone.js']) vm.runInContext(read(name), context);
+  for (const name of ['work-items.js','pr-readiness.js','view-filters.js','contributions.js','time-zone.js']) vm.runInContext(read(name), context);
   vm.runInContext(read('app.js').split('\nconst initialView=')[0], context);
   vm.runInContext('state.data=input; this.state=state; this.contributionView=contributionView; restoreViewFilters(input); indexWork(input);', context);
   context.render = () => {};
@@ -34,6 +34,23 @@ function harness(tasks = [], items = [], settings = {}) {
   context.request = async () => ({});
   return {context, el, timers};
 }
+
+test('next action distinguishes user work, reviewers, CI and GitHub merge state', () => {
+  const {context} = harness();
+  const task = {kind:'pr', github_state:'open', role_author:true};
+  const checks = {items:[{result:'failed', required:false}], missing:[], status:'failed'};
+  const data = {state:'OPEN', merge_state:'CLEAN', checks, threads:[{}]};
+  const action = (change = {}, item = task) => context.prNextAction(item, {data:{...data, ...change}}).kind;
+  assert.equal(action(), 'ready');
+  assert.equal(action({requires_resolution:true}), 'mine');
+  assert.equal(action({review:'REVIEW_REQUIRED', merge_state:'BLOCKED'}), 'others');
+  assert.equal(action({pending_reviews:1}), 'others');
+  assert.equal(action({checks:{...checks, missing:['Tests']}}), 'ci');
+  assert.equal(action({merge_state:'BLOCKED'}), 'blocked');
+  assert.equal(action({merge_state:'DIRTY'}, {...task, role_author:false, role_review:true}), 'mine');
+  assert.equal(context.prNextAction(task, {data, unavailable:true}).kind, 'unknown');
+  assert.equal(context.prNextAction(task, {data:null, unavailable:true}).label, 'Status unavailable');
+});
 
 test('a row priority change saves only priority and rolls back when the request fails', async () => {
   const id = 'gh:example/project#42';
