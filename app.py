@@ -34,6 +34,7 @@ import voice_dictation
 import notifications
 import mac_alerts
 import contributions
+import pr_dependencies
 import pr_readiness
 import sync_diagnostics
 import local_backups
@@ -172,6 +173,7 @@ def init_db():
         sync_diagnostics.migrate(con, 'sync_runs')
         notifications.init_db(con)
         contributions.init_db(con)
+        pr_dependencies.init_db(con)
         pr_readiness.init_db(con)
         for key, value in {
             'github_username': DEFAULT_USERNAME,
@@ -459,6 +461,7 @@ def sync_github(client=None):
         SYNC_STATE['message'] = 'Checking PR tests, reviews and merge readiness'
         pr_errors, pr_warnings = pr_readiness.sync(db_conn, client, username, (pr['id'] for pr in open_prs), utcnow)
         errors.extend(pr_errors)
+        errors.extend(pr_dependencies.sync(db_conn, client, username, (pr['id'] for pr in open_prs), utcnow))
         SYNC_STATE['message'] = 'Finding your contributions and checking commit evidence'
         contribution_report = contributions.sync(db_conn, client, profile, opts, since)
         errors.extend('Contributions: ' + error for error in contribution_report['errors'])
@@ -736,6 +739,7 @@ def dashboard(filters):
             run['errors'] = json.loads(run['errors'])
             run['warnings'] = json.loads(run['warnings'])
         snapshots = [dict(x) for x in con.execute('SELECT * FROM snapshots ORDER BY id DESC LIMIT 90')][::-1]
+        account = contributions.account(con)
         return {'tasks': data, 'events': events, 'runs': runs, 'snapshots': snapshots,
                 'repositories': repo_values, 'settings': settings, 'sync': SYNC_STATE.copy(),
                 'summary': summary_counts(con), 'reminder': reminder_info(),
@@ -743,7 +747,8 @@ def dashboard(filters):
                 'notification_watcher': watcher_path().exists(),
                 'desktop_alert_error': mac_alerts.error(default_data_dir()) if sys.platform == 'darwin' else '',
                 'contributions': contributions.snapshot(con),
-                'pr_readiness': pr_readiness.snapshot(con, data, contributions.account(con)),
+                'pr_readiness': pr_readiness.snapshot(con, data, account),
+                'pr_dependencies': pr_dependencies.snapshot(con, data, account),
                 'storage': BACKUPS.info() if HOSTED_TOKEN_PROVIDER is None else None}
 
 
@@ -987,6 +992,9 @@ class WorkdeskAPI:
                 with db_conn() as con:
                     data = {name: [dict(r) for r in con.execute(f'SELECT * FROM {name}')]
                             for name in ('tasks', 'events', 'sync_runs', 'snapshots', 'settings', 'notifications', 'notification_accounts', 'notification_monitor', 'contributions', 'contribution_sync')}
+                    data['pr_dependencies'] = [dict(r) for r in con.execute(
+                        'SELECT username, downstream_id, upstream_id FROM pr_dependencies WHERE username=?',
+                        (contributions.account(con),))]
                 data['exported_at'] = utcnow()
                 return self.send_binary(json.dumps(data, ensure_ascii=False, indent=2).encode(),
                                         'workdesk-export.json', 'application/json')
@@ -1061,6 +1069,11 @@ class WorkdeskAPI:
                 with db_conn() as con:
                     contributions.update(con, p)
                 return self.send_json({'ok': True})
+            if uri.path == '/api/pr-dependencies':
+                with db_conn() as con:
+                    con.execute('BEGIN IMMEDIATE')
+                    result = pr_dependencies.update(con, contributions.account(con), p)
+                return self.send_json(result)
             if uri.path == '/api/notifications/read':
                 NOTIFICATIONS.mark_read(p)
                 return self.send_json({'ok': True})

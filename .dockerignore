@@ -8,6 +8,7 @@
 !mac_alerts.py
 !contributions.py
 !pr_readiness.py
+!pr_dependencies.py
 !sync_diagnostics.py
 !local_backups.py
 !phone_access.py

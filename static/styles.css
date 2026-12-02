@@ -388,6 +388,16 @@ html[data-theme] .small-badge.status-unknown {border-style:dashed}
 .pr-detail a {color:var(--accent);font-size:12px;text-decoration:underline;text-underline-offset:2px}
 .pr-detail-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:12px;margin-top:12px}
 .pr-detail-grid>div {border:1px solid var(--border);background:var(--surface2);border-radius:9px;padding:10px;min-width:0}
+.pr-dependencies {margin-top:12px;padding:10px;border:1px solid var(--border);border-radius:9px;background:var(--surface2)}
+.pr-dependencies ul {padding:0;list-style:none}
+.pr-dependency-item,.pr-dependency-form {display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.pr-dependency-item {padding:4px 0}
+.pr-dependency-form {margin-top:8px}
+.pr-dependency-form input {
+  width:min(340px,100%);min-width:0;padding:7px 9px;border:1px solid var(--border);border-radius:6px;
+  background:var(--surface);color:var(--text);font:inherit;
+}
+.pr-dependency-item .row-action,.pr-dependency-form .row-action {white-space:nowrap}
 #next-action-filter {flex:none}
 #next-action-select {max-width:100%}
 @media(max-width:700px) {

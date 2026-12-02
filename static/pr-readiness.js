@@ -7,9 +7,12 @@ const PR_CI_LABELS = {passed:'Checks passed', failed:'Checks failed', pending:'C
 const PR_MERGE_LABELS = {CLEAN:'Ready', BLOCKED:'Blocked', DIRTY:'Merge conflict', BEHIND:'Branch out of date',
   DRAFT:'Draft', UNSTABLE:'Checks need attention', HAS_HOOKS:'Pre-receive hooks apply', UNKNOWN:'Not confirmed'};
 const PR_REVIEW_LABELS = {APPROVED:'Approving reviews received', REVIEW_REQUIRED:'Approval required', CHANGES_REQUESTED:'Changes requested'};
+const PR_DEPENDENCY_STATES = {OPEN:['Open', 'open'], MERGED:['Merged', 'merged'], CLOSED:['Closed without merge', 'closed']};
+const dependencyDrafts = new Map();
+const savingDependencies = new Set();
 let expandedPR = null;
 
-function prNextAction(task, snapshot) {
+function githubPRNextAction(task, snapshot) {
   const data = snapshot?.data;
   const stale = !!data && (snapshot.unavailable || task.last_seen_at > snapshot.checked_at);
   const action = (kind, label, reasons = []) => ({kind, label, reasons, stale});
@@ -56,8 +59,37 @@ function prNextAction(task, snapshot) {
   return action('unknown', 'Check GitHub', ['GitHub has not confirmed merge readiness.', ...reasons]);
 }
 
+function prDependencyAction(dependencies) {
+  const closed = dependencies.filter(dep => !dep.unavailable && dep.state === 'CLOSED');
+  if (closed.length) return {kind:'blocked', label:'Dependency closed',
+    reasons:closed.map(dep => `${dep.label} closed without merging.`)};
+  const unchecked = dependencies.filter(dep => dep.state !== 'MERGED' && (!dep.state || dep.unavailable));
+  if (unchecked.length) return {kind:'unknown', label:'Check dependencies',
+    reasons:unchecked.map(dep => dep.unavailable ? `GitHub could not verify ${dep.label}.` : `Sync GitHub to check ${dep.label}.`)};
+  const waiting = dependencies.filter(dep => dep.state === 'OPEN');
+  if (waiting.length) return {kind:'others',
+    label:waiting.length === 1 ? `Waiting for ${waiting[0].label}` : `Waiting for ${waiting.length} PRs`,
+    reasons:waiting.map(dep => `Waiting for ${dep.label} to merge.`)};
+  return null;
+}
+
+function prNextAction(task, snapshot, dependencies = []) {
+  const current = githubPRNextAction(task, snapshot);
+  const dependency = prDependencyAction(dependencies);
+  if (!dependency || current.kind === 'closed') return current;
+  const reasons = [...dependency.reasons, ...current.reasons];
+  if (current.kind === 'draft' || (task.role_review && !task.role_author)) {
+    return {...current, reasons, dependencyLabel:dependency.label};
+  }
+  return {...current, ...dependency, reasons};
+}
+
 function prSnapshot(task) {
   return state.data.pr_readiness?.[task.id];
+}
+
+function prDependencies(task) {
+  return state.data.pr_dependencies?.[task.id] || [];
 }
 
 function prReadinessId(task) {
@@ -67,13 +99,13 @@ function prReadinessId(task) {
 function prNextCell(task) {
   if (!PR_VIEWS.includes(state.view)) return '';
   const snapshot = prSnapshot(task);
-  const current = prNextAction(task, snapshot);
+  const current = prNextAction(task, snapshot, prDependencies(task));
   if (current.kind === 'closed') return `<td class="pr-next-cell">${esc(current.label)}</td>`;
   const open = expandedPR === task.id;
   const data = current.stale ? null : snapshot?.data;
   const ci = data ? PR_CI_LABELS[data.checks.status] : '';
   const discussions = data?.threads.length ? `${data.threads.length}${data.more_threads ? '+' : ''} unresolved` : '';
-  const meta = [ci, discussions].filter(Boolean).join(' · ');
+  const meta = [current.dependencyLabel, ci, discussions].filter(Boolean).join(' · ');
   return `<td class="pr-next-cell"><button type="button" class="small-badge status-badge pr-next-button status-${PR_ACTION_COLOURS[current.kind]}"
     data-pr-next="${esc(task.id)}" aria-expanded="${open}"${open ? ` aria-controls="${prReadinessId(task)}"` : ''}>
     ${esc(current.label)} <span aria-hidden="true">${open ? '▴' : '▾'}</span></button>
@@ -112,10 +144,38 @@ function prThreadDetails(task, data) {
     ${prDetailLink(task.url + '/files', 'Open GitHub review')}</div>`;
 }
 
+function prDependencyDetails(task, dependencies) {
+  const pending = savingDependencies.has(task.id);
+  const disabled = pending ? ' disabled' : '';
+  const rows = dependencies.map(dep => {
+    const verified = PR_DEPENDENCY_STATES[dep.state];
+    const [label, colour] = dep.unavailable ? ['Status unavailable', 'unknown'] : verified || ['Not checked yet', 'unknown'];
+    const lastKnown = dep.unavailable && verified ? ` · Last known: ${verified[0]}` : '';
+    const link = dep.title ? `${dep.label} · ${dep.title}` : dep.label;
+    return `<li class="pr-dependency-item">
+      ${prDetailLink(dep.url, link)}
+      <span class="small-badge status-badge status-${colour}" title="${dep.checked_at ? esc(formatTime(dep.checked_at)) : ''}">${esc(label + lastKnown)}</span>
+      <button type="button" class="row-action" data-pr-dependency-remove="${esc(dep.url)}"
+        aria-label="Remove dependency ${esc(dep.label)}"${disabled}>Remove</button>
+    </li>`;
+  }).join('');
+  return `<div class="pr-dependencies">
+    <h4>Depends on</h4>
+    ${rows ? `<ul>${rows}</ul>` : ''}
+    <form class="pr-dependency-form" data-pr-dependency-form="${esc(task.id)}"${pending ? ' aria-busy="true"' : ''}>
+      <input name="url" type="url" required maxlength="2048" autocomplete="off"
+        aria-label="Upstream GitHub PR link" placeholder="Paste a GitHub PR link"
+        value="${esc(dependencyDrafts.get(task.id) || '')}"${disabled}>
+      <button type="submit" class="row-action"${disabled}>Add dependency</button>
+    </form>
+  </div>`;
+}
+
 function prDetailRow(task) {
   if (!PR_VIEWS.includes(state.view) || expandedPR !== task.id) return '';
   const snapshot = prSnapshot(task);
-  const current = prNextAction(task, snapshot);
+  const dependencies = prDependencies(task);
+  const current = prNextAction(task, snapshot, dependencies);
   if (current.kind === 'closed') return '';
   const data = snapshot?.data;
   const checked = snapshot?.checked_at ? `Last checked ${formatTime(snapshot.checked_at)}` : 'Current details are unavailable.';
@@ -126,8 +186,31 @@ function prDetailRow(task) {
     <p>${esc(notices.filter(Boolean).join(' '))}</p>
     ${data ? `<p>GitHub merge status · ${esc(PR_MERGE_LABELS[data.merge_state] || 'Not confirmed')}</p>` : ''}
     ${current.reasons.length ? `<ul>${current.reasons.map(reason => `<li>${esc(reason)}</li>`).join('')}</ul>` : ''}
+    ${prDependencyDetails(task, dependencies)}
     ${data ? `<div class="pr-detail-grid">${prCheckDetails(task, data.checks)}${prThreadDetails(task, data)}</div>` : ''}
     </section></td></tr>`;
+}
+
+async function savePRDependency(taskId, action, url) {
+  if (savingDependencies.has(taskId)) return;
+  savingDependencies.add(taskId);
+  renderTable();
+  try {
+    const dependencies = await request('/api/pr-dependencies', {
+      method:'POST', body:JSON.stringify({task_id:taskId, action, url}),
+    });
+    state.data.pr_dependencies ??= {};
+    state.data.pr_dependencies[taskId] = dependencies;
+    if (action === 'add') dependencyDrafts.delete(taskId);
+    toast(action === 'add' ? 'Dependency saved. Select Sync GitHub to check its status.' : 'Dependency removed.');
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    savingDependencies.delete(taskId);
+    renderTable();
+    const form = $('tasks-body').querySelector('[data-pr-dependency-form]');
+    if (form?.dataset.prDependencyForm === taskId) form.elements.url.focus({preventScroll:true});
+  }
 }
 
 function bindPRReadiness() {
@@ -138,7 +221,25 @@ function bindPRReadiness() {
     renderTable();
   };
   const body = $('tasks-body');
+  body.addEventListener('input', event => {
+    const form = event.target.form;
+    const id = form?.dataset.prDependencyForm;
+    if (id) dependencyDrafts.set(id, event.target.value);
+  });
+  body.addEventListener('submit', event => {
+    const form = event.target;
+    const id = form.dataset.prDependencyForm;
+    if (!id) return;
+    event.preventDefault();
+    savePRDependency(id, 'add', form.elements.url.value);
+  });
   body.addEventListener('click', event => {
+    const remove = event.target.closest('[data-pr-dependency-remove]');
+    if (remove) {
+      const form = remove.closest('.pr-dependencies').querySelector('form');
+      savePRDependency(form.dataset.prDependencyForm, 'remove', remove.dataset.prDependencyRemove);
+      return;
+    }
     const button = event.target.closest('[data-pr-next]');
     if (!button) return;
     const id = button.dataset.prNext;

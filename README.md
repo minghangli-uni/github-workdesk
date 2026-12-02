@@ -19,6 +19,7 @@ Closed-app iPhone push alerts are not enabled by this connection.
 
 - **PR tracking:** authored open and draft PRs, and recently closed or merged PRs.
 - **Next action:** filter My pull requests and My reviews by work that needs your attention, approvals, CI, or merge readiness. Expand a PR to see its last synced checks, links to unresolved review discussions, and merge blockers GitHub reports.
+- **Depends on:** in a PR's Next action details, add upstream GitHub PR links from any repository. Sync GitHub to check which dependencies are open, merged, or closed without merging. Dependencies are saved in your Workdesk.
 - **My contributions:** active and historical PRs, authored/co-authored commits, submitted reviews, contribution evidence, private notes, and followed PR updates.
 - **Review queue:** requests for your review; removed requests are not automatically assumed to have been reviewed.
 - **Issues:** assigned issues and issues you created.

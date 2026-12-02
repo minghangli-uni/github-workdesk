@@ -89,7 +89,7 @@ function filteredTasks(){const f=state.filter;return mainItems().filter(t=>{
   if(state.view==='issues' && !(t.kind==='issue'&&(t.role_assigned||t.role_author)))return false;
   if(state.view==='tasks' && t.source!=='manual')return false;
   if(state.view==='completed' && !finished)return false;
-  if(PR_VIEWS.includes(state.view) && f.nextAction!=='all' && prNextAction(t,prSnapshot(t)).kind!==f.nextAction)return false;
+  if(PR_VIEWS.includes(state.view) && f.nextAction!=='all' && prNextAction(t,prSnapshot(t),prDependencies(t)).kind!==f.nextAction)return false;
   if(!matchesWorkStatus(t,f.status,finished,isSnoozed(t)))return false;
   if(f.role!=='all'&&!taskRoles(t).includes(f.role))return false;
   if(f.query&&!`${t.title} ${t.repo} ${t.notes} ${t.description} ${t.labels.join(' ')}`.toLowerCase().includes(f.query.toLowerCase()))return false;

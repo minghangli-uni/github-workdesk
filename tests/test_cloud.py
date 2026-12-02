@@ -228,6 +228,21 @@ class CloudTests(unittest.TestCase):
         self.assertEqual(self.post('/api/import', payload).status_code, 400)
         self.assertEqual(self.get('/api/dashboard').json['tasks'], [])
 
+    def test_dependencies_round_trip_through_backup(self):
+        self.login()
+        task_id = 'gh:example/project#12'
+        dependency = {'username': 'test-user', 'downstream_id': task_id, 'upstream_id': 'gh:example/upstream#18'}
+        saved_at = core.utcnow()
+        task = {'id': task_id, 'source': 'github', 'kind': 'pr', 'title': 'Tracked work', 'role_author': 1,
+                'github_state': 'open', 'created_at': saved_at, 'updated_at': saved_at,
+                'first_seen_at': saved_at, 'last_seen_at': saved_at}
+        self.assertEqual(self.post('/api/import', {'tasks': [task], 'pr_dependencies': [dependency]}).status_code, 200)
+        upstream = self.get('/api/dashboard').json['pr_dependencies'][task_id][0]
+        self.assertEqual(upstream['id'], dependency['upstream_id'])
+        self.assertEqual(json.loads(self.get('/api/export').data)['pr_dependencies'], [dependency])
+        self.assertEqual(self.post('/api/pr-dependencies',
+                                   {'task_id': task_id, 'url': upstream['url'], 'action': 'remove'}).json, [])
+
     def test_foreign_account_import_rejected(self):
         self.login()
         payload, _ = self.export_fixture()

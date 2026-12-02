@@ -18,7 +18,7 @@ from cloud_push import Push
 
 COOKIE = '__Host-workdesk'
 FLOW_COOKIE = '__Host-workdesk-oauth'
-IMPORT_TABLES = ('tasks', 'events', 'sync_runs', 'snapshots', 'contributions', 'contribution_sync')
+IMPORT_TABLES = ('tasks', 'events', 'sync_runs', 'snapshots', 'contributions', 'contribution_sync', 'pr_dependencies')
 
 
 def validate_contribution(data):
@@ -130,7 +130,13 @@ def import_backup(payload, login):
                         if value and (field.endswith('_at') or field in ('due_date', 'snoozed_until')) and core.to_dt(value) is None:
                             raise ValueError('Invalid date in backup.')
                     if row.get('username', login).lower() != login.lower():
-                        raise ValueError('This backup contains contributions from a different GitHub account.')
+                        raise ValueError('This backup contains records from a different GitHub account.')
+                    if table == 'pr_dependencies':
+                        if set(row) != {'username', 'downstream_id', 'upstream_id'}:
+                            raise ValueError('Invalid pull request dependency in backup.')
+                        core.pr_dependencies.add(con, login.lower(), row['downstream_id'], row['upstream_id'])
+                        total += 1
+                        continue
                     for field in ('url',):
                         if field in row:
                             core.validate_http_url(row[field])

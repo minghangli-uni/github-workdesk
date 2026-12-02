@@ -52,6 +52,23 @@ test('next action distinguishes user work, reviewers, CI and GitHub merge state'
   assert.equal(context.prNextAction(task, {data:null, unavailable:true}).label, 'Status unavailable');
 });
 
+test('an upstream PR must merge before the downstream is shown as ready', () => {
+  const {context} = harness();
+  const item = task('gh:example/downstream#12');
+  const snapshot = {data:{state:'OPEN', merge_state:'CLEAN', checks:{items:[], missing:[], status:'passed'}}};
+  const dep = {label:'example/upstream#18'};
+  const action = (state, unavailable = false) => context.prNextAction(item, snapshot, [{...dep, state, unavailable}]);
+  assert.equal(action(null).label, 'Check dependencies');
+  assert.equal(action('OPEN').label, 'Waiting for example/upstream#18');
+  assert.equal(action('CLOSED').kind, 'blocked');
+  assert.match(action('CLOSED').reasons[0], /closed without merging/);
+  assert.equal(action('OPEN', true).kind, 'unknown');
+  assert.equal(action('MERGED').kind, 'ready');
+  const review = context.prNextAction({...item, role_author:false, role_review:true}, snapshot, [{...dep, state:'OPEN'}]);
+  assert.equal(review.label, 'Review requested');
+  assert.equal(review.dependencyLabel, 'Waiting for example/upstream#18');
+});
+
 test('a row priority change saves only priority and rolls back when the request fails', async () => {
   const id = 'gh:example/project#42';
   const item = task(id, {priority:2, notes:'Keep this note'});
