@@ -2,6 +2,7 @@
 !Dockerfile
 !requirements-cloud.txt
 !app.py
+!ai_assistant.py
 !notifications.py
 !mac_alerts.py
 !contributions.py
