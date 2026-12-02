@@ -22,7 +22,7 @@ Closed-app iPhone push alerts are not enabled by this connection.
 - **Depends on:** in a PR's Next action details, add upstream GitHub PR links from any repository. Sync GitHub to check which dependencies are open, merged, or closed without merging. Dependencies are saved in your Workdesk.
 - **My contributions:** active and historical PRs, authored/co-authored commits, submitted reviews, contribution evidence, private notes, and followed PR updates.
 - **Review queue:** requests for your review; removed requests are not automatically assumed to have been reviewed.
-- **Weekly Work Report:** in Daily Work, select This week or Last week for a Monday–Sunday report in your workspace time zone and selected daily hours. Copy Markdown includes completed work, manual items, review queues, and current cross-repository blockers.
+- **Weekly Work Report:** in Daily Work, select This week or Last week for a Monday–Sunday report in your workspace time zone and selected daily hours. Work items stay together in date order, with a status marker for each. Under Review lists pending requests dated within the range. Awaiting Reviewer lists newly opened PRs that require approval and have no pending reviewer. Copy Markdown also includes your review queue and current cross-repository blockers.
 - **Issues:** assigned issues and issues you created.
 - **Personal tasks:** title, priority, due date, notes, links, completion status and history, independent of GitHub.
 - **Roles and status:** separate role badges backed by contribution evidence, with purple Merged, red Closed without merge, green Open and grey Draft badges across the work table and contributions. A removed review request never implies a submitted review.

@@ -78,7 +78,7 @@ test('Daily Work filters review requests, completed activity and manual items by
   assert.equal(doneOnly[2].items.length, 2);
 });
 
-test('Under Review requires an in-range request or a recent opening while awaiting review', () => {
+test('Under Review requires a dated pending request inside the selected window', () => {
   const data = {
     settings:{workspace_timezone:'Australia/Melbourne', last_synced_user:'fixture'},
     tasks:[
@@ -105,12 +105,41 @@ test('Under Review requires an in-range request or a recent opening while awaiti
   const underReview = (dates = {}) => daily.dailyWorkReport(data, {...range,...dates}, saved, now).sections[1].items;
   assert.deepEqual(Array.from(underReview(), item => [item.title,item.day,item.time,item.description]), [
     ['Example 2','2026-12-02','07:00','Waiting review'],
-    ['Example 5','2026-12-02','07:10','Ready for review'],
-    ['Example 6','2026-12-02','08:00','Opened · review request date unavailable'],
   ]);
-  assert.deepEqual(Array.from(underReview().find(item => item.number === '6').reviewers), ['undated-new']);
   assert.equal(underReview({start:'2026-12-01'})[0].title, 'Example 1');
   assert.equal(underReview({end:'2026-12-03'}).at(-1).title, 'Example 4');
+});
+
+test('verified approval requirements and requested reviewers are reported separately', () => {
+  const data = {
+    settings:{workspace_timezone:'Australia/Melbourne',last_synced_user:'fixture'},
+    tasks:Array.from({length:6}, (_,index) => task(index + 1, {
+      created_at:'2026-12-01T23:00:00Z', last_seen_at:'2026-12-02T00:00:00Z',
+    })),
+    contributions:{username:'fixture', items:[{...task(1), status:'Awaiting review'}]},
+  };
+  const readiness = (review, pending_reviews, extra = {}) => ({
+    checked_at:'2026-12-02T01:00:00Z', data:{state:'OPEN',draft:false,review,pending_reviews}, ...extra,
+  });
+  data.pr_readiness = {
+    'gh:example/demo#1':readiness(null, 0),
+    'gh:example/demo#2':readiness('REVIEW_REQUIRED', 0),
+    'gh:example/demo#3':readiness('APPROVED', 0),
+    'gh:example/demo#4':readiness('APPROVED', 1),
+    'gh:example/demo#5':readiness('REVIEW_REQUIRED', 0, {checked_at:'2026-12-01T23:59:00Z'}),
+    'gh:example/demo#6':readiness(null, 1, {data:{state:'MERGED', pending_reviews:1}}),
+  };
+  const request = {name:'sample-reviewer',timestamp:'2026-12-02T00:10:00Z'};
+  const saved = {review_requests:Object.fromEntries([2,3,4,5,6].map(number => [task(number).id, [request]]))};
+  const range = {start:'2026-12-02',end:'2026-12-02',from:'07:00',to:'19:00'};
+  const report = daily.dailyWorkReport(data, range, saved, new Date('2026-12-02T06:30:00Z'));
+  const items = title => Array.from(report.sections.find(section => section.title === title).items, item => item.number);
+  assert.deepEqual(items('Under Review'), ['4','5']);
+  assert.deepEqual(items('Awaiting Reviewer'), ['2']);
+  assert.ok(items("Today's Work").includes('1'));
+  const markdown = daily.dailyWorkMarkdown(report, report.sections);
+  assert.match(markdown, /Approval required · No reviewer requested/);
+  assert.match(markdown, /Waiting review — Reviewers: sample-reviewer/);
 });
 
 test('manual timestamps keep their instant when viewed in another time zone', () => {
@@ -134,7 +163,7 @@ test('weekly presets use Monday through Sunday in the workspace time zone across
   assert.deepEqual(range('this-week','2026-12-31T23:00:00Z'), ['2026-12-28','2027-01-03','08:00','17:30']);
 });
 
-test('weekly Markdown separates dated accomplishments, other work, review queues and current dependency blockers', () => {
+test('weekly Markdown keeps work statuses together and shows review queues and dependency blockers', () => {
   const data = {
     settings:{workspace_timezone:'Australia/Melbourne',last_synced_user:'fixture'},
     tasks:[
@@ -170,18 +199,23 @@ test('weekly Markdown separates dated accomplishments, other work, review queues
   const report = daily.dailyWorkReport(data, range, saved, new Date('2026-12-02T06:30:00Z'));
   const markdown = daily.dailyWorkMarkdown(report, report.sections);
   assert.match(markdown, /^## Weekly Work Report · 2026-11-23 – 2026-11-29/);
-  const [completed, other, underReview, toReview, blockers] = Array.from(report.sections);
-  assert.equal(completed.items.map(item => item.description).join(','), 'Merged,Review,');
+  const [work, underReview, toReview, blockers] = Array.from(report.sections);
+  assert.equal(work.title, 'Work in This Range');
+  assert.ok(work.items.some(item => item.description === 'Merged' && item.status === 'done'));
+  assert.ok(work.items.some(item => item.description === 'Review' && item.status === 'done'));
   assert.match(markdown, /- \[x\] Personal — Sent release notes/);
-  assert.equal(other.items.find(item => item.number === '2').status, 'doing');
+  assert.equal(work.items.find(item => item.number === '2').status, 'doing');
   assert.match(markdown, /- \[-\] Personal — Prepare team demo/);
   assert.equal(underReview.items[0].reviewers[0], 'collaborator');
   assert.equal(toReview.items[0].title, 'Pending my review');
   assert.equal(blockers.items.length, 1);
   assert.match(markdown, /\[example\/upstream#25\]\(https:\/\/github.com\/example\/upstream\/pull\/25\) — Waiting for merge/);
   assert.match(markdown, /example\/libraries#5.* — Closed without merge/);
-  assert.doesNotMatch(markdown, /issuecomment-100|another#26|Demo#44|Opened after range/);
-  assert.equal(daily.dailyFilteredSections(report, 'done').at(-1).items.length, 1);
+  assert.doesNotMatch(markdown, /### Completed|### Other Work|issuecomment-100|another#26|Demo#44|Opened after range/);
+  const doneOnly = daily.dailyFilteredSections(report, 'done');
+  assert.equal(doneOnly[0].title, work.title);
+  assert.ok(doneOnly[0].items.every(item => item.status === 'done'));
+  assert.equal(doneOnly.at(-1).items.length, 1);
 });
 
 test('China standard time uses the Harbin label for saved Shanghai and Harbin settings', () => {
