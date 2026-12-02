@@ -345,7 +345,8 @@ function aiRecentMessages(prompt) {
 
 async function sendAIMessage(event) {
   event.preventDefault();
-  const prompt = $('ai-prompt').value.trim();
+  const draft = $('ai-prompt').value;
+  const prompt = draft.trim();
   if (!prompt || aiRecording || aiPanel.sending || aiPanel.configuring) return;
   if (!aiReady()) {
     showAISetup(true);
@@ -361,17 +362,18 @@ async function sendAIMessage(event) {
   $('ai-context').open = false;
   aiStatus('ai-chat-status', 'Preparing your message…');
   const sent = appendAIMessage('user', prompt);
+  setAIPrompt('');
   try {
     const context = await buildAIContext(state.data, aiSources(), aiRange());
     aiStatus('ai-chat-status', 'Waiting for ' + aiProviders[provider] + '…');
     const reply = await aiPost('chat', {provider, connection, messages, context});
     appendAIMessage('assistant', reply.reply);
     aiPanel.messages = [...messages, {role:'assistant', content:reply.reply.slice(0, 12_000)}];
-    setAIPrompt('');
     aiStatus('ai-chat-status', '');
   } catch (error) {
     sent.remove();
     $('ai-welcome').hidden = !!aiPanel.messages.length;
+    if (!$('ai-prompt').value) setAIPrompt(draft);
     aiStatus('ai-chat-status', error.message, true);
   } finally {
     aiPanel.sending = false;
