@@ -35,6 +35,43 @@ function harness(tasks = [], items = [], settings = {}) {
   return {context, el, timers};
 }
 
+test('a row priority change saves only priority and rolls back when the request fails', async () => {
+  const id = 'gh:example/project#42';
+  const item = task(id, {priority:2, notes:'Keep this note'});
+  const {context} = harness([item]);
+  const select = {
+    value:'1', dataset:{taskPriority:id}, parentElement:{dataset:{}},
+    setAttribute() {},
+  };
+  const messages = [];
+  context.toast = (...message) => messages.push(message);
+  context.renderTable = () => {};
+  context.renderAttention = () => {};
+  let finish;
+  context.request = (path, options) => {
+    assert.equal(path, '/api/tasks/gh%3Aexample%2Fproject%2342');
+    assert.equal(options.method, 'PATCH');
+    assert.deepEqual(JSON.parse(options.body), {priority:1});
+    return new Promise(resolve => { finish = resolve; });
+  };
+
+  assert.match(context.taskRow(item), /<option value="2" selected>Medium<\/option>/);
+  const saving = context.saveTaskPriority(select);
+  assert.equal(select.disabled, true);
+  assert.match(context.taskRow(item), /disabled aria-busy="true"><option value="1" selected>High/);
+  finish({...item, priority:1});
+  await saving;
+  assert.equal(item.priority, 1);
+  assert.equal(item.notes, 'Keep this note');
+
+  select.value = '3';
+  context.request = async () => { throw Error('Service unavailable'); };
+  await context.saveTaskPriority(select);
+  assert.match(context.taskRow(item), /<option value="1" selected>High<\/option>/);
+  assert.doesNotMatch(context.taskRow(item), /aria-busy/);
+  assert.deepEqual(messages, [['Priority set to High'], ['Couldn’t save priority. Service unavailable', true]]);
+});
+
 function webLinkClick(href, extra = {}, attrs = []) {
   const event = {button:0, target:{closest:() => ({href,hasAttribute:name => attrs.includes(name)})}, ...extra};
   event.preventDefault = () => { event.defaultPrevented = true; };

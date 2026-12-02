@@ -104,10 +104,59 @@ function taskBadge(t){return taskStatusBadges(t)}
 function taskRole(t){return `<div class="role-badges">${roleBadges(taskRoles(t))}</div>`}
 function taskNumber(t){const m=t.url.match(/\/(?:pull|issues)\/(\d+)$/);return m?'#'+m[1]:''}
 function getTask(id){return state.data.tasks.find(t=>t.id===id)}
+const savingPriorities = new Map();
+
+function taskPriority(task) {
+  const pending = savingPriorities.get(task.id);
+  const priority = pending ?? task.priority;
+  const options = [1, 2, 3].map(value =>
+    `<option value="${value}"${value === priority ? ' selected' : ''}>${priorityText(value)}</option>`
+  );
+  return `<label class="priority" data-priority="${priority}">
+    <span class="priority-dot" aria-hidden="true"></span>
+    <select class="task-priority-select" data-task-priority="${esc(task.id)}" aria-label="Priority for ${esc(task.title)}"${pending === undefined ? '' : ' disabled aria-busy="true"'}>${options.join('')}</select>
+  </label>`;
+}
+
+async function saveTaskPriority(select) {
+  const id = select.dataset.taskPriority;
+  const task = getTask(id);
+  const priority = Number(select.value);
+  if (!task || priority === task.priority || ![1, 2, 3].includes(priority) || savingPriorities.has(id)) return;
+  const focused = document.activeElement === select;
+  const view = state.view;
+  savingPriorities.set(id, priority);
+  select.disabled = true;
+  select.setAttribute('aria-busy', 'true');
+  select.parentElement.dataset.priority = String(priority);
+  try {
+    const saved = await request('/api/tasks/' + encodeURIComponent(id), {
+      method: 'PATCH', body: JSON.stringify({priority}),
+    });
+    const current = getTask(id);
+    if (current) {
+      current.priority = saved.priority;
+      if (saved.updated_at > current.updated_at) current.updated_at = saved.updated_at;
+    }
+    toast(`Priority set to ${priorityText(saved.priority)}`);
+  } catch (error) {
+    toast(`Couldn’t save priority. ${error.message}`, true);
+  } finally {
+    savingPriorities.delete(id);
+    const restoreFocus = focused && view === state.view && document.activeElement === document.body;
+    renderTable();
+    renderAttention();
+    if (restoreFocus) {
+      const controls = $('tasks-body').querySelectorAll('[data-task-priority]');
+      Array.from(controls).find(control => control.dataset.taskPriority === id)?.focus({preventScroll:true});
+    }
+  }
+}
+
 function taskRow(t){const main=esc(short(t.title,135));const url=t.url&&/^https?:\/\//.test(t.url)?esc(t.url):'';const title=url?`<a class="task-title task-link" href="${url}" target="_blank" rel="noopener noreferrer" title="Open GitHub">${main}</a>`:`<span class="task-title">${main}</span>`;
   const due=t.due_date?`<div class="due-inline ${t.due_date<dateToday()&&!isFinished(t)?'overdue':''}">${t.due_date<dateToday()&&!isFinished(t)?'Overdue':'Due'} ${esc(t.due_date)}</div>`:'';
   const note=t.notes?' <span title="Has private notes">✎</span>':'';
-  return `<tr data-id="${esc(t.id)}"><td>${title}<div class="task-repo"><span class="repo-box">${t.source==='manual'?'TASK':t.kind==='pr'?'PR':'ISSUE'}</span><span>${esc(t.repo||'Personal workspace')} ${esc(taskNumber(t))}</span>${note}</div>${due}</td><td>${taskRole(t)}</td><td><div class="status-badges">${taskBadge(t)}${isSnoozed(t)?attentionBadge('Snoozed'):''}</div></td><td><span class="priority"><span class="priority-dot ${t.priority===1?'high':t.priority===3?'low':''}"></span>${priorityText(t.priority)}</span></td><td title="${esc(formatTime(t.updated_at))}">${relativeDate(t.updated_at)}</td><td><div class="row-actions"><button class="row-action" data-edit="${esc(t.id)}">Details</button>${t.source==='manual'&&!isFinished(t)?`<button class="row-action" data-complete="${esc(t.id)}">Done ✓</button>`:''}${t.role_review&&!isFinished(t)?`<button class="row-action" data-snooze="${esc(t.id)}">${isSnoozed(t)?'Unsnooze':'Snooze'}</button>`:''}</div></td></tr>`}
+  return `<tr data-id="${esc(t.id)}"><td>${title}<div class="task-repo"><span class="repo-box">${t.source==='manual'?'TASK':t.kind==='pr'?'PR':'ISSUE'}</span><span>${esc(t.repo||'Personal workspace')} ${esc(taskNumber(t))}</span>${note}</div>${due}</td><td>${taskRole(t)}</td><td><div class="status-badges">${taskBadge(t)}${isSnoozed(t)?attentionBadge('Snoozed'):''}</div></td><td>${taskPriority(t)}</td><td title="${esc(formatTime(t.updated_at))}">${relativeDate(t.updated_at)}</td><td><div class="row-actions"><button class="row-action" data-edit="${esc(t.id)}">Details</button>${t.source==='manual'&&!isFinished(t)?`<button class="row-action" data-complete="${esc(t.id)}">Done ✓</button>`:''}${t.role_review&&!isFinished(t)?`<button class="row-action" data-snooze="${esc(t.id)}">${isSnoozed(t)?'Unsnooze':'Snooze'}</button>`:''}</div></td></tr>`}
 function renderTable(){if(['history','settings','notifications','contributions'].includes(state.view))return;renderTableFilters();const t=filteredTasks(),count=t.length;const titles={overview:['YOUR WORK QUEUE',state.filter.status==='outstanding'?'Outstanding work':'Your work'],reviews:['CODE REVIEW','Requested reviews'],prs:['PR TRACKER','Your pull requests'],issues:['ISSUE TRACKER','Issues'],tasks:['YOUR TO-DOS','Personal tasks'],completed:['ARCHIVE','Completed / closed work']};$('table-eyebrow').textContent=titles[state.view][0];$('table-heading').firstChild.textContent=titles[state.view][1]+' ';$('result-count').textContent=count;
   $('tasks-body').innerHTML=t.slice(0,state.limit).map(taskRow).join('');$('empty-state').classList.toggle('hidden',count!==0);$('table-footer').textContent=`Showing ${Math.min(count,state.limit)} of ${count} matching items`;
   $('show-more-btn').classList.toggle('hidden',count<=state.limit);
@@ -376,6 +425,9 @@ function bind(){bindViewFilters();bindPhoneAccess();bindLocalData();bindMobile()
   document.addEventListener('click', openWebLink);
   $('modal-close').onclick=closeTask;$('task-cancel').onclick=closeTask;$('modal-backdrop').onclick=e=>{if(e.target===$('modal-backdrop'))closeTask()};document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('modal-backdrop').classList.contains('hidden'))closeTask()});$('task-form').onsubmit=submitTask;
   $('task-delete').onclick=async()=>{const task=state.editing;if(!task||task.source!=='manual')return;if(!confirm('Delete this manual task? This cannot be undone.'))return;try{await request('/api/tasks/'+encodeURIComponent(task.id),{method:'DELETE',body:'{}'});closeTask();await refresh(true);toast('Task deleted')}catch(err){toast(err.message,true)}};
+  $('tasks-body').onchange = event => {
+    if (event.target.dataset.taskPriority !== undefined) saveTaskPriority(event.target);
+  };
   $('search-input').oninput=e=>{state.filter.query=e.target.value;state.limit=30;queueFilterSave();renderTable()};
   $('period-select').onchange=e=>{state.filter.period=e.target.value;queueFilterSave();$('custom-dates').classList.toggle('hidden',e.target.value!=='custom');state.limit=30;renderTable()};
   $('date-field').onchange=e=>{state.filter.dateField=e.target.value;queueFilterSave();renderTable()};

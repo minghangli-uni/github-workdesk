@@ -18,6 +18,7 @@
   .work-table td{display:block;border:0;padding:0;min-width:0;white-space:normal}.work-table td:first-child{grid-column:1/-1;padding-left:0}.work-table td:last-child{grid-column:1/-1;padding-top:8px;border-top:1px solid var(--border)}
   .work-table td:nth-child(2)::before{content:'Role'}.work-table td:nth-child(3)::before{content:'Status'}.work-table td:nth-child(4)::before{content:'Priority'}.work-table td:nth-child(5)::before{content:'Updated'}
   .work-table td:nth-child(n+2):nth-child(-n+5)::before{display:block;font-size:10px;color:var(--muted);margin-bottom:5px;text-transform:uppercase;letter-spacing:.08em}
+  .task-priority-select{min-height:44px;font-size:16px}
   .task-title{white-space:normal;overflow-wrap:anywhere}.task-repo{flex-wrap:wrap}.row-actions{justify-content:flex-end}.row-action{min-height:44px;padding:8px 12px}
   .settings-layout{grid-template-columns:1fr}.settings-card{padding:20px}.settings-card input,.settings-card select,.settings-card textarea,.modal input,.modal textarea,.modal select{font-size:16px}
   .notification-item{flex-wrap:wrap}.notification-item .button{min-height:44px}.cloud-account{flex-wrap:wrap}
