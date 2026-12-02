@@ -11,6 +11,7 @@ from urllib.error import HTTPError
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app
+import mac_alerts
 import notifications as n
 
 
@@ -54,6 +55,19 @@ class TestNotifications(unittest.TestCase):
 
     def advance(self, seconds=120):
         self.clock += timedelta(seconds=seconds)
+
+    def test_github_opener_accepts_only_github_and_preserves_the_exact_destination(self):
+        target = 'https://github.com/example/demo/pull/42#issuecomment-11'
+        with patch.object(mac_alerts, 'build', return_value=Path('/tmp/example-helper')) as build, \
+                patch.object(mac_alerts.subprocess, 'run', return_value=Mock(returncode=0)) as run:
+            for url in ('file:///tmp/secret', 'https://github.com@example.net/pull/42',
+                        'https://github.com:443/example/demo', 'https://github.com\\example.net',
+                        'https://github.com/example/demo/\n', None):
+                with self.subTest(url=url), self.assertRaises(ValueError):
+                    mac_alerts.open_github_link(Path(self.temp.name), url)
+            build.assert_not_called()
+            mac_alerts.open_github_link(Path(self.temp.name), target)
+            self.assertEqual(run.call_args.args[0], ['/tmp/example-helper', '--open-github-link', target])
 
     def setting(self, key, value):
         with app.db_conn() as con:

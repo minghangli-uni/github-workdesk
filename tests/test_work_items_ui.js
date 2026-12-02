@@ -23,7 +23,7 @@ function harness(tasks = [], items = [], settings = {}) {
     return elements.get(id);
   };
   const context = vm.createContext({document:{getElementById:el,documentElement:{dataset:{}},querySelectorAll:()=>[]},
-    window:{matchMedia:()=>({matches:false,addEventListener(){}}),scrollTo(){}},
+    window:{matchMedia:()=>({matches:false,addEventListener(){}}),scrollTo(){}}, URL,
     localStorage:{getItem:()=>null,setItem(){}}, setTimeout:fn=>{timers.set(++timerId,fn);return timerId;}, clearTimeout:id=>timers.delete(id),
     input:{tasks,contributions:{items,username:'owner'},settings:{focus_orgs:[],...settings},repositories:[...new Set(tasks.map(t=>t.repo))]}});
   for (const name of ['work-items.js','view-filters.js','contributions.js']) vm.runInContext(read(name), context);
@@ -34,6 +34,34 @@ function harness(tasks = [], items = [], settings = {}) {
   context.request = async () => ({});
   return {context, el, timers};
 }
+
+test('local Mac GitHub links use the same opener and keep their comment fragments', async () => {
+  const {context} = harness();
+  const addresses = [
+    'https://github.com/example/project/pull/42#issuecomment-9',
+    'https://github.com/example/project/pull/17',
+    'https://github.com/example/project/issues/5',
+    'https://github.com/example/project/commit/abcd1234',
+  ];
+  const sent = [];
+  context.state.data.platform = 'darwin';
+  context.request = async (path, options) => sent.push([path, JSON.parse(options.body).url]);
+  const click = (href, extra = {}) => {
+    const e = {button:0, target:{closest:() => ({href,hasAttribute:() => false})}, ...extra};
+    e.preventDefault = () => { e.defaultPrevented = true; };
+    return e;
+  };
+  for (const href of addresses) {
+    const e = click(href);
+    await context.openGithubLink(e);
+    assert.equal(e.defaultPrevented, true);
+  }
+  await context.openGithubLink(click(addresses[0], {metaKey:true}));
+  await context.openGithubLink(click('https://github.com.example.net/example/project/pull/42'));
+  context.state.data.phone_access = {remote:true};
+  await context.openGithubLink(click(addresses[0]));
+  assert.deepEqual(sent, addresses.map(url => ['/api/open-github-link',url]));
+});
 
 test('notification banner distinguishes empty, stale, login and unreachable checks', () => {
   const {context} = harness();

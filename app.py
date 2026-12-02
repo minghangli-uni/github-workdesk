@@ -962,10 +962,19 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path in ('/api/phone-access', '/api/notifications/check'):
+        if path in ('/api/phone-access', '/api/notifications/check', '/api/open-github-link'):
             if not self.allowed_host():
                 return self.send_json({'error': 'Only localhost requests are accepted'}, 403)
             try:
+                if path == '/api/open-github-link':
+                    if sys.platform != 'darwin':
+                        return self.send_json({'error': 'Browser tab reuse is available in local Workdesk on Mac.'}, 404)
+                    # Opening a desktop app requires an explicit same-origin browser POST.
+                    if self.headers.get_all('Origin') != [f'http://{self.headers.get("Host")}']:
+                        return self.send_json({'error': 'This action requires a local Workdesk page.'}, 403)
+                    payload = self.read_payload()
+                    mac_alerts.open_github_link(default_data_dir(), payload.get('url') if isinstance(payload, dict) else None)
+                    return self.send_json({'ok': True})
                 payload = self.read_payload()
                 if path == '/api/notifications/check':
                     return self.send_json(NOTIFICATIONS.poll(retry=True))

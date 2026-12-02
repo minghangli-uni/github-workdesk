@@ -21,20 +21,22 @@ private enum ExistingBrowserTab {
     static func pageKey(_ address: String) -> String? {
         guard let parts = URLComponents(string: address), parts.user == nil, parts.password == nil else { return nil }
         let host = parts.host?.lowercased() ?? ""
-        let path = parts.percentEncodedPath.lowercased()
+        let path = parts.percentEncodedPath
         if parts.scheme == "http", parts.port == 8765, ["127.0.0.1", "localhost", "[::1]", "::1"].contains(host),
            path.isEmpty || path == "/" {
             return "workdesk"
         }
         guard parts.scheme == "https", host == "github.com", parts.port == nil else { return nil }
-        let segments = path.split(separator: "/")
-        if segments == ["notifications"] { return "/notifications" }
-        guard segments.count >= 4, ["pull", "issues", "discussions"].contains(segments[2]),
-              segments[3].range(of: "^[1-9][0-9]*$", options: .regularExpression) != nil else { return nil }
-        if segments.count > 4 {
-            guard segments[2] == "pull", ["files", "changes", "commits", "checks", "activity"].contains(segments[4]) else { return nil }
+        let segments = path.lowercased().split(separator: "/")
+        if segments.count >= 4, ["pull", "issues", "discussions"].contains(segments[2]),
+           segments[3].range(of: "^[1-9][0-9]*$", options: .regularExpression) != nil {
+            let isConversation = segments.count == 4
+            let isPRSubpage = segments.count > 4 && segments[2] == "pull"
+                && ["files", "changes", "commits", "checks", "activity"].contains(segments[4])
+            if isConversation || isPRSubpage { return segments.prefix(4).joined(separator: "/") }
         }
-        return segments.prefix(4).joined(separator: "/")
+        // Standalone commits and other GitHub pages match only their own path.
+        return path.isEmpty ? "/" : path
     }
 
     static func candidates(_ tabs: [BrowserTab], for address: String) -> [BrowserTab] {
@@ -148,6 +150,15 @@ private enum ExistingBrowserTab {
         guard let script = selectScript(tab, in: browser, destination: destination) else { return false }
         return execute(script)?.booleanValue == true
     }
+}
+
+@discardableResult
+private func openWorkdeskLink(_ value: String, allowLocal: Bool = false) -> Bool {
+    guard let url = URL(string: value), let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+          parts.user == nil, parts.password == nil else { return false }
+    let github = parts.scheme == "https" && parts.host?.lowercased() == "github.com" && parts.port == nil
+    guard github || (allowLocal && workdeskLinks.contains(value)) else { return false }
+    return ExistingBrowserTab.focus(url) || NSWorkspace.shared.open(url)
 }
 
 struct Alert: Equatable {
@@ -603,12 +614,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func open(_ value: String) {
-        guard let url = URL(string: value), let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              parts.user == nil, parts.password == nil else { return }
-        let github = parts.scheme == "https" && parts.host == "github.com" && parts.port == nil
-        let dashboard = workdeskLinks.contains(value)
-        guard github || dashboard else { return }
-        if !ExistingBrowserTab.focus(url) { NSWorkspace.shared.open(url) }
+        openWorkdeskLink(value, allowLocal: true)
     }
 
     private func dismissAll() {
@@ -622,9 +628,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 
-guard CommandLine.arguments.count == 2, let store = AlertStore(path: CommandLine.arguments[1]) else { exit(1) }
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
+let arguments = CommandLine.arguments
+if arguments.count == 3, arguments[1] == "--open-github-link" {
+    exit(openWorkdeskLink(arguments[2]) ? 0 : 1)
+}
+guard arguments.count == 2, let store = AlertStore(path: arguments[1]) else { exit(1) }
 let controller = Controller(store: store)
 application.delegate = controller
 application.run()

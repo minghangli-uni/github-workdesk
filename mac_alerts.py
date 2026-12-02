@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urlsplit
 
 SOURCE = Path(__file__).resolve().parent / 'macos' / 'NotificationPanel.swift'
 MODES = ('persistent', 'brief')
@@ -66,13 +67,20 @@ def enqueue_check_warning(con, missing_login, updated_at):
 
 
 def build(folder):
+    import fcntl
+
     digest = hashlib.sha256(SOURCE.read_bytes()).hexdigest()[:16]
     version = folder / digest
     version.mkdir(exist_ok=True)
     bundle = version / 'Workdesk Notifications.app'
     executable = Path('Contents/MacOS/workdesk-notifications')
     binary = bundle / executable
-    if not binary.is_file():
+    if binary.is_file():
+        return binary
+    with (folder / 'build.lock').open('ab') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if binary.is_file():
+            return binary
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
             staged = Path(tmp) / bundle.name
             target = staged / executable
@@ -84,7 +92,7 @@ def build(folder):
                 'CFBundlePackageType': 'APPL',
                 'LSUIElement': True,
                 'NSAppleEventsUsageDescription': (
-                    'Workdesk checks the URLs of open browser tabs when you click a notification '
+                    'Workdesk checks the URLs of open browser tabs when you click a GitHub link '
                     'so it can open the matching comment or page in a tab you already have.'
                 ),
             }))
@@ -93,6 +101,24 @@ def build(folder):
                            check=True, capture_output=True, timeout=90)
             os.replace(staged, bundle)
     return binary
+
+
+def open_github_link(data_dir, url):
+    if (not isinstance(url, str) or not 0 < len(url) <= 4096 or '\\' in url
+            or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in url)):
+        raise ValueError('Choose a valid GitHub link.')
+    parsed = urlsplit(url)
+    if parsed.scheme != 'https' or parsed.netloc.lower() != 'github.com':
+        raise ValueError('Only HTTPS GitHub links are supported.')
+    folder = data_dir / 'notification-panel'
+    folder.mkdir(mode=0o700, exist_ok=True)
+    try:
+        result = subprocess.run([str(build(folder)), '--open-github-link', url],
+                                capture_output=True, timeout=40)
+    except (OSError, subprocess.SubprocessError):
+        raise RuntimeError('The Mac browser helper was unavailable.') from None
+    if result.returncode:
+        raise RuntimeError('The Mac browser helper could not open this link.')
 
 
 def show_pending(db_conn):
