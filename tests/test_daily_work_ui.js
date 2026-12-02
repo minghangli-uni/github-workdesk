@@ -23,10 +23,11 @@ test('Daily Work filters review requests, completed activity and manual items by
         closed_at:'2026-12-01T20:00:00Z'}),
       task(2, {github_state:'merged', closed_at:'2026-12-02T05:00:00Z'}),
       task(3, {created_at:'2026-12-01T19:59:00Z'}),
-      task(4),
+      task(4, {created_at:'2026-12-01T22:00:00Z'}),
       task(5, {role_author:false,role_review:true}),
       task(6, {role_author:false,role_review:true,is_draft:true}),
       task(8),
+      task(9, {role_author:false,role_review:true,title:'Undated pending request'}),
     ],
     contributions:{username:'fixture',items:[
       {...task(4),kind:'pr',status:'Awaiting review',evidence:[]},
@@ -45,7 +46,7 @@ test('Daily Work filters review requests, completed activity and manual items by
     {id:'manual:2',title:'Evening notes',timestamp:'2026-12-02T08:01:00Z',status:'todo'},
   ];
   const range = {start:'2026-12-01',end:'2026-12-02',from:'07:00',to:'19:00'};
-  const now = new Date('2026-12-02T09:30:00Z');
+  const now = new Date('2026-12-02T06:30:00Z');
   const saved = {entries, review_requests:{
     'gh:example/demo#4':[{name:'reviewer-one',timestamp:'2026-12-02T01:00:00Z'},
       {name:'earlier-teammate',timestamp:'2026-11-25T01:00:00Z'}],
@@ -56,8 +57,8 @@ test('Daily Work filters review requests, completed activity and manual items by
   const report = daily.dailyWorkReport(data, range, saved, now);
   assert.equal(report.sections[0].items.map(item => item.description).join(', '),
     'Issue closed, , Review, Merged');
-  assert.equal(report.sections[1].items.map(item => item.title).join(','), 'Example 4');
-  assert.equal(report.sections[2].items.map(item => item.title).join(','), 'Example 5');
+  assert.equal(report.sections[1].items.map(item => item.title).join(','), 'Example 8,Example 4');
+  assert.equal(report.sections[2].items.map(item => item.title).join(','), 'Example 5,Undated pending request');
   const all = daily.dailyFilteredSections(report, 'all');
   const markdown = daily.dailyWorkMarkdown(report, all);
   assert.match(markdown, /^## 2026-12-01 – 2026-12-02/);
@@ -65,11 +66,16 @@ test('Daily Work filters review requests, completed activity and manual items by
   assert.match(markdown, /- \[x\] example\/demo — \[Example 7\].*#pullrequestreview-27.* — Review/);
   assert.match(markdown, /Waiting review — Reviewers: earlier-teammate, reviewer-one/);
   assert.match(markdown, /### To Review\n\n- \[ \] example\/demo/);
-  assert.doesNotMatch(markdown, /Evening notes|comment-22|approved|old-reviewer|@reviewer-one|Example 3|Example 6/);
+  assert.doesNotMatch(markdown, /Evening notes|comment-22|approved|@reviewer-one|Example 3|Example 6/);
   const open = daily.dailyFilteredSections(report, 'outstanding');
   assert.equal(open[0].items.map(item => item.title).join(','), 'Plan the release');
   const narrower = daily.dailyWorkReport(data, {...range,start:'2026-12-01',end:'2026-12-01'}, saved, now);
-  assert.ok(narrower.sections.every(section => section.items.length === 0));
+  assert.equal(narrower.sections[0].items.length, 0);
+  assert.equal(narrower.sections[1].items.map(item => item.title).join(','), 'Example 8,Example 4');
+  assert.equal(narrower.sections[2].items.length, 0);
+  const doneOnly = daily.dailyFilteredSections(report, 'done');
+  assert.equal(doneOnly[1].items.length, 2);
+  assert.equal(doneOnly[2].items.length, 2);
 });
 
 test('manual timestamps keep their instant when viewed in another time zone', () => {

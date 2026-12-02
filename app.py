@@ -779,20 +779,26 @@ def sync_daily_review_requests(client, username, tasks):
                 reviewers[review_request_identity(None, team)] = repo.split('/')[0] + '/' + team['slug']
             requests = {}
             if reviewers:
-                for event in github_pages(client, f'/repos/{repo}/issues/{number}/events'):
-                    if event.get('event') not in ('review_requested', 'review_request_removed'):
-                        continue
-                    target = review_request_identity(event.get('requested_reviewer'), event.get('requested_team'))
-                    timestamp = event.get('created_at')
-                    if target in reviewers and timestamp and (
-                        target not in requests or timestamp >= requests[target]['timestamp']
-                    ):
-                        requests[target] = {'name': reviewers[target], 'timestamp': timestamp,
-                                            'active': event['event'] == 'review_requested'}
-                if len(requests) < len(reviewers) or any(not event['active'] for event in requests.values()):
+                try:
+                    for event in github_pages(client, f'/repos/{repo}/issues/{number}/events'):
+                        if event.get('event') not in ('review_requested', 'review_request_removed'):
+                            continue
+                        target = review_request_identity(event.get('requested_reviewer'), event.get('requested_team'))
+                        timestamp = event.get('created_at')
+                        if target in reviewers and timestamp and (
+                            target not in requests or timestamp >= requests[target]['timestamp']
+                        ):
+                            requests[target] = {'timestamp': timestamp, 'active': event['event'] == 'review_requested'}
+                except (ValueError, RuntimeError):
+                    # An incomplete timeline may omit a later removal or re-request.
+                    requests = {}
+            active = []
+            for target, name in reviewers.items():
+                event = requests.get(target)
+                timestamp = event['timestamp'] if event and event['active'] else None
+                if not timestamp:
                     unavailable += 1
-            active = [{k: value for k, value in request.items() if k != 'active'}
-                      for request in requests.values() if request['active']]
+                active.append({'name': name, 'timestamp': timestamp})
             saved.append((username.lower(), task['id'], json.dumps(active)))
         except (ValueError, RuntimeError):
             unavailable += 1

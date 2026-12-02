@@ -19,7 +19,8 @@ function dailyContains(range, local) {
 
 function dailyWorkReport(data, range, saved, now = new Date()) {
   const zone = workspaceTimeZone(data.settings);
-  const today = workspaceTimeParts(now, zone).day;
+  const localNow = workspaceTimeParts(now, zone);
+  const today = localNow.day;
   const selected = range || {start:today, end:today, from:'07:00', to:'19:00'};
   const username = data.contributions?.username || '';
   const lastAccount = (data.settings.last_synced_user || '').toLowerCase();
@@ -27,6 +28,16 @@ function dailyWorkReport(data, range, saved, now = new Date()) {
   const work = new Map();
   const underReview = [];
   const toReview = [];
+  const queuedPRs = new Set();
+  const includesNow = today < selected.end || (today === selected.end && localNow.time.slice(0, 5) <= selected.to);
+  const prStatus = new Map((data.contributions?.items || []).filter(item => item.kind === 'pr')
+    .map(item => [dailyGitHubItem(item.url)?.key, item.status]));
+
+  function byRangeEnd(timestamp) {
+    const local = workspaceTimeParts(timestamp, zone);
+    return local && +new Date(timestamp) <= +now &&
+      (local.day < selected.end || (local.day === selected.end && local.time.slice(0, 5) <= selected.to));
+  }
 
   function inRange(timestamp) {
     const local = workspaceTimeParts(timestamp, zone);
@@ -59,16 +70,29 @@ function dailyWorkReport(data, range, saved, now = new Date()) {
     }
     if (!isPR || task.github_state !== 'open' || task.is_draft) continue;
     const currentRequests = saved?.review_requests?.[task.id] || [];
-    const requests = currentRequests.filter(request => inRange(request.timestamp));
-    if (!requests.length) continue;
-    const latest = requests.reduce((a,b) => a.timestamp > b.timestamp ? a : b);
-    const local = inRange(latest.timestamp);
-    const item = {day:local.day, title:task.title, ...page, timestamp:latest.timestamp, time:local.time.slice(0,5)};
+    const requests = currentRequests.filter(request => byRangeEnd(request.timestamp));
+    const latest = requests.reduce((latest, request) =>
+      !latest || request.timestamp > latest.timestamp ? request : latest, null);
+    const missingDate = currentRequests.some(request => !request.timestamp) ||
+      (task.role_review && !task.role_author && currentRequests.length === 0);
+    const readyForReview = task.role_author && currentRequests.length === 0 &&
+      prStatus.get(page.key) === 'Awaiting review' && inRange(task.created_at);
+    if (!latest && !(includesNow && missingDate) && !readyForReview) continue;
+
+    const local = latest ? workspaceTimeParts(latest.timestamp, zone) : null;
+    const item = {day:local?.day || today, title:task.title, ...page,
+      timestamp:latest?.timestamp, time:local?.time.slice(0, 5)};
     if (task.role_author) {
-      const reviewers = [...new Set(currentRequests.map(request => request.name))].sort();
-      underReview.push({...item, id:'under-review:' + page.key, description:'Waiting review', status:'doing', reviewers});
+      const names = currentRequests.filter(request => request.timestamp ? byRangeEnd(request.timestamp) : includesNow)
+        .map(request => request.name);
+      const reviewers = [...new Set(names)].sort();
+      underReview.push({...item, id:'under-review:' + page.key,
+        description:readyForReview ? 'Ready for review' : latest ? 'Waiting review' : 'Waiting review · request date unavailable',
+        status:'doing', reviewers});
+      queuedPRs.add(page.key);
     } else if (task.role_review) {
-      toReview.push({...item, id:'to-review:' + page.key, description:'', status:'todo'});
+      toReview.push({...item, id:'to-review:' + page.key,
+        description:latest ? '' : 'Review requested · date unavailable', status:'todo'});
     }
   }
 
@@ -92,12 +116,15 @@ function dailyWorkReport(data, range, saved, now = new Date()) {
     work.set(dailyItemKey(item), item);
   }
 
-  const byTime = (a,b) => +new Date(a.timestamp) - +new Date(b.timestamp) || a.id.localeCompare(b.id);
+  const byTime = (a,b) => (a.timestamp ? Date.parse(a.timestamp) : Infinity)
+    - (b.timestamp ? Date.parse(b.timestamp) : Infinity) || a.id.localeCompare(b.id);
+  const activity = [...work.values()].filter(item =>
+    !(item.id.startsWith('work:') && item.status === 'doing' && queuedPRs.has(item.key)));
   const sections = [
     {title:selected.start === today && selected.end === today ? "Today's Work" : 'Work in This Range',
-     empty:'No activity or manual items in this range.', items:[...work.values()].sort(byTime)},
-    {title:'Under Review', empty:'No pending requests on your PRs in this range.', items:underReview.sort(byTime)},
-    {title:'To Review', empty:'No pending requests for you in this range.', items:toReview.sort(byTime)},
+     empty:'No activity or manual items in this range.', items:activity.sort(byTime)},
+    {title:'Under Review', empty:'No open requests on your PRs by the end of this range.', items:underReview.sort(byTime)},
+    {title:'To Review', empty:'No open requests for you by the end of this range.', items:toReview.sort(byTime)},
   ];
   return {...selected, today, username, zone, sections};
 }
@@ -107,7 +134,8 @@ function dailyItemKey(item) {
 }
 
 function dailyFilteredSections(report, filter) {
-  return report.sections.map(section => {
+  return report.sections.map((section, index) => {
+    if (index !== 0) return section;
     const items = section.items.filter(item =>
       filter === 'all' || item.status === filter || (filter === 'outstanding' && item.status !== 'done'));
     return {...section, items, empty:section.items.length ? 'No items with this status.' : section.empty};
@@ -178,8 +206,9 @@ function renderDailyWork() {
   const source = synced ? `GitHub synced ${synced.day} at ${synced.time.slice(0,5)}.`
     : 'Use Sync GitHub to refresh the GitHub activity.';
   $('daily-status').textContent = dailyView.error ? 'Couldn’t load saved Daily Work. ' + dailyView.error
-    : source + (last?.warnings?.some(warning => warning.startsWith('Some Daily Work'))
-      ? ' Some review request dates could not be verified.' : '');
+    : source + ' Review queues show current requests that were already pending by the range end.'
+      + (last?.warnings?.some(warning => warning.startsWith('Some Daily Work'))
+        ? ' Some review request dates could not be verified.' : '');
   $('daily-entry-save').disabled = !dailyView.saved;
   $('daily-checklist').innerHTML = sections.map(({title, empty, items}) => `<section class="daily-section">
     <h3>${esc(title)}</h3>
