@@ -116,6 +116,23 @@ class TestWorkdesk(unittest.TestCase):
         updated = app.save_daily_work_entry({'id':work['id'],'title':'Edit test config','timestamp':timestamp})
         self.assertEqual(updated['url'], first['url'])
 
+    def test_chat_adds_daily_work_locally_and_saves_the_confirmation(self):
+        title = 'optimise Pan Antartica 4K configuration'
+        day = '2026-12-03'
+        prompt = '帮我加一条今天的工作，就是 ' + title
+        payload = {'provider':'chatgpt','connection':'','chat_id':None,
+                   'messages':[{'role':'user','content':prompt}],
+                   'work_item':{'title':title,'date':day,'timestamp':'2026-12-02T20:00:00Z'}}
+        with patch.object(app.AI, 'complete') as provider:
+            result = app.AI.chat(payload, app.save_daily_work_from_chat)
+            again = app.AI.chat(payload, app.save_daily_work_from_chat)
+            provider.assert_not_called()
+        self.assertIn('已加到', result['reply'])
+        self.assertIn('这条已在', again['reply'])
+        entries = app.daily_work_snapshot(day, day)['entries']
+        self.assertEqual([(row['title'],row['status']) for row in entries], [(title,'todo')])
+        self.assertEqual(app.AI.history(result['chat_id'])['messages'][-1]['content'], result['reply'])
+
     def test_multiple_roles_and_review_removed_historical(self):
         data = {'id':'gh:someorg/repo#10','kind':'pr','title':'Review',
                 'description':'','repo':'someorg/repo','url':'https://github.com/someorg/repo/pull/10',

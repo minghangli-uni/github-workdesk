@@ -434,7 +434,7 @@ class Assistant:
                             (json.dumps(chat['messages'] + turn), chat_id))
         return chat_id
 
-    def chat(self, payload):
+    def chat(self, payload, local_reply=None):
         provider = payload.get('provider')
         if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
             raise AIError('Choose a supported model provider.')
@@ -445,6 +445,9 @@ class Assistant:
                 self.checked_chat(con, payload)
         if payload.get('connection') != saved.get('connection', ''):
             raise AIError('The connection changed. Reopen AI Assistant and start a new chat.', 409)
+        if local_reply is not None:
+            answer = local_reply(payload)
+            return {'reply':answer, 'chat_id':self.save_turn(payload, answer)}
         model = saved.get('model', DEFAULT_MODELS[provider])
         if not model:
             raise AIError('Choose and save a model in AI connections.')

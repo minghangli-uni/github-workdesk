@@ -939,6 +939,27 @@ def add_daily_work_entries(payload):
     return {'added': added, 'existing': len(rows) - added}
 
 
+def save_daily_work_from_chat(payload):
+    item = payload.get('work_item')
+    if not isinstance(item, dict) or 'chat_id' not in payload:
+        raise ai_assistant.AIError('Choose a work item to add to this chat.')
+    try:
+        day = daily_work_day(item.get('date'))
+        title, timestamp = daily_work_values(item)
+        result = add_daily_work_entries({'entries':[{'title':title, 'timestamp':timestamp}]})
+    except ValueError as error:
+        raise ai_assistant.AIError(str(error)) from None
+    chinese = re.search(r'[\u3400-\u9fff]', payload['messages'][-1]['content'])
+    if chinese:
+        summary = '已加到' if result['added'] else '这条已在'
+        prefix = f'{summary} **Daily Work**（{day}）。'
+    else:
+        summary = 'Added to' if result['added'] else 'Already in'
+        prefix = f'{summary} **Daily Work** ({day}).'
+    escaped_title = re.sub(r'([\\\[\]*_~`<>])', r'\\\1', title)
+    return f'{prefix}\n\n- [ ] {escaped_title}'
+
+
 class WorkdeskAPI:
     local_storage = False
     server_version = 'GitHub-Workdesk/1.0'
@@ -1319,6 +1340,8 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
         if path == '/api/ai/chatgpt/models':
             return self.send_json({'models': AI.plan_models()})
         if path == '/api/ai/chat':
+            if 'work_item' in payload:
+                return self.send_json(AI.chat(payload, save_daily_work_from_chat))
             return self.send_json(AI.chat(payload))
         return self.send_json({'error': 'Not found'}, 404)
 

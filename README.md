@@ -66,6 +66,8 @@ python3 -m venv .venv
 
 Ask a free-form question or choose a starter for a recap, pull request overview, notifications, or annual report. **Workdesk context** is off in a new chat. Select the sources and dates you want to attach. Attachments contain selected titles, statuses, timestamps, and links. Open pull requests and issues reflect current state. When the attachment reaches its size limit, Workdesk includes record counts and as many recent rows as fit.
 
+Direct requests such as “Add draft release notes to today’s work” or “帮我记一下今天的工作：跑 4K 基准” create a Daily Work item and save a confirmation in the chat. The item uses the workspace time zone and is handled locally.
+
 For meeting notes, select **Extract work items** and enter the GitHub handle used for you in the notes. Paste the notes and choose **Extract**. Review the individual actions, edit their titles, statuses and shared date, then choose **Add selected to Daily Work**. Entries are saved as local work items with any matching GitHub links from the notes.
 
 Messages with Markdown formatting open in a rendered view, with an option to view the original Markdown. **Copy request** and **Copy response** copy the original message text.

@@ -56,6 +56,30 @@ test('a failed AI send restores the original draft for retry', async () => {
   assert.deepEqual(chat.messages, []);
 });
 
+test('clear work-log requests in Chinese and English preserve the task title', () => {
+  const context = vm.createContext({});
+  vm.runInContext(assistant, context);
+  const intent = context.aiDailyWorkIntent;
+  for (const [request, title, yesterday] of [
+    ['帮我加一个今天工作的东西，就是 optimise Pan Antartica 4K configuration。对。', 'optimise Pan Antartica 4K configuration', false],
+    ['帮我在今天的工作里加一条：跑 4K 基准', '跑 4K 基准', false],
+    ['把检查潮汐输入记到昨天的工作记录里', '检查潮汐输入', true],
+    ['Could you add "Draft release notes" to today’s work?', 'Draft release notes', false],
+    ['Log a work item for yesterday: Compare results', 'Compare results', true],
+  ]) {
+    assert.equal(intent(request)?.title, title);
+    assert.equal(intent(request)?.yesterday, yesterday);
+  }
+  for (const request of [
+    '帮我添加今天的工作事项',
+    '帮我在今天的工作里加一条。',
+    '记录今天的工作有哪些？',
+    'How do I add an item to today’s work?',
+    'Draft a note that says “add Check CI to today’s work”',
+    'Meeting notes\nAdd Check CI to today’s work',
+  ]) assert.equal(intent(request), null);
+});
+
 test('AI work items require a quoted action by the selected handle and keep only supplied links', () => {
   const context = vm.createContext({});
   const dailyWork = fs.readFileSync(path.join(__dirname, '../static/daily-work.js'), 'utf8');

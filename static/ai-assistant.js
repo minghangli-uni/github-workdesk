@@ -560,6 +560,51 @@ function appendAIWorkItems(items, owner) {
   $('ai-transcript').scrollTop = form.offsetTop - $('ai-transcript').offsetTop;
 }
 
+function aiDailyWorkIntent(prompt) {
+  const text = prompt.trim().replace(/[。.!！]\s*(?:对|嗯|谢谢|thanks)[。.!！\s]*$/i, '');
+  if (/[\r\n]/.test(text)) return null;
+  const chineseRequest = '(?:(?:请(?:你)?|麻烦(?:你)?)[，,\\s]*)?(?:(?:帮|给|替)我\\s*)?';
+  const chineseWork = '(?:Daily\\s*Work|工作(?:记录|事项|任务|项)?)';
+  const chineseDay = '(?<day>今天|今日|昨天|昨日)';
+  const chineseTitle = '(?:\\s*[，,：:]\\s*(?:就是\\s*)?|\\s*(?:就是|是)\\s*|\\s+)(?<title>.+)$';
+  const englishRequest = '(?:(?:please|(?:can|could|would) you(?: please)?)\\s+)?(?:add|log|record)\\s+';
+  const englishWork = '(?:daily work|work(?: item| log)?)';
+  const englishDay = '(?<day>today|yesterday)';
+  const patterns = [
+    new RegExp('^' + chineseRequest + '(?:添加|新增|记录|加上?|记(?:一下|上)?)\\s*(?:一个|一条|一项|个|条|项)?\\s*'
+      + chineseDay + '?\\s*的?\\s*' + chineseWork + '(?:的(?:东西|事项|内容))?'
+      + chineseTitle, 'i'),
+    new RegExp('^' + chineseRequest + '把\\s*(?<title>.+?)\\s*(?:加到|加进|记到|记进|记在|写进)\\s*(?:我的)?'
+      + chineseDay + '?\\s*的?\\s*' + chineseWork + '(?:里面|里|中)?[。！!]?$', 'i'),
+    new RegExp('^' + chineseRequest + '在\\s*' + chineseDay + '?\\s*的?\\s*' + chineseWork
+      + '(?:里面|里|中)\\s*(?:加上?|记(?:一下|上)?)(?:一条|一个|一项|条|个|项)?' + chineseTitle, 'i'),
+    new RegExp('^' + englishRequest + '(?:(?:a|an|one) )?' + englishWork
+      + '(?: (?:for|from) ' + englishDay + ')?\\s*[:–—-]\\s*(?<title>.+)$', 'i'),
+    new RegExp('^' + englishRequest + '(?<title>.+?)\\s+(?:to|in|for)\\s+(?:(?:my|the)\\s+)?(?:'
+      + englishDay + "(?:['’]s)?\\s+)?" + englishWork + '[.!?]?$', 'i'),
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(text);
+    if (!match) continue;
+    const title = match.groups.title.trim().replace(/[。！!]+$/, '').replace(/^["“]([^"”]+)["”]$/, '$1');
+    if (!title || title.length > 300 || /^(?:怎么|如何|哪些|有哪些|都有哪些|是什么|能不能|可以吗)|[？?]$/.test(title)) return null;
+    return {title, yesterday:/^(?:昨天|昨日|yesterday)$/i.test(match.groups.day || '')};
+  }
+  return null;
+}
+
+function aiDailyWorkEntry(action) {
+  const zone = workspaceTimeZone(state.data.settings);
+  let date = workspaceTimeParts(new Date(), zone).day;
+  if (action.yesterday) {
+    const previous = new Date(date + 'T00:00:00Z');
+    previous.setUTCDate(previous.getUTCDate() - 1);
+    date = previous.toISOString().slice(0, 10);
+  }
+  const {from} = dailySelectedRange(date, null);
+  return {title:action.title, date, timestamp:dateTimeInWorkspace(date + 'T' + from, zone)};
+}
+
 async function sendAIMessage(event) {
   event.preventDefault();
   const draft = $('ai-prompt').value;
@@ -569,11 +614,12 @@ async function sendAIMessage(event) {
     aiStatus('ai-chat-status', 'Start a new chat to send a message using the active connection.', true);
     return;
   }
-  if (!aiReady()) {
+  const extracting = aiPanel.extractWorkItems;
+  const workAction = extracting ? null : aiDailyWorkIntent(prompt);
+  if (!aiPanel.settings || (!workAction && !aiReady())) {
     showAISetup(true);
     return;
   }
-  const extracting = aiPanel.extractWorkItems;
   const owner = extracting ? $('ai-work-item-owner').value.trim().replace(/^@/, '') : '';
   if (extracting && !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(owner)) {
     aiStatus('ai-chat-status', 'Enter the GitHub handle used for you in the notes.', true);
@@ -593,10 +639,16 @@ async function sendAIMessage(event) {
   const sent = appendAIMessage('user', prompt);
   setAIPrompt('');
   try {
-    const context = extracting ? prompt : await buildAIContext(state.data, aiSources(), aiRange());
-    aiStatus('ai-chat-status', 'Waiting for ' + aiProviders[provider] + '…');
     const savedChat = extracting ? {} : {chat_id: aiPanel.chat?.id ?? null, revision:aiPanel.messages.length};
-    const reply = await aiPost('chat', {provider, connection, messages, context, ...savedChat});
+    const payload = {provider, connection, messages, ...savedChat};
+    if (workAction) {
+      payload.work_item = aiDailyWorkEntry(workAction);
+      aiStatus('ai-chat-status', 'Saving to Daily Work…');
+    } else {
+      payload.context = extracting ? prompt : await buildAIContext(state.data, aiSources(), aiRange());
+      aiStatus('ai-chat-status', 'Waiting for ' + aiProviders[provider] + '…');
+    }
+    const reply = await aiPost('chat', payload);
     if (extracting) {
       appendAIWorkItems(parseAIWorkItems(reply.reply, prompt, owner), owner);
       setAIWorkItemMode(false);
@@ -604,6 +656,10 @@ async function sendAIMessage(event) {
       appendAIMessage('assistant', reply.reply);
       aiPanel.chat = {id:reply.chat_id, provider, connection};
       aiPanel.messages.push({role:'user', content:prompt}, {role:'assistant', content:reply.reply});
+      if (workAction) {
+        dailyView.key = '';
+        renderDailyWork();
+      }
     }
     aiStatus('ai-chat-status', '');
   } catch (error) {
