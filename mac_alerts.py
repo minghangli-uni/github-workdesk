@@ -125,7 +125,7 @@ def build(folder):
                 'CFBundlePackageType': 'APPL',
                 'LSUIElement': True,
                 'NSAppleEventsUsageDescription': (
-                    'Workdesk checks the URLs of open browser tabs when you click a GitHub link '
+                    'Workdesk checks the URLs of open browser tabs when you click a web link '
                     'so it can open the matching comment or page in a tab you already have.'
                 ),
             }))
@@ -148,18 +148,26 @@ def launch(binary, *args, wait=False):
 
 
 def open_github_link(data_dir, url):
+    open_web_link(data_dir, url, github_only=True)
+
+
+def open_web_link(data_dir, url, *, github_only=False):
     if (not isinstance(url, str) or not 0 < len(url) <= 4096 or '\\' in url
             or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in url)):
-        raise ValueError('Choose a valid GitHub link.')
+        raise ValueError('Choose a valid web link.')
     parsed = urlsplit(url)
-    if parsed.scheme != 'https' or parsed.netloc.lower() != 'github.com':
+    if (parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username is not None
+            or parsed.password is not None or parsed.port == 0):
+        raise ValueError('Choose an HTTP or HTTPS link without embedded credentials.')
+    if github_only and (parsed.scheme != 'https' or parsed.netloc.lower() != 'github.com'):
         raise ValueError('Only HTTPS GitHub links are supported.')
     folder = data_dir / 'notification-panel'
     folder.mkdir(mode=0o700, exist_ok=True)
     try:
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
             result = Path(tmp) / 'opened'
-            launch(build(folder), '--open-github-link', url, str(result), wait=True)
+            command = '--open-github-link' if github_only else '--open-web-link'
+            launch(build(folder), command, url, str(result), wait=True)
             if result.is_file():
                 return
     except (OSError, subprocess.SubprocessError):

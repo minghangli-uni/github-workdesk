@@ -12,10 +12,10 @@
 <body>
   <div class="app-shell">
     <aside class="sidebar">
-      <div class="brand">
+      <a class="brand brand-link" href="https://github.com/minghangli-uni/github-workdesk" target="_blank" rel="noopener noreferrer" aria-label="GitHub Workdesk repository">
         <div class="brand-icon"><svg viewBox="0 0 32 32" fill="none"><path d="M6 20 16 8l10 12-10 6L6 20Z" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/><path d="m12 20 4-5 4 5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></div>
         <div><strong>GitHub<span>Workdesk</span></strong><small>YOUR GITHUB WORKSPACE</small></div>
-      </div>
+      </a>
       <div class="nav-label">WORKSPACE</div>
       <nav aria-label="Main navigation" id="nav">
         <button class="nav-item active" data-view="overview"><span class="nav-icon">▦</span> Overview <span class="nav-count" id="nav-overview"></span></button>
@@ -39,7 +39,7 @@
     </aside>
     <main class="main">
       <header class="topbar">
-        <div class="mobile-brand">◈ <strong>GitHub Workdesk</strong></div>
+        <a class="mobile-brand brand-link" href="https://github.com/minghangli-uni/github-workdesk" target="_blank" rel="noopener noreferrer" aria-label="GitHub Workdesk repository">◈ <strong>GitHub Workdesk</strong></a>
         <div class="breadcrumb">MY WORKSPACE <span>/</span> <strong id="breadcrumb-view">Overview</strong></div>
         <div class="top-actions">
           <div class="top-notifications">
@@ -49,6 +49,7 @@
           </div>
           <button class="icon-button" id="refresh-btn" title="Refresh workspace" aria-label="Refresh workspace">↻</button>
           <button id="sync-btn" class="button button-outline"><span id="sync-icon">↻</span> <span id="sync-button-label">Sync GitHub</span></button>
+          <a class="button button-quiet" href="https://github.com/minghangli-uni/github-workdesk" target="_blank" rel="noopener noreferrer">GitHub Repo <span aria-hidden="true">↗</span></a>
           <button class="button button-primary" id="new-task-btn">＋ New task</button>
         </div>
       </header>

@@ -23,7 +23,7 @@ function harness(tasks = [], items = [], settings = {}) {
     return elements.get(id);
   };
   const context = vm.createContext({document:{getElementById:el,documentElement:{dataset:{}},querySelectorAll:()=>[]},
-    window:{matchMedia:()=>({matches:false,addEventListener(){}}),scrollTo(){}}, URL,
+    window:{matchMedia:()=>({matches:false,addEventListener(){}}),location:{origin:'http://127.0.0.1:8765'},scrollTo(){}}, URL,
     localStorage:{getItem:()=>null,setItem(){}}, setTimeout:fn=>{timers.set(++timerId,fn);return timerId;}, clearTimeout:id=>timers.delete(id),
     input:{tasks,contributions:{items,username:'owner'},settings:{focus_orgs:[],...settings},repositories:[...new Set(tasks.map(t=>t.repo))]}});
   for (const name of ['work-items.js','view-filters.js','contributions.js']) vm.runInContext(read(name), context);
@@ -35,32 +35,63 @@ function harness(tasks = [], items = [], settings = {}) {
   return {context, el, timers};
 }
 
-test('local Mac GitHub links use the same opener and keep their comment fragments', async () => {
+function webLinkClick(href, extra = {}, attrs = []) {
+  const event = {button:0, target:{closest:() => ({href,hasAttribute:name => attrs.includes(name)})}, ...extra};
+  event.preventDefault = () => { event.defaultPrevented = true; };
+  return event;
+}
+
+test('local Mac external links use the same opener and keep their exact destinations', async () => {
   const {context} = harness();
   const addresses = [
     'https://github.com/example/project/pull/42#issuecomment-9',
     'https://github.com/example/project/pull/17',
     'https://github.com/example/project/issues/5',
     'https://github.com/example/project/commit/abcd1234',
+    'https://github.com/minghangli-uni/github-workdesk',
+    'https://example.net/work?q=review#section',
   ];
   const sent = [];
   context.state.data.platform = 'darwin';
   context.request = async (path, options) => sent.push([path, JSON.parse(options.body).url]);
-  const click = (href, extra = {}) => {
-    const e = {button:0, target:{closest:() => ({href,hasAttribute:() => false})}, ...extra};
-    e.preventDefault = () => { e.defaultPrevented = true; };
-    return e;
-  };
   for (const href of addresses) {
-    const e = click(href);
-    await context.openGithubLink(e);
-    assert.equal(e.defaultPrevented, true);
+    const event = webLinkClick(href);
+    await context.openWebLink(event);
+    assert.equal(event.defaultPrevented, true);
   }
-  await context.openGithubLink(click(addresses[0], {metaKey:true}));
-  await context.openGithubLink(click('https://github.com.example.net/example/project/pull/42'));
+  await context.openWebLink(webLinkClick(addresses[0], {metaKey:true}));
+  await context.openWebLink(webLinkClick('http://127.0.0.1:8765/?view=notifications'));
+  await context.openWebLink(webLinkClick('mailto:hello@example.net'));
+  await context.openWebLink(webLinkClick('https://user@example.net'));
+  await context.openWebLink(webLinkClick(addresses[0], {}, ['download']));
   context.state.data.phone_access = {remote:true};
-  await context.openGithubLink(click(addresses[0]));
-  assert.deepEqual(sent, addresses.map(url => ['/api/open-github-link',url]));
+  await context.openWebLink(webLinkClick(addresses[0]));
+  assert.deepEqual(sent, addresses.map(url => ['/api/open-web-link',url]));
+});
+
+test('a failed native dispatch preserves Workdesk and offers a new tab', async () => {
+  const {context, el} = harness();
+  context.state.data.platform = 'darwin';
+  const url = 'https://github.com/example/project/issues/5#issuecomment-1';
+  context.request = async () => { throw Error('Browser automation unavailable'); };
+  const opened = [];
+  const tab = {opener:context.window, location:{replace:address => opened.push(address)}};
+  context.window.open = (address, target) => {
+    assert.equal(address, 'about:blank');
+    assert.equal(target, '_blank');
+    return tab;
+  };
+  await context.openWebLink(webLinkClick(url));
+  assert.deepEqual(opened, [url]);
+  assert.equal(tab.opener, null);
+
+  context.window.open = () => null;
+  await context.openWebLink(webLinkClick(url));
+  assert.match(el('banner').innerHTML, /target="_blank" rel="noopener noreferrer" data-direct-browser-link/);
+  assert.ok(el('banner').innerHTML.includes(url));
+  const direct = webLinkClick(url, {}, ['data-direct-browser-link']);
+  await context.openWebLink(direct);
+  assert.notEqual(direct.defaultPrevented, true);
 });
 
 test('the shared header switches Focus Mode on and off with an accessible pressed state', async () => {

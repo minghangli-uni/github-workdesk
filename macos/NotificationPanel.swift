@@ -15,37 +15,46 @@ private struct BrowserTab {
     let windowID: String
     let index: Int
     let address: String
-    let isActive: Bool
 }
 
 private struct BrowserSearch {
-    var reused = false
+    var outcome: String?
     var mayHaveWindows = false
     var blockedBrowser: Browser?
     var details: [String] = []
 }
 
 private enum ExistingBrowserTab {
-    // Match the conversation, ignoring query parameters, fragments and PR subpages.
     static func pageKey(_ address: String) -> String? {
-        guard let parts = URLComponents(string: address), parts.user == nil, parts.password == nil else { return nil }
-        let host = parts.host?.lowercased() ?? ""
+        guard var parts = URLComponents(string: address), let host = parts.host?.lowercased(), !host.isEmpty,
+              let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              parts.user == nil, parts.password == nil else { return nil }
         let path = parts.percentEncodedPath
         if parts.scheme == "http", parts.port == 8765, ["127.0.0.1", "localhost", "[::1]", "::1"].contains(host),
            path.isEmpty || path == "/" {
             return "workdesk"
         }
-        guard parts.scheme == "https", host == "github.com", parts.port == nil else { return nil }
-        let segments = path.lowercased().split(separator: "/")
-        if segments.count >= 4, ["pull", "issues", "discussions"].contains(segments[2]),
-           segments[3].range(of: "^[1-9][0-9]*$", options: .regularExpression) != nil {
-            let isConversation = segments.count == 4
-            let isPRSubpage = segments.count > 4 && segments[2] == "pull"
-                && ["files", "changes", "commits", "checks", "activity"].contains(segments[4])
-            if isConversation || isPRSubpage { return segments.prefix(4).joined(separator: "/") }
+        // GitHub PR subpages and comment anchors belong to the same conversation.
+        if scheme == "https", host == "github.com", parts.port == nil || parts.port == 443 {
+            let segments = path.lowercased().split(separator: "/")
+            if segments.count >= 4, ["pull", "issues", "discussions"].contains(segments[2]),
+               segments[3].range(of: "^[1-9][0-9]*$", options: .regularExpression) != nil {
+                let isConversation = segments.count == 4
+                let isPRSubpage = segments.count > 4 && segments[2] == "pull"
+                    && ["files", "changes", "commits", "checks", "activity"].contains(segments[4])
+                if isConversation || isPRSubpage { return "github:" + segments.prefix(4).joined(separator: "/") }
+            }
+            if segments.count == 2 {
+                parts.percentEncodedPath = "/" + segments.joined(separator: "/")
+                parts.query = nil
+            }
         }
-        // Standalone commits and other GitHub pages match only their own path.
-        return path.isEmpty ? "/" : path
+        parts.scheme = scheme
+        parts.host = host
+        if parts.percentEncodedPath.isEmpty { parts.percentEncodedPath = "/" }
+        if parts.port == (scheme == "https" ? 443 : 80) { parts.port = nil }
+        parts.fragment = nil
+        return parts.string
     }
 
     static func candidates(_ tabs: [BrowserTab], for address: String) -> [BrowserTab] {
@@ -54,7 +63,7 @@ private enum ExistingBrowserTab {
         return matching.filter { $0.address == address } + matching.filter { $0.address != address }
     }
 
-    static func focus(_ url: URL) -> BrowserSearch {
+    static func open(_ url: URL) -> BrowserSearch {
         var search = BrowserSearch()
         let address = url.absoluteString
         guard pageKey(address) != nil else { return search }
@@ -73,7 +82,7 @@ private enum ExistingBrowserTab {
             search.details.append("The default browser is running and does not expose scriptable tabs.")
         }
 
-        var activeTabs: [(Browser, BrowserTab)] = []
+        var windows: [(Browser, String)] = []
         for browser in browsers {
             guard let tabs = tabs(in: browser, search: &search) else {
                 search.mayHaveWindows = true
@@ -84,17 +93,17 @@ private enum ExistingBrowserTab {
             search.details.append("\(browser.rawValue): \(tabs.count) tabs, \(matches.count) matching.")
             for tab in matches {
                 if select(tab, in: browser, destination: address, search: &search) {
-                    search.reused = true
+                    search.outcome = "Reused an existing browser tab."
                     return search
                 }
             }
-            activeTabs.append(contentsOf: tabs.filter(\.isActive).map { (browser, $0) })
+            if let window = tabs.first?.windowID { windows.append((browser, window)) }
         }
 
-        // With no matching conversation, use the active tab of an existing window.
-        for (browser, tab) in activeTabs {
-            if select(tab, in: browser, destination: address, search: &search) {
-                search.reused = true
+        for (browser, window) in windows {
+            let script = newTabScript(in: browser, windowID: window, destination: address)
+            if execute(script, in: browser, stage: "new tab", search: &search)?.booleanValue == true {
+                search.outcome = "Opened a new tab in an existing browser window."
                 return search
             }
         }
@@ -117,8 +126,7 @@ private enum ExistingBrowserTab {
     }
 
     static func listScript(_ browser: Browser) -> String {
-        let activeIndex = browser == .safari ? "index of current tab of browserWindow" : "active tab index of browserWindow"
-        return """
+        """
         set tabsFound to {}
         if application id "\(browser.rawValue)" is not running then return tabsFound
         tell application id "\(browser.rawValue)"
@@ -126,12 +134,10 @@ private enum ExistingBrowserTab {
                 repeat with browserWindow in every window
                     set windowID to (id of browserWindow) as text
                     set addresses to URL of every tab of browserWindow
-                    if (count of addresses) is 0 then error number -1728
-                    set activeIndex to (\(activeIndex)) as integer
                     repeat with tabIndex from 1 to (count of addresses)
                         set tabAddress to item tabIndex of addresses
                         if tabAddress is missing value then set tabAddress to ""
-                        set end of tabsFound to {windowID, tabIndex as integer, tabAddress, tabIndex = activeIndex}
+                        set end of tabsFound to {windowID, tabIndex as integer, tabAddress}
                     end repeat
                 end repeat
             end timeout
@@ -146,8 +152,8 @@ private enum ExistingBrowserTab {
         for offset in 0..<result.numberOfItems {
             guard let tab = result.atIndex(offset + 1), let windowID = tab.atIndex(1)?.stringValue,
                   let index = tab.atIndex(2)?.int32Value, index > 0,
-                  let address = tab.atIndex(3)?.stringValue, let isActive = tab.atIndex(4)?.booleanValue else { return nil }
-            tabs.append(BrowserTab(windowID: windowID, index: Int(index), address: address, isActive: isActive))
+                  let address = tab.atIndex(3)?.stringValue else { return nil }
+            tabs.append(BrowserTab(windowID: windowID, index: Int(index), address: address))
         }
         return tabs
     }
@@ -166,26 +172,45 @@ private enum ExistingBrowserTab {
         guard !tab.windowID.isEmpty, tab.index > 0 else { return nil }
         let makeCurrent = browser == .safari ? "set current tab of matchedWindow to matchedTab"
             : "set active tab index of matchedWindow to \(tab.index)"
-        return """
+        let action = """
+        set matchedTab to tab \(tab.index) of matchedWindow
+        set currentAddress to URL of matchedTab
+        if currentAddress is missing value then set currentAddress to ""
+        considering case
+            if currentAddress is not \(quote(tab.address)) then return false
+            if currentAddress is not \(quote(destination)) or \(destination.contains("#") ? "true" : "false") then set URL of matchedTab to \(quote(destination))
+        end considering
+        \(makeCurrent)
+        """
+        return windowScript(browser, windowID: tab.windowID, action: action)
+    }
+
+    static func newTabScript(in browser: Browser, windowID: String, destination: String) -> String {
+        let makeCurrent = browser == .safari ? "set current tab of matchedWindow to createdTab"
+            : "set active tab index of matchedWindow to (count of tabs of matchedWindow)"
+        let action = """
+        set createdTab to make new tab at end of tabs of matchedWindow with properties {URL:\(quote(destination))}
+        try
+            \(makeCurrent)
+        end try
+        """
+        return windowScript(browser, windowID: windowID, action: action)
+    }
+
+    private static func windowScript(_ browser: Browser, windowID: String, action: String) -> String {
+        """
         if application id "\(browser.rawValue)" is not running then return false
         tell application id "\(browser.rawValue)"
             with timeout of 4 seconds
                 set matchedWindow to missing value
                 repeat with candidateWindow in every window
-                    if ((id of candidateWindow) as text) is \(quote(tab.windowID)) then
+                    if ((id of candidateWindow) as text) is \(quote(windowID)) then
                         set matchedWindow to contents of candidateWindow
                         exit repeat
                     end if
                 end repeat
                 if matchedWindow is missing value then return false
-                set matchedTab to tab \(tab.index) of matchedWindow
-                set currentAddress to URL of matchedTab
-                if currentAddress is missing value then set currentAddress to ""
-                considering case
-                    if currentAddress is not \(quote(tab.address)) then return false
-                    if currentAddress is not \(quote(destination)) or \(destination.contains("#") ? "true" : "false") then set URL of matchedTab to \(quote(destination))
-                end considering
-                \(makeCurrent)
+                \(action)
                 try
                     set \(browser.minimizedProperty) of matchedWindow to false
                 end try
@@ -213,16 +238,25 @@ private func saveBrowserSearch(_ search: BrowserSearch, outcome: String) {
     try? (search.details + [outcome]).joined(separator: "\n").write(to: reportURL, atomically: true, encoding: .utf8)
 }
 
-// A nil result means the browser took the link. The panel can show a failure
-// directly, and the dashboard can navigate in its own tab on failure.
-private func openWorkdeskLink(_ value: String, allowLocal: Bool = false) -> String? {
+// A nil result means the browser took the link.
+private func openWorkdeskLink(_ value: String, allowLocal: Bool = false, allowWeb: Bool = false) -> String? {
     guard let url = URL(string: value), let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-          parts.user == nil, parts.password == nil else { return "The link is invalid." }
+          ExistingBrowserTab.pageKey(value) != nil else { return "The link is invalid." }
     let github = parts.scheme == "https" && parts.host?.lowercased() == "github.com" && parts.port == nil
-    guard github || (allowLocal && workdeskLinks.contains(value)) else { return "The link is invalid." }
-    let search = ExistingBrowserTab.focus(url)
-    if search.reused {
-        saveBrowserSearch(search, outcome: "Reused an existing browser tab.")
+    guard github || allowWeb || (allowLocal && workdeskLinks.contains(value)) else { return "The link is invalid." }
+
+    // The panel and dashboard helpers share a lock so two clicks cannot both
+    // miss an existing tab and create separate copies of it.
+    let lockPath = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("browser.lock").path
+    let lock = Darwin.open(lockPath, O_RDWR | O_CREAT, S_IRUSR | S_IWUSR)
+    guard lock >= 0 else { return "Couldn’t start the browser helper." }
+    defer { Darwin.close(lock) }
+    guard flock(lock, LOCK_EX) == 0 else { return "Couldn’t start the browser helper." }
+
+    let search = ExistingBrowserTab.open(url)
+    if let outcome = search.outcome {
+        saveBrowserSearch(search, outcome: outcome)
         return nil
     }
     if search.mayHaveWindows {
@@ -774,8 +808,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
 let arguments = CommandLine.arguments
-if arguments.count == 4, arguments[1] == "--open-github-link" {
-    guard openWorkdeskLink(arguments[2]) == nil else { exit(1) }
+if arguments.count == 4, ["--open-github-link", "--open-web-link"].contains(arguments[1]) {
+    guard openWorkdeskLink(arguments[2], allowWeb: arguments[1] == "--open-web-link") == nil else { exit(1) }
     do {
         try Data().write(to: URL(fileURLWithPath: arguments[3]), options: .atomic)
         exit(0)

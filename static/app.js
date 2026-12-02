@@ -338,32 +338,39 @@ async function notificationWatcher(action){
   catch(e){toast(e.message,true)}
 }
 
-const openingGithubLinks = new Set();
-async function openGithubLink(event) {
+const openingWebLinks = new Set();
+async function openWebLink(event) {
   const workspace = state.data;
   if (workspace?.platform !== 'darwin' || workspace.hosted || workspace.phone_access?.remote) return;
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   const link = event.target.closest?.('a[href]');
-  if (!link || link.hasAttribute('download')) return;
+  if (!link || link.hasAttribute('download') || link.hasAttribute('data-direct-browser-link')) return;
   let url;
   try { url = new URL(link.href); } catch (_) { return; }
-  if (url.protocol !== 'https:' || url.hostname !== 'github.com' || url.port || url.username || url.password) return;
+  if (!['http:', 'https:'].includes(url.protocol) || url.origin === window.location.origin || url.username || url.password) return;
   event.preventDefault();
   const address = url.href;
-  if (openingGithubLinks.has(address)) return;
-  openingGithubLinks.add(address);
+  if (openingWebLinks.has(address)) return;
+  openingWebLinks.add(address);
   try {
-    await request('/api/open-github-link', {method: 'POST', body: JSON.stringify({url: address})});
+    await request('/api/open-web-link', {method: 'POST', body: JSON.stringify({url: address})});
   } catch (_) {
-    // Keep the clicked link usable if the local helper could not start.
-    window.location.assign(address);
+    // The browser can block an asynchronous popup. A direct link still provides
+    // a fresh tab without navigating away from the dashboard.
+    const tab = window.open('about:blank', '_blank');
+    if (tab) {
+      tab.opener = null;
+      tab.location.replace(address);
+    } else {
+      banner(`<strong>Browser tab reuse is unavailable.</strong> <a href="${esc(address)}" target="_blank" rel="noopener noreferrer" data-direct-browser-link>Open in a new tab ↗</a>`);
+    }
   } finally {
-    openingGithubLinks.delete(address);
+    openingWebLinks.delete(address);
   }
 }
 
 function bind(){bindViewFilters();bindPhoneAccess();bindLocalData();bindMobile();bindContributions();document.querySelectorAll('.nav-item[data-view]').forEach(e=>e.onclick=()=>switchView(e.dataset.view));document.querySelectorAll('[data-jump]').forEach(e=>e.onclick=()=>switchView(e.dataset.jump));$('sync-btn').onclick=startSync;$('refresh-btn').onclick=()=>refresh();$('new-task-btn').onclick=()=>openTask();$('empty-new').onclick=()=>openTask();$('show-reviews').onclick=()=>switchView('reviews');$('show-more-btn').onclick=()=>{state.limit+=30;renderTable()};$('export-csv').onclick=()=>{window.location.href='/api/export.csv'};
-  document.addEventListener('click', openGithubLink);
+  document.addEventListener('click', openWebLink);
   $('modal-close').onclick=closeTask;$('task-cancel').onclick=closeTask;$('modal-backdrop').onclick=e=>{if(e.target===$('modal-backdrop'))closeTask()};document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('modal-backdrop').classList.contains('hidden'))closeTask()});$('task-form').onsubmit=submitTask;
   $('task-delete').onclick=async()=>{const task=state.editing;if(!task||task.source!=='manual')return;if(!confirm('Delete this manual task? This cannot be undone.'))return;try{await request('/api/tasks/'+encodeURIComponent(task.id),{method:'DELETE',body:'{}'});closeTask();await refresh(true);toast('Task deleted')}catch(err){toast(err.message,true)}};
   $('search-input').oninput=e=>{state.filter.query=e.target.value;state.limit=30;queueFilterSave();renderTable()};

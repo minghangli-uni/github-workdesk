@@ -76,6 +76,23 @@ class TestNotifications(unittest.TestCase):
             mac_alerts.open_github_link(Path(self.temp.name), target)
             run.assert_called_once()
 
+    def test_web_opener_accepts_external_web_destinations_only(self):
+        target = 'https://example.net/guide?q=workdesk#alerts'
+        helper = Path('/tmp/Workdesk Notifications.app/Contents/MacOS/workdesk-notifications')
+
+        def launch(_helper, command, url, result, *, wait):
+            self.assertEqual((command, url, wait), ('--open-web-link', target, True))
+            Path(result).touch()
+
+        with patch.object(mac_alerts, 'build', return_value=helper) as build, \
+                patch.object(mac_alerts, 'launch', side_effect=launch):
+            for url in ('javascript:alert(0)', 'file:///tmp/secret', 'https://user@example.net', 'https:///missing-host',
+                        'https://example.net:65536/'):
+                with self.subTest(url=url), self.assertRaises(ValueError):
+                    mac_alerts.open_web_link(Path(self.temp.name), url)
+            build.assert_not_called()
+            mac_alerts.open_web_link(Path(self.temp.name), target)
+
     def test_github_opener_reports_failure_when_app_exits_without_reusing_a_tab(self):
         helper = Path('/tmp/Workdesk Notifications.app/Contents/MacOS/workdesk-notifications')
         with patch.object(mac_alerts, 'build', return_value=helper), patch.object(mac_alerts.subprocess, 'run'):
