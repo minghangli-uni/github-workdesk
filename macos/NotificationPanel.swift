@@ -71,6 +71,7 @@ struct Alert: Equatable {
 
     var openLabel: String {
         if isWorkdesk { return "Open Workdesk" }
+        if URL(string: url)?.fragment != nil { return "Open comment" }
         if url == "https://github.com/notifications" { return "Open GitHub inbox" }
         return "Open GitHub"
     }
@@ -113,7 +114,8 @@ final class AlertStore {
 
     func alerts() -> [Alert]? {
         let sql = """
-        SELECT id, title, detail, url, mode, reason, kind, updated_at FROM visible_mac_alerts
+        SELECT id, title, detail, COALESCE(NULLIF(comment_url, ''), url), mode, reason, kind, updated_at
+        FROM visible_mac_alerts
         ORDER BY id DESC
         """
         var statement: OpaquePointer?
@@ -392,7 +394,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             .font: NSFont.systemFont(ofSize: 15, weight: .semibold),
             .foregroundColor: NSColor.labelColor
         ])
-        title.toolTip = card.title + "\nOpen in browser"
+        title.toolTip = card.title + "\n" + card.openLabel
         title.setAccessibilityLabel("Open " + card.title)
 
         let detail = NSTextField(labelWithString: card.contextLabel)

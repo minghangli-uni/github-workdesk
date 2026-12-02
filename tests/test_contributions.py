@@ -250,11 +250,14 @@ class TestContributions(unittest.TestCase):
         monitor=n.Monitor(app.db_conn,lambda:'test-token',mac_delivery=lambda: True)
         self.assertEqual(monitor.poll(client)['new'],1)
         with app.db_conn() as con:con.execute('UPDATE notification_monitor SET next_check=NULL')
-        client.fetch.return_value=([{'id':'42','updated_at':DATE,'unread':True,'reason':'team_mention','repository':{'full_name':REPO},'subject':{'title':'Shared feature','type':'PullRequest','url':f'https://api.github.com/repos/{REPO}/pulls/1','latest_comment_url':'https://api.github.com/comments/42'}}],{})
+        client.fetch.return_value=([{'id':'42','updated_at':DATE,'unread':True,'reason':'team_mention','repository':{'full_name':REPO},'subject':{'title':'Shared feature','type':'PullRequest','url':f'https://api.github.com/repos/{REPO}/pulls/1','latest_comment_url':f'https://api.github.com/repos/{REPO}/issues/comments/42'}}],{})
         self.assertEqual(monitor.poll(client)['new'],0)
-        self.assertEqual([item['reason'] for item in monitor.snapshot()['items']], ['team_mention'])
+        link = f'https://github.com/{REPO}/pull/1#issuecomment-42'
+        self.assertEqual([(item['reason'], item['comment_url']) for item in monitor.snapshot()['items']],
+                         [('team_mention', link)])
         with app.db_conn() as con:
-            self.assertEqual([row[0] for row in con.execute('SELECT reason FROM visible_mac_alerts')], ['team_mention'])
+            self.assertEqual([tuple(row) for row in con.execute('SELECT reason,comment_url FROM visible_mac_alerts')],
+                             [('team_mention', link)])
 
     def test_settings_validation(self):
         self.assertEqual(c.validate_settings({'contribution_repos':['Example/Repo','example/repo']})['contribution_repos'],['example/repo'])

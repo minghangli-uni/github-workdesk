@@ -74,7 +74,8 @@ class CloudTests(unittest.TestCase):
 
     def add_notification(self, seq=1):
         with core.db_conn() as con:
-            con.execute('''INSERT OR REPLACE INTO notifications VALUES
+            con.execute('''INSERT OR REPLACE INTO notifications
+                (username,thread_id,title,repo,kind,reason,url,updated_at,revision,unread,alert_seq) VALUES
                 ('test-user',?,'Private repository title','private/repo','Issue','mention',
                  'https://github.com/private/repo/issues/1',?,'revision',1,?)''',
                 (str(seq), core.utcnow(), seq))

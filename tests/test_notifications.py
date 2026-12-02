@@ -94,6 +94,8 @@ class TestNotifications(unittest.TestCase):
         self.assertEqual([card['mode'] for card in cards], ['brief', 'persistent'])
         self.assertEqual([card['url'] for card in cards], ['https://github.com/example/demo/pull/42'] * 2)
         self.assertEqual([card['reason'] for card in cards], ['review_requested', 'mention'])
+        self.assertEqual([card['comment_url'] for card in cards],
+                         ['', 'https://github.com/example/demo/pull/42#issuecomment-11'])
         self.assertEqual([card['updated_at'] for card in cards], ['2026-11-10T00:04:00Z', '2026-11-10T00:02:00Z'])
         self.assertEqual([card['kind'] for card in cards], ['PullRequest', 'PullRequest'])
         with app.db_conn() as con:
@@ -118,8 +120,37 @@ class TestNotifications(unittest.TestCase):
         self.assertEqual(self.cards(), [{
             'id': 7, 'username': '', 'title': 'Earlier notification', 'detail': 'example/demo',
             'url': 'https://github.com/example/demo/issues/42', 'mode': 'persistent',
-            'reason': '', 'kind': '', 'updated_at': '',
+            'reason': '', 'kind': '', 'updated_at': '', 'comment_url': '',
         }])
+
+    def test_recent_link_upgrade_updates_same_revision_without_a_new_alert(self):
+        self.monitor.poll(FakeClient())
+        self.advance()
+        raw = thread(reason='comment')
+        self.assertEqual(self.monitor.poll(FakeClient([raw]))['new'], 1)
+        saved = self.monitor.snapshot()
+        self.monitor.mark_read({'username': saved['username'], 'items': saved['items']})
+        with app.db_conn() as con:
+            cursor = con.execute('SELECT cursor FROM notification_accounts').fetchone()[0]
+            con.execute("UPDATE notifications SET comment_url=''")
+            con.execute("UPDATE mac_alerts SET comment_url=''")
+            con.execute('INSERT INTO notification_link_backfills VALUES (?)', (saved['username'],))
+        self.advance()
+        client = FakeClient()
+        client.fetch_recent_for_links = Mock(return_value=[raw])
+        self.assertEqual(self.monitor.poll(client)['new'], 0)
+        item = self.monitor.snapshot()['items'][0]
+        link = 'https://github.com/example/demo/pull/42#issuecomment-11'
+        self.assertEqual(item['comment_url'], link)
+        self.assertEqual(item['alert_seq'], saved['items'][0]['alert_seq'])
+        self.assertEqual(item['unread'], 0)
+        self.assertEqual([card['comment_url'] for card in self.cards()], [link])
+        self.assertEqual(client.accounts, [])
+        with app.db_conn() as con:
+            self.assertEqual(con.execute('SELECT cursor FROM notification_accounts').fetchone()[0], cursor)
+        self.advance()
+        self.monitor.poll(client)
+        client.fetch_recent_for_links.assert_called_once()
 
     def test_followed_pr_keeps_github_reason_when_both_sources_arrive_together(self):
         self.monitor.poll(FakeClient())
@@ -302,6 +333,28 @@ class TestNotificationAPI(unittest.TestCase):
         payload = thread(subject={'title':'Untrusted " text', 'type':'Issue', 'url':'javascript:alert(1)'})
         self.assertEqual(n.normalize(payload)['url'], 'https://github.com/notifications')
         self.assertEqual(n.normalize(thread())['url'], 'https://github.com/example/demo/pull/42')
+
+    def test_comment_destinations_match_the_thread_and_leave_review_requests_at_the_pr(self):
+        api = 'https://api.github.com/repos/example/demo'
+        web = 'https://github.com/example/demo'
+        for kind, target, expected in (
+            ('issues', api+'/issues/comments/9', web+'/issues/42#issuecomment-9'),
+            ('pulls', api+'/issues/comments/9', web+'/pull/42#issuecomment-9'),
+            ('pulls', api+'/pulls/comments/9', web+'/pull/42#discussion_r9'),
+            ('pulls', api+'/pulls/42/reviews/9', web+'/pull/42#pullrequestreview-9'),
+            ('discussions', web+'/discussions/42#discussioncomment-9', web+'/discussions/42#discussioncomment-9'),
+            ('pulls', api+'/pulls/41/comments/9', ''),
+            ('pulls', api+'/pulls/42', ''),
+            ('pulls', 'https://example.com/repos/example/demo/issues/comments/9', ''),
+            ('pulls', 'https://api.github.com/repos/example/other/issues/comments/9', ''),
+            ('issues', web+'/issues/41#issuecomment-9', ''),
+            ('issues', 'javascript:alert(1)', ''),
+            ('issues', None, ''),
+        ):
+            with self.subTest(kind=kind, target=target):
+                subject = {'url': f'{api}/{kind}/42', 'latest_comment_url': target}
+                self.assertEqual(n.normalize(thread(reason='comment', subject=subject))['comment_url'], expected)
+                self.assertEqual(n.normalize(thread(reason='review_requested', subject=subject))['comment_url'], '')
 
     def test_watcher_configuration_contains_no_token(self):
         import plistlib

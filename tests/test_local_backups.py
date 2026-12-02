@@ -48,16 +48,19 @@ class LocalBackupTests(unittest.TestCase):
             with live:
                 live.execute('''INSERT INTO contributions VALUES
                     ('sample-user','pr:org/repo#1','org/repo','pr','{}','Shared contribution note',1,NULL)''')
-                live.execute('''INSERT INTO notifications VALUES
+                live.execute('''INSERT INTO notifications
+                    (username,thread_id,title,repo,kind,reason,url,updated_at,revision,unread,alert_seq,comment_url) VALUES
                     ('sample-user','1','A notification','org/repo','PullRequest','mention',
-                    'https://github.com/org/repo/pull/1',?,'revision',0,1)''', (app.utcnow(),))
+                    'https://github.com/org/repo/pull/1',?,'revision',0,1,
+                    'https://github.com/org/repo/pull/1#issuecomment-99')''', (app.utcnow(),))
                 live.execute('UPDATE tasks SET notes=? WHERE id=?', ('Latest committed note', task['id']))
             result = self.backups.create()
             with closing(sqlite3.connect(result['path'])) as copy:
                 self.assertEqual(copy.execute('PRAGMA quick_check').fetchone()[0], 'ok')
                 self.assertEqual(copy.execute('SELECT notes FROM tasks').fetchone()[0], 'Latest committed note')
                 self.assertEqual(copy.execute('SELECT notes FROM contributions').fetchone()[0], 'Shared contribution note')
-                self.assertEqual(copy.execute('SELECT unread FROM notifications').fetchone()[0], 0)
+                self.assertEqual(copy.execute('SELECT unread,comment_url FROM notifications').fetchone(),
+                                 (0, 'https://github.com/org/repo/pull/1#issuecomment-99'))
                 settings = dict(copy.execute('SELECT key,value FROM settings'))
                 self.assertEqual(json.loads(settings['theme']), 'dracula')
                 self.assertTrue(json.loads(settings['theme_configured']))

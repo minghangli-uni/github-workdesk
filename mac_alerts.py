@@ -25,28 +25,29 @@ def init_db(con):
         id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL,
         title TEXT NOT NULL, detail TEXT NOT NULL, url TEXT NOT NULL,
         mode TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
-        kind TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT ''
+        kind TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+        comment_url TEXT NOT NULL DEFAULT ''
     )""")
     # Existing cards have no revision metadata. Keep the cards and leave those fields empty.
     columns = {column[1] for column in con.execute('PRAGMA table_info(mac_alerts)')}
-    for column in ('reason', 'kind', 'updated_at'):
+    for column in ('reason', 'kind', 'updated_at', 'comment_url'):
         if column not in columns:
             con.execute(f"ALTER TABLE mac_alerts ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
     con.execute(f"CREATE VIEW IF NOT EXISTS visible_mac_alerts AS SELECT * FROM mac_alerts WHERE {VISIBLE}")
 
 
 def enqueue(con, items, username, mode):
-    con.executemany('''INSERT INTO mac_alerts(username,title,detail,url,mode,reason,kind,updated_at)
-                       VALUES (?,?,?,?,?,?,?,?)''',
+    con.executemany('''INSERT INTO mac_alerts(username,title,detail,url,mode,reason,kind,updated_at,comment_url)
+                       VALUES (?,?,?,?,?,?,?,?,?)''',
                     [(username, item['title'][:1000], item['repo'][:260], item['url'], mode,
-                      item.get('reason', ''), item.get('kind', ''), item['updated_at'])
+                      item.get('reason', ''), item.get('kind', ''), item['updated_at'], item.get('comment_url', ''))
                      for item in sorted(items, key=lambda item: item['updated_at'])])
 
 
-def refine_reason(con, item, username):
-    con.execute("""UPDATE mac_alerts SET reason=? WHERE username=? AND
-                   url=? AND updated_at=? AND title=? AND reason='contribution'""",
-                (item['reason'], username, item['url'], item['updated_at'], item['title'][:1000]))
+def refine_notification(con, item, username, old_reason, reason, comment_url):
+    con.execute("""UPDATE mac_alerts SET reason=?,comment_url=? WHERE username=? AND
+                   url=? AND updated_at=? AND title=? AND reason=?""",
+                (reason, comment_url, username, item['url'], item['updated_at'], item['title'][:1000], old_reason))
 
 
 def clear_check_warning(con):

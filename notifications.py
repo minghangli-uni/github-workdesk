@@ -14,6 +14,13 @@ import contributions
 import mac_alerts
 
 LOGIN_MESSAGE = 'GitHub authentication is missing. Run: gh auth login'
+REPO_PATH = r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
+ITEM_NUMBER = r'[1-9][0-9]*'
+COMMENT_ANCHORS = {
+    'issues': rf'issuecomment-{ITEM_NUMBER}',
+    'pull': rf'(?:issuecomment-|discussion_r|pullrequestreview-){ITEM_NUMBER}',
+    'discussions': rf'discussioncomment-{ITEM_NUMBER}',
+}
 
 
 class LoginRequired(RuntimeError):
@@ -26,6 +33,10 @@ def now():
 
 def stamp(value):
     return value.isoformat(timespec='seconds').replace('+00:00', 'Z')
+
+
+def overlapping_cursor(cursor):
+    return stamp(datetime.fromisoformat(cursor.replace('Z', '+00:00')) - timedelta(seconds=60))
 
 
 def init_db(con):
@@ -42,10 +53,11 @@ def init_db(con):
             username TEXT NOT NULL, thread_id TEXT NOT NULL, title TEXT NOT NULL,
             repo TEXT NOT NULL, kind TEXT NOT NULL, reason TEXT NOT NULL, url TEXT NOT NULL,
             updated_at TEXT NOT NULL, revision TEXT NOT NULL, unread INTEGER NOT NULL,
-            alert_seq INTEGER NOT NULL DEFAULT 0,
+            alert_seq INTEGER NOT NULL DEFAULT 0, comment_url TEXT NOT NULL DEFAULT '',
             PRIMARY KEY(username, thread_id)
         );
         CREATE INDEX IF NOT EXISTS notifications_updated ON notifications(updated_at DESC);
+        CREATE TABLE IF NOT EXISTS notification_link_backfills (username TEXT PRIMARY KEY);
     ''')
     for key, value in {'notifications_enabled': True, 'notification_interval': 60,
                        'desktop_notifications': True, 'desktop_alert_mode': 'persistent'}.items():
@@ -54,6 +66,10 @@ def init_db(con):
     for column, kind in (('error_code', 'TEXT'), ('retry_after', 'TEXT'), ('last_new_count', 'INTEGER')):
         if column not in columns:
             con.execute(f'ALTER TABLE notification_monitor ADD COLUMN {column} {kind}')
+    columns = {row[1] for row in con.execute('PRAGMA table_info(notifications)')}
+    if 'comment_url' not in columns:
+        con.execute("ALTER TABLE notifications ADD COLUMN comment_url TEXT NOT NULL DEFAULT ''")
+        con.execute('INSERT OR IGNORE INTO notification_link_backfills SELECT username FROM notification_accounts')
     mac_alerts.init_db(con)
 
 
@@ -105,7 +121,7 @@ class Client:
         items = []
         first_headers = {}
         # Overlap the watermark so updates at the boundary are never lost.
-        since = stamp(datetime.fromisoformat(account['cursor'].replace('Z', '+00:00')) - timedelta(seconds=60)) if account else None
+        since = overlapping_cursor(account['cursor']) if account else None
         for page in range(1, 101):
             params = {'participating': 'true', 'all': 'true' if account else 'false', 'per_page': 50, 'page': page}
             if since:
@@ -122,21 +138,85 @@ class Client:
                 return items, first_headers
         raise APIError('Notification history is too large to read in one check; the previous checkpoint was preserved.')
 
+    def fetch_recent_for_links(self):
+        items, _ = self.get('/notifications', {'participating': 'true', 'all': 'true', 'per_page': 50})
+        if not isinstance(items, list):
+            raise APIError('Unexpected GitHub response while checking recent comment links.')
+        return items
+
+
+def valid_comment_link(thread_url, comment_url):
+    """Only allow a GitHub comment fragment on its own issue, PR or discussion."""
+    match = re.fullmatch(rf'https://github\.com/({REPO_PATH})/(issues|pull|discussions)/({ITEM_NUMBER})', thread_url)
+    if not match or any(part in ('.', '..') for part in match[1].split('/')):
+        return False
+    base, _, fragment = comment_url.partition('#')
+    return base == thread_url and bool(re.fullmatch(COMMENT_ANCHORS[match[2]], fragment))
+
+
+def comment_link(thread_url, repo, kind, number, target):
+    if not isinstance(target, str):
+        return ''
+    if valid_comment_link(thread_url, target):
+        return target
+    api = re.fullmatch(rf'https://api\.github\.com/repos/({REPO_PATH})/(.+)', target)
+    if not api or api[1].lower() != repo.lower():
+        return ''
+    routes = {
+        'issues': [(r'issues/comments/', 'issuecomment-')],
+        'pulls': [(r'issues/comments/', 'issuecomment-'), (r'pulls/comments/', 'discussion_r'),
+                  (rf'pulls/{number}/comments/', 'discussion_r'),
+                  (rf'pulls/{number}/reviews/', 'pullrequestreview-')],
+        'discussions': [(rf'discussions/{number}/comments/', 'discussioncomment-'),
+                        (r'discussions/comments/', 'discussioncomment-')],
+    }
+    for route, anchor in routes[kind]:
+        if match := re.fullmatch(rf'{route}({ITEM_NUMBER})', api[2]):
+            return f'{thread_url}#{anchor}{match[1]}'
+    return ''
+
 
 def normalize(raw):
     subject = raw.get('subject') or {}
     updated = raw['updated_at']
     datetime.fromisoformat(updated.replace('Z', '+00:00'))
     url = 'https://github.com/notifications'
-    match = re.fullmatch(r'https://api\.github\.com/repos/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(issues|pulls|discussions)/(\d+)', subject.get('url') or '')
-    if match:
+    comment_url = ''
+    reason = str(raw.get('reason') or 'activity')
+    match = re.fullmatch(rf'https://api\.github\.com/repos/({REPO_PATH})/(issues|pulls|discussions)/({ITEM_NUMBER})', subject.get('url') or '')
+    if match and all(part not in ('.', '..') for part in match[1].split('/')):
         repo, kind, number = match.groups()
         url = f'https://github.com/{repo}/{"pull" if kind == "pulls" else kind}/{number}'
+        if reason != 'review_requested':
+            comment_url = comment_link(url, repo, kind, number, subject.get('latest_comment_url'))
     revision = hashlib.sha256(json.dumps([updated, subject.get('latest_comment_url'), raw.get('reason'), subject.get('title')]).encode()).hexdigest()
     return {'thread_id': str(raw['id']), 'title': str(subject.get('title') or 'GitHub update')[:1000],
             'repo': str((raw.get('repository') or {}).get('full_name') or ''),
-            'kind': str(subject.get('type') or 'Thread'), 'reason': str(raw.get('reason') or 'activity'),
-            'url': url, 'updated_at': updated, 'revision': revision, 'unread': int(bool(raw.get('unread')))}
+            'kind': str(subject.get('type') or 'Thread'), 'reason': reason,
+            'url': url, 'comment_url': comment_url, 'updated_at': updated,
+            'revision': revision, 'unread': int(bool(raw.get('unread')))}
+
+
+def use_followed_identity(item, routes):
+    if item['url'] in routes:
+        item['thread_id'] = routes[item['url']]
+        item['revision'] = hashlib.sha256(json.dumps([item['updated_at'], item['title']]).encode()).hexdigest()
+    return item
+
+
+def refine_saved_item(con, item, username):
+    """Improve the destination for the same saved revision without creating an alert."""
+    old = con.execute('''SELECT reason,comment_url FROM notifications
+                         WHERE username=? AND thread_id=? AND revision=? AND url=?''',
+                      (username, item['thread_id'], item['revision'], item['url'])).fetchone()
+    if not old:
+        return
+    reason = item['reason'] if old['reason'] == 'contribution' else old['reason']
+    link = '' if reason == 'review_requested' else item['comment_url'] or old['comment_url']
+    if (reason, link) != (old['reason'], old['comment_url']):
+        con.execute('UPDATE notifications SET reason=?,comment_url=? WHERE username=? AND thread_id=?',
+                    (reason, link, username, item['thread_id']))
+        mac_alerts.refine_notification(con, item, username, old['reason'], reason, link)
 
 
 class Monitor:
@@ -202,8 +282,18 @@ class Monitor:
                 raise APIError(f'Authenticated as {username}, but Workdesk is configured for {pinned}.')
             with self.db_conn() as con:
                 account = con.execute('SELECT * FROM notification_accounts WHERE username=?', (username,)).fetchone()
+                refresh_old_links = con.execute('SELECT 1 FROM notification_link_backfills WHERE username=?', (username,)).fetchone()
             started = now()
-            raw, headers = client.fetch(account)
+            recent = None
+            if refresh_old_links and account:
+                # Use the regular polling slot for a single recent page. The
+                # next incremental check must still cover the complete gap.
+                recent = client.fetch_recent_for_links()
+                since = overlapping_cursor(account['cursor'])
+                raw = [item for item in recent if item['updated_at'] >= since]
+                headers = {}
+            else:
+                raw, headers = client.fetch(account)
             # GitHub server time avoids skipping events when the local clock is ahead.
             watermark = stamp(parsedate_to_datetime(headers['Date'])) if headers.get('Date') else stamp(started)
             followed, follow_errors, follow_delay, followed_routes = contributions.followed_updates(self.db_conn, client, username)
@@ -213,9 +303,7 @@ class Monitor:
             # GitHub's notification thread arrives in a later polling cycle.
             combined = {}
             for item in items:
-                if item['url'] in followed_routes:
-                    item['thread_id'] = followed_routes[item['url']]
-                    item['revision'] = hashlib.sha256(json.dumps([item['updated_at'], item['title']]).encode()).hexdigest()
+                use_followed_identity(item, followed_routes)
                 old = combined.get(item['thread_id'])
                 if old is None or item['updated_at'] > old['updated_at']:
                     combined[item['thread_id']] = item
@@ -228,12 +316,7 @@ class Monitor:
                     old = con.execute('SELECT * FROM notifications WHERE username=? AND thread_id=?', (username, item['thread_id'])).fetchone()
                     if old:
                         if old['revision'] == item['revision']:
-                            if old['reason'] == 'contribution' and item['reason'] != 'contribution':
-                                # GitHub may report the reason after the follow watcher reports the activity.
-                                # Enrich the existing inbox entry/card without reopening or duplicating it.
-                                con.execute('UPDATE notifications SET reason=? WHERE username=? AND thread_id=?',
-                                            (item['reason'], username, item['thread_id']))
-                                mac_alerts.refine_reason(con, item, username)
+                            refine_saved_item(con, item, username)
                             continue
                         if old['updated_at'] > item['updated_at']:
                             continue
@@ -243,13 +326,13 @@ class Monitor:
                         item['unread'] = 1
                         alerts.append(item)
                     con.execute('''INSERT OR REPLACE INTO notifications
-                        (username,thread_id,title,repo,kind,reason,url,updated_at,revision,unread,alert_seq)
-                        VALUES (:username,:thread_id,:title,:repo,:kind,:reason,:url,:updated_at,:revision,:unread,:alert_seq)''',
+                        (username,thread_id,title,repo,kind,reason,url,updated_at,revision,unread,alert_seq,comment_url)
+                        VALUES (:username,:thread_id,:title,:repo,:kind,:reason,:url,:updated_at,:revision,:unread,:alert_seq,:comment_url)''',
                         {**item, 'username': username, 'alert_seq': seq if account else 0})
                 for item_id, updated, _ in followed:
                     con.execute('UPDATE contributions SET follow_updated_at=? WHERE username=? AND id=? AND followed=1',
                                 (updated, username, item_id))
-                if raw is not None:
+                if raw is not None and recent is None:
                     # The baseline query differs from incremental queries: do not reuse its validator.
                     con.execute('INSERT OR REPLACE INTO notification_accounts VALUES (?,?,?)',
                                 (username, watermark, headers.get('Last-Modified') if account else None))
@@ -266,6 +349,11 @@ class Monitor:
                 current_opts = self.settings(con)
                 if self.mac_delivery() and current_opts['notifications_enabled'] and current_opts['desktop_notifications']:
                     mac_alerts.enqueue(con, alerts, username, current_opts['desktop_alert_mode'])
+                if recent is not None:
+                    for raw_item in recent:
+                        item = use_followed_identity(normalize(raw_item), followed_routes)
+                        refine_saved_item(con, item, username)
+                    con.execute('DELETE FROM notification_link_backfills WHERE username=?', (username,))
             return {'status': 'success', 'new': len(alerts), 'partial': bool(follow_errors)}
         except Exception as exc:
             if not claimed:
