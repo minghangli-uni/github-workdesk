@@ -123,15 +123,34 @@ class TestWorkdesk(unittest.TestCase):
         payload = {'provider':'chatgpt','connection':'','chat_id':None,
                    'messages':[{'role':'user','content':prompt}],
                    'work_item':{'title':title,'date':day,'timestamp':'2026-12-02T20:00:00Z'}}
-        with patch.object(app.AI, 'complete') as provider:
+        url = 'https://github.com/example/config/issues/42'
+        with patch.object(app.AI, 'complete') as provider, patch.object(app, 'github_token', return_value='fixture'), \
+                patch.object(app.work_item_links, 'find', side_effect=['', url]) as lookup:
             result = app.AI.chat(payload, app.save_daily_work_from_chat)
             again = app.AI.chat(payload, app.save_daily_work_from_chat)
+            linked = app.AI.chat(payload, app.save_daily_work_from_chat)
             provider.assert_not_called()
+            self.assertEqual(lookup.call_count, 2)
         self.assertIn('已加到', result['reply'])
+        self.assertIn('目前未找到', result['reply'])
         self.assertIn('这条已在', again['reply'])
+        self.assertIn(url, again['reply'])
+        self.assertIn(url, linked['reply'])
         entries = app.daily_work_snapshot(day, day)['entries']
-        self.assertEqual([(row['title'],row['status']) for row in entries], [(title,'todo')])
+        self.assertEqual([(row['title'],row['status'],row['url']) for row in entries], [(title,'todo',url)])
         self.assertEqual(app.AI.history(result['chat_id'])['messages'][-1]['content'], result['reply'])
+
+    def test_chat_keeps_new_work_when_github_search_is_unavailable(self):
+        day = '2026-12-03'
+        title = 'Check forecast download timing'
+        payload = {'provider':'chatgpt','connection':'','chat_id':None,
+                   'messages':[{'role':'user','content':'Add ' + title + ' to today’s work'}],
+                   'work_item':{'title':title,'date':day,'timestamp':'2026-12-02T20:00:00Z'}}
+        with patch.object(app, 'github_token', side_effect=RuntimeError('Not signed in')):
+            result = app.AI.chat(payload, app.save_daily_work_from_chat)
+        self.assertIn('temporarily unavailable', result['reply'])
+        entries = app.daily_work_snapshot(day, day)['entries']
+        self.assertEqual([(row['title'],row['url']) for row in entries], [(title,'')])
 
     def test_multiple_roles_and_review_removed_historical(self):
         data = {'id':'gh:someorg/repo#10','kind':'pr','title':'Review',

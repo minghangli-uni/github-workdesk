@@ -643,7 +643,7 @@ async function sendAIMessage(event) {
     const payload = {provider, connection, messages, ...savedChat};
     if (workAction) {
       payload.work_item = aiDailyWorkEntry(workAction);
-      aiStatus('ai-chat-status', 'Saving to Daily Work…');
+      aiStatus('ai-chat-status', 'Checking GitHub and saving to Daily Work…');
     } else {
       payload.context = extracting ? prompt : await buildAIContext(state.data, aiSources(), aiRange());
       aiStatus('ai-chat-status', 'Waiting for ' + aiProviders[provider] + '…');

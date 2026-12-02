@@ -40,6 +40,7 @@ import sync_diagnostics
 import local_backups
 import phone_access
 import view_filters
+import work_item_links
 
 APP_NAME = 'GitHub Workdesk'
 ROOT = Path(__file__).resolve().parent
@@ -229,8 +230,9 @@ class GitHubAPIError(RuntimeError):
 
 
 class GitHubClient:
-    def __init__(self, token):
+    def __init__(self, token, *, timeout=35):
         self.token = token
+        self.timeout = timeout
         self._detail_cache = {}
 
     def get(self, route, params=None):
@@ -259,7 +261,7 @@ class GitHubClient:
             **({'Content-Type': 'application/json'} if body is not None else {}),
         })
         try:
-            with urlopen(req, timeout=35) as response:
+            with urlopen(req, timeout=self.timeout) as response:
                 return json.load(response)
         except HTTPError as exc:
             try:
@@ -891,6 +893,12 @@ def daily_work_values(payload):
     return title.strip(), timestamp
 
 
+def daily_work_link(url):
+    if not isinstance(url, str) or (url and not work_item_links.WORK_LINK.fullmatch(url)):
+        raise ValueError('Use a GitHub issue or pull request link.')
+    return url
+
+
 def save_daily_work_entry(payload):
     title, timestamp = daily_work_values(payload)
     item_id = payload.get('id')
@@ -906,6 +914,8 @@ def save_daily_work_entry(payload):
                                   (title, timestamp, item_id))
             if updated.rowcount != 1:
                 raise KeyError('Daily Work item not found.')
+        if 'url' in payload:
+            con.execute('UPDATE daily_work_entries SET url=? WHERE id=?', (daily_work_link(payload['url']), item_id))
         return dict(con.execute('SELECT * FROM daily_work_entries WHERE id=?', (item_id,)).fetchone())
 
 
@@ -921,10 +931,7 @@ def add_daily_work_entries(payload):
         status, url = entry.get('status', 'todo'), entry.get('url', '')
         if status not in ('todo', 'doing', 'done'):
             raise ValueError('Choose a valid Daily Work status.')
-        if not isinstance(url, str) or (url and not re.fullmatch(
-                r'https://github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/[1-9][0-9]{0,9}', url, re.ASCII)):
-            raise ValueError('Use a GitHub issue or pull request link.')
-        rows.append((title, timestamp, url, status))
+        rows.append((title, timestamp, daily_work_link(url), status))
 
     added = 0
     with db_conn() as con:
@@ -939,6 +946,11 @@ def add_daily_work_entries(payload):
     return {'added': added, 'existing': len(rows) - added}
 
 
+def find_chat_work_entry(con, title, timestamp):
+    return con.execute('''SELECT id,url FROM daily_work_entries WHERE title=? AND timestamp=?
+                          ORDER BY url<>'' DESC, id LIMIT 1''', (title, timestamp)).fetchone()
+
+
 def save_daily_work_from_chat(payload):
     item = payload.get('work_item')
     if not isinstance(item, dict) or 'chat_id' not in payload:
@@ -946,18 +958,45 @@ def save_daily_work_from_chat(payload):
     try:
         day = daily_work_day(item.get('date'))
         title, timestamp = daily_work_values(item)
-        result = add_daily_work_entries({'entries':[{'title':title, 'timestamp':timestamp}]})
     except ValueError as error:
         raise ai_assistant.AIError(str(error)) from None
+    with db_conn() as con:
+        previous = find_chat_work_entry(con, title, timestamp)
+        focus = get_settings(con)['focus_orgs']
+    url = previous['url'] if previous else ''
+    unavailable = False
+    if not url:
+        try:
+            url = work_item_links.find(title, GitHubClient(github_token(), timeout=5), focus)
+        except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired):
+            unavailable = True
+    with db_conn() as con:
+        con.execute('BEGIN IMMEDIATE')
+        previous = find_chat_work_entry(con, title, timestamp)
+        if previous:
+            if previous['url']:
+                url = previous['url']
+            elif url:
+                con.execute('UPDATE daily_work_entries SET url=? WHERE id=?', (url, previous['id']))
+        else:
+            con.execute('INSERT INTO daily_work_entries(id,title,timestamp,url) VALUES (?,?,?,?)',
+                        ('manual:' + uuid.uuid4().hex, title, timestamp, url))
+
     chinese = re.search(r'[\u3400-\u9fff]', payload['messages'][-1]['content'])
     if chinese:
-        summary = '已加到' if result['added'] else '这条已在'
+        summary = '这条已在' if previous else '已加到'
         prefix = f'{summary} **Daily Work**（{day}）。'
+        search_status = '暂时无法搜索 GitHub。' if unavailable else '目前未找到明确相关的 GitHub issue 或 PR。'
     else:
-        summary = 'Added to' if result['added'] else 'Already in'
+        summary = 'Already in' if previous else 'Added to'
         prefix = f'{summary} **Daily Work** ({day}).'
+        search_status = 'GitHub search is temporarily unavailable.' if unavailable else 'No clearly related GitHub issue or PR found.'
+    match = work_item_links.WORK_LINK.fullmatch(url)
+    if match:
+        repo, _, number = match.groups()
+        search_status = f'GitHub · [{repo}#{number}]({url})'
     escaped_title = re.sub(r'([\\\[\]*_~`<>])', r'\\\1', title)
-    return f'{prefix}\n\n- [ ] {escaped_title}'
+    return f'{prefix}\n\n- [ ] {escaped_title}\n\n{search_status}'
 
 
 class WorkdeskAPI:

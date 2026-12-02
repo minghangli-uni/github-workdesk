@@ -9,6 +9,7 @@
 !contributions.py
 !pr_readiness.py
 !pr_dependencies.py
+!work_item_links.py
 !sync_diagnostics.py
 !local_backups.py
 !phone_access.py
