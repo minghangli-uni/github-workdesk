@@ -257,6 +257,8 @@ html[data-theme] :is(.nav-item,.button,.icon-button,.text-button,.row-action,sel
 #daily-work-panel{padding:24px}
 .daily-toolbar,.daily-markdown-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .daily-toolbar h2,.daily-window{margin:0}
+.daily-presets{display:flex;flex-wrap:wrap;gap:6px}
+.daily-presets [aria-pressed="true"]{color:var(--accent-ink);background:var(--accent);border-color:var(--accent)}
 .daily-window,.daily-meta{color:var(--sub);font-size:12px;line-height:1.5}
 .daily-window{margin-top:6px;font-variant-numeric:tabular-nums}
 .daily-range,.daily-add form{display:flex;align-items:end;gap:12px;flex-wrap:wrap;margin-top:16px}
@@ -282,6 +284,9 @@ button.daily-marker:hover{border-color:var(--accent)}
 .daily-section a{font-weight:650;color:var(--text)}
 .daily-section a:hover{color:var(--accent)}
 .daily-meta{margin:4px 0 0}
+.daily-section .daily-upstreams{margin-top:6px;color:var(--sub);font-size:12px}
+.daily-section .daily-upstreams li{display:block;padding:3px 0;border:0}
+.daily-section .daily-upstreams a{color:var(--accent)}
 .daily-markdown-heading{margin-bottom:12px;font-weight:700}
 #daily-raw{display:block;width:100%;min-height:350px;padding:12px;resize:vertical;font-family:ui-monospace,monospace;font-size:12px;line-height:1.65}
 @media(max-width:1050px){.daily-layout{grid-template-columns:minmax(0,1fr)}}
@@ -290,6 +295,7 @@ button.daily-marker:hover{border-color:var(--accent)}
   .daily-range input,.daily-range select,.daily-add input,#daily-raw{font-size:16px}
   .daily-range input,.daily-range select,.daily-add input{min-height:44px}
   button.daily-marker{min-width:44px;min-height:44px}
+  .daily-presets button{min-height:44px}
 }
 
 /* Notification inbox uses the active theme's colours. */

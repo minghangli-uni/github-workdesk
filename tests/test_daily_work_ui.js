@@ -121,6 +121,69 @@ test('manual timestamps keep their instant when viewed in another time zone', ()
   assert.throws(() => daily.dateTimeInWorkspace('2026-10-04T02:30', 'Australia/Melbourne'), /does not exist/);
 });
 
+test('weekly presets use Monday through Sunday in the workspace time zone across DST and year boundaries', () => {
+  const data = {settings:{workspace_timezone:'Australia/Melbourne'}, tasks:[]};
+  const hours = {from:'08:00',to:'17:30'};
+  const range = (preset, timestamp) => {
+    const {start, end, from, to} = daily.dailyWorkReport(data, {preset,...hours}, null, new Date(timestamp));
+    return [start,end,from,to];
+  };
+  // Sunday UTC, already Monday in Melbourne after the spring DST change.
+  assert.deepEqual(range('this-week','2026-10-04T13:30:00Z'), ['2026-10-05','2026-10-11','08:00','17:30']);
+  assert.deepEqual(range('last-week','2026-10-04T13:30:00Z'), ['2026-09-28','2026-10-04','08:00','17:30']);
+  assert.deepEqual(range('this-week','2026-12-31T23:00:00Z'), ['2026-12-28','2027-01-03','08:00','17:30']);
+});
+
+test('weekly Markdown separates dated accomplishments, other work, review queues and current dependency blockers', () => {
+  const data = {
+    settings:{workspace_timezone:'Australia/Melbourne',last_synced_user:'fixture'},
+    tasks:[
+      task(1, {github_state:'merged', closed_at:'2026-11-26T00:00:00Z', title:'Shipped upstream release'}),
+      task(2, {github_state:'merged', closed_at:'2026-12-01T00:00:00Z', title:'Opened last week, merged later'}),
+      task(3, {created_at:'2026-11-10T00:00:00Z', title:'Blocked release'}),
+      task(4, {title:'Pending collaborator review'}),
+      task(5, {title:'Pending my review', role_author:false,role_review:true}),
+      task(6, {created_at:'2026-12-01T00:00:00Z', title:'Opened after range'}),
+    ],
+    contributions:{username:'fixture',items:[{...task(7),evidence:[
+      {type:'review',date:'2026-11-26T02:00:00Z',url:task(7).url + '#pullrequestreview-27'},
+      {type:'comment',date:'2026-11-26T03:00:00Z',url:task(7).url + '#issuecomment-100'},
+    ]}]},
+    pr_dependencies:{
+      'gh:example/demo#3':[
+        {url:'https://github.com/example/upstream/pull/25',state:'OPEN'},
+        {url:'https://github.com/example/libraries/pull/5',state:'CLOSED'},
+        {url:'https://github.com/example/another/pull/26',state:'MERGED'},
+        {url:'https://github.com/Example/Demo/pull/44',state:'OPEN'},
+      ],
+      'gh:example/demo#6':[{url:'https://github.com/example/upstream/pull/27',state:'OPEN'}],
+    },
+  };
+  const saved = {entries:[
+    {id:'manual:1',title:'Sent release notes',timestamp:'2026-11-27T01:00:00Z',status:'done'},
+    {id:'manual:2',title:'Prepare team demo',timestamp:'2026-11-27T01:00:00Z',status:'doing'},
+  ], review_requests:{
+    'gh:example/demo#4':[{name:'collaborator',timestamp:'2026-11-27T00:00:00Z'}],
+    'gh:example/demo#5':[{name:'fixture',timestamp:'2026-11-10T00:00:00Z'}],
+  }};
+  const range = {preset:'last-week',from:'07:00',to:'19:00'};
+  const report = daily.dailyWorkReport(data, range, saved, new Date('2026-12-02T06:30:00Z'));
+  const markdown = daily.dailyWorkMarkdown(report, report.sections);
+  assert.match(markdown, /^## Weekly Work Report · 2026-11-23 – 2026-11-29/);
+  const [completed, other, underReview, toReview, blockers] = Array.from(report.sections);
+  assert.equal(completed.items.map(item => item.description).join(','), 'Merged,Review,');
+  assert.match(markdown, /- \[x\] Personal — Sent release notes/);
+  assert.equal(other.items.find(item => item.number === '2').status, 'doing');
+  assert.match(markdown, /- \[-\] Personal — Prepare team demo/);
+  assert.equal(underReview.items[0].reviewers[0], 'collaborator');
+  assert.equal(toReview.items[0].title, 'Pending my review');
+  assert.equal(blockers.items.length, 1);
+  assert.match(markdown, /\[example\/upstream#25\]\(https:\/\/github.com\/example\/upstream\/pull\/25\) — Waiting for merge/);
+  assert.match(markdown, /example\/libraries#5.* — Closed without merge/);
+  assert.doesNotMatch(markdown, /issuecomment-100|another#26|Demo#44|Opened after range/);
+  assert.equal(daily.dailyFilteredSections(report, 'done').at(-1).items.length, 1);
+});
+
 test('China standard time uses the Harbin label for saved Shanghai and Harbin settings', () => {
   const now = new Date('2026-12-01T17:00:00Z');
   for (const workspace_timezone of ['Asia/Shanghai', 'Asia/Harbin']) {

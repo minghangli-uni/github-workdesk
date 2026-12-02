@@ -107,7 +107,11 @@
               <h2 id="daily-dateline"></h2>
               <p id="daily-window" class="daily-window"></p>
             </div>
-            <button class="button button-quiet hidden" id="daily-today" type="button">Today</button>
+            <div class="daily-presets" role="group" aria-label="Report date range">
+              <button class="button button-outline" id="daily-today" type="button" aria-pressed="true">Today</button>
+              <button class="button button-outline" id="daily-this-week" type="button" aria-pressed="false">This week</button>
+              <button class="button button-outline" id="daily-last-week" type="button" aria-pressed="false">Last week</button>
+            </div>
           </div>
           <div class="daily-range">
             <label>Start date<input id="daily-start-date" type="date"></label>

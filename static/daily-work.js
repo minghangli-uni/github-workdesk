@@ -2,6 +2,7 @@
 
 const DAILY_STATES = {todo: [' ', 'Not started'], doing: ['-', 'In progress'], done: ['x', 'Done']};
 const DAILY_RANGE_FIELDS = ['start-date', 'end-date', 'start-time', 'end-time'];
+const DAILY_PRESETS = ['today', 'this-week', 'last-week'];
 const dailyView = {range: null, key: '', load: 0, saved: null, error: '', pending: new Set(), editing: null};
 
 function dailyGitHubItem(value) {
@@ -17,17 +18,43 @@ function dailyContains(range, local) {
     local.time.slice(0, 5) >= range.from && local.time.slice(0, 5) <= range.to;
 }
 
+function dailySelectedRange(today, range) {
+  const hours = range ? {from:range.from, to:range.to} : {from:'07:00', to:'19:00'};
+  if (!range || range.preset === 'today') return {start:today, end:today, preset:'today', ...hours};
+  if (!range.preset) return range;
+  // Treat the workspace's calendar date as UTC for date arithmetic, independent of DST.
+  const localDay = new Date(today + 'T00:00:00Z');
+  const weekday = (localDay.getUTCDay() + 6) % 7;
+  localDay.setUTCDate(localDay.getUTCDate() - weekday - (range.preset === 'last-week' ? 7 : 0));
+  const start = localDay.toISOString().slice(0, 10);
+  localDay.setUTCDate(localDay.getUTCDate() + 6);
+  return {start, end:localDay.toISOString().slice(0, 10), preset:range.preset, ...hours};
+}
+
+function weeklyBlockers(repo, dependencies) {
+  return (dependencies || []).flatMap(dep => {
+    const upstream = dailyGitHubItem(dep.url);
+    if (!upstream || upstream.repo.toLowerCase() === repo.toLowerCase() || dep.state === 'MERGED') return [];
+    const status = dep.unavailable ? 'Status unavailable'
+      : dep.state === 'OPEN' ? 'Waiting for merge'
+      : dep.state === 'CLOSED' ? 'Closed without merge' : 'Not checked yet';
+    return [{link:upstream.link, label:`${upstream.repo}#${upstream.number}`, status}];
+  });
+}
+
 function dailyWorkReport(data, range, saved, now = new Date()) {
   const zone = workspaceTimeZone(data.settings);
   const localNow = workspaceTimeParts(now, zone);
   const today = localNow.day;
-  const selected = range || {start:today, end:today, from:'07:00', to:'19:00'};
+  const selected = dailySelectedRange(today, range);
+  const weekly = selected.preset === 'this-week' || selected.preset === 'last-week';
   const username = data.contributions?.username || '';
   const lastAccount = (data.settings.last_synced_user || '').toLowerCase();
   const tasks = username && username === lastAccount ? data.tasks.filter(task => task.source === 'github') : [];
   const work = new Map();
   const underReview = [];
   const toReview = [];
+  const blockers = [];
   const queuedPRs = new Set();
   const includesNow = today < selected.end || (today === selected.end && localNow.time.slice(0, 5) <= selected.to);
   const prStatus = new Map((data.contributions?.items || []).filter(item => item.kind === 'pr')
@@ -47,8 +74,9 @@ function dailyWorkReport(data, range, saved, now = new Date()) {
   function record(kind, item, page, timestamp, description, status = 'done') {
     const local = inRange(timestamp);
     if (!local) return;
-    const entry = {id:kind + ':' + page.key, day:local.day, title:item.title, ...page,
-      timestamp, time:local.time.slice(0, 5), description, status};
+    const id = (kind === 'reviewed' ? 'reviewed:' : 'work:') + page.key;
+    const entry = {id, day:local.day, title:item.title, ...page,
+      timestamp, time:local.time.slice(0, 5), description, status, completed:kind !== 'opened'};
     const key = dailyItemKey(entry);
     if (!work.has(key) || +new Date(work.get(key).timestamp) < +new Date(timestamp)) work.set(key, entry);
   }
@@ -58,17 +86,23 @@ function dailyWorkReport(data, range, saved, now = new Date()) {
     if (!page) continue;
     const isPR = task.kind === 'pr';
     if (task.role_author) {
-      const status = task.github_state === 'open' ? (isPR ? 'doing' : 'todo') : 'done';
+      const closed = task.github_state !== 'open' && (!weekly || byRangeEnd(task.closed_at));
+      const status = closed ? 'done' : isPR ? 'doing' : 'todo';
       const description = isPR ? (task.is_draft ? 'Draft PR' : 'Opened PR') : 'Opened issue';
-      record('work', task, page, task.created_at, description, status);
-      if (isPR && task.github_state === 'merged') record('work', task, page, task.closed_at, 'Merged');
-      if (isPR && task.github_state === 'closed') record('work', task, page, task.closed_at, 'Closed without merge');
-      if (isPR && task.github_state === 'closed_unknown') record('work', task, page, task.closed_at, 'PR closed');
+      record('opened', task, page, task.created_at, description, status);
+      if (isPR && task.github_state === 'merged') record('closed', task, page, task.closed_at, 'Merged');
+      if (isPR && task.github_state === 'closed') record('closed', task, page, task.closed_at, 'Closed without merge');
+      if (isPR && task.github_state === 'closed_unknown') record('closed', task, page, task.closed_at, 'PR closed');
     }
     if (!isPR && (task.role_author || task.role_assigned) && task.github_state === 'closed') {
-      record('work', task, page, task.closed_at, 'Issue closed');
+      record('closed', task, page, task.closed_at, 'Issue closed');
     }
-    if (!isPR || task.github_state !== 'open' || task.is_draft || !(task.role_author || task.role_review)) continue;
+    if (!isPR || task.github_state !== 'open' || !(task.role_author || task.role_review)) continue;
+    if (weekly && byRangeEnd(task.created_at)) {
+      const upstream = weeklyBlockers(page.repo, data.pr_dependencies?.[task.id]);
+      if (upstream.length) blockers.push({id:'blocker:' + page.key, ...page, title:task.title, status:'doing', upstream});
+    }
+    if (task.is_draft) continue;
     const currentRequests = saved?.review_requests?.[task.id] || [];
     const matchesRequest = task.role_author ? inRange : byRangeEnd;
     const requests = currentRequests.filter(request => matchesRequest(request.timestamp));
@@ -105,7 +139,7 @@ function dailyWorkReport(data, range, saved, now = new Date()) {
     for (const evidence of item.evidence || []) {
       if (evidence.type === 'author') {
         const status = item.state === 'open' ? 'doing' : 'done';
-        record('work', item, page, evidence.date, item.status === 'Draft' ? 'Draft PR' : 'Opened PR', status);
+        record('opened', item, page, evidence.date, item.status === 'Draft' ? 'Draft PR' : 'Opened PR', status);
       } else if (evidence.type === 'review') {
         const review = dailyGitHubItem(evidence.url);
         if (review?.key === page.key) record('reviewed', item, review, evidence.date, 'Review');
@@ -115,21 +149,34 @@ function dailyWorkReport(data, range, saved, now = new Date()) {
   for (const entry of saved?.entries || []) {
     const local = workspaceTimeParts(entry.timestamp, zone);
     if (!dailyContains(selected, local)) continue;
-    const item = {...entry, day:local.day, time:local.time.slice(0, 5), description:'', manual:true};
+    const item = {...entry, day:local.day, time:local.time.slice(0, 5), description:'',
+      manual:true, completed:entry.status === 'done'};
     work.set(dailyItemKey(item), item);
   }
 
   const byTime = (a,b) => (a.timestamp ? Date.parse(a.timestamp) : Infinity)
     - (b.timestamp ? Date.parse(b.timestamp) : Infinity) || a.id.localeCompare(b.id);
   const activity = [...work.values()].filter(item =>
-    !(item.id.startsWith('work:') && item.status === 'doing' && queuedPRs.has(item.key)));
-  const sections = [
+    !(item.id.startsWith('work:') && item.status === 'doing' && queuedPRs.has(item.key))).sort(byTime);
+  const sections = weekly ? [
+    {title:'Completed', empty:'No completed activity or done manual items in this range.', work:true,
+      items:activity.filter(item => item.completed)},
+    {title:'Other Work', empty:'No other activity or manual items in this range.', work:true,
+      items:activity.filter(item => !item.completed)},
+  ] : [
     {title:selected.start === today && selected.end === today ? "Today's Work" : 'Work in This Range',
-     empty:'No activity or manual items in this range.', items:activity.sort(byTime)},
+      empty:'No activity or manual items in this range.', work:true, items:activity},
+  ];
+  sections.push(
     {title:'Under Review', empty:'No pending PRs opened or sent for review in this range.', items:underReview.sort(byTime)},
     {title:'To Review', empty:'No open requests for you by the end of this range.', items:toReview.sort(byTime)},
-  ];
-  return {...selected, today, username, zone, sections};
+  );
+  if (weekly) sections.push({
+    title:'Cross-Repository Blockers',
+    empty:'No pending cross-repository dependencies on PRs opened by the end of this range.',
+    items:blockers.sort((a,b) => a.key.localeCompare(b.key)),
+  });
+  return {...selected, today, username, zone, weekly, sections};
 }
 
 function dailyItemKey(item) {
@@ -137,10 +184,10 @@ function dailyItemKey(item) {
 }
 
 function dailyFilteredSections(report, filter) {
-  return report.sections.map((section, index) => {
-    if (index !== 0) return section;
+  return report.sections.map(section => {
+    if (!section.work || filter === 'all') return section;
     const items = section.items.filter(item =>
-      filter === 'all' || item.status === filter || (filter === 'outstanding' && item.status !== 'done'));
+      item.status === filter || (filter === 'outstanding' && item.status !== 'done'));
     return {...section, items, empty:section.items.length ? 'No items with this status.' : section.empty};
   });
 }
@@ -154,7 +201,9 @@ function markdownText(value) {
 }
 
 function dailyWorkMarkdown(report, sections) {
-  const markdown = [`## ${dailyDateLabel(report)}\n${report.from}–${report.to} · ${workspaceTimeZoneLabel(report.zone)}`];
+  const heading = (report.weekly ? 'Weekly Work Report · ' : '') + dailyDateLabel(report);
+  const markdown = [`## ${heading}\n${report.from}–${report.to} · ${workspaceTimeZoneLabel(report.zone)}`];
+  if (report.weekly) markdown.push('Review queues, blockers and manual item statuses reflect the current Workdesk snapshot.');
   for (const {title, empty, items} of sections) {
     const rows = items.map(item => {
       const [symbol] = DAILY_STATES[item.status];
@@ -163,7 +212,9 @@ function dailyWorkMarkdown(report, sections) {
       const prefix = markdownText(item.repo || 'Personal');
       const when = item.manual ? `${report.start === report.end ? '' : item.day + ' '}${item.time}` : '';
       const reviewers = item.reviewers?.length ? 'Reviewers: ' + item.reviewers.map(markdownText).join(', ') : '';
-      return `- [${symbol}] ${[prefix, task, item.description, when, reviewers].filter(Boolean).join(' — ')}`;
+      const row = `- [${symbol}] ${[prefix, task, item.description, when, reviewers].filter(Boolean).join(' — ')}`;
+      const links = (item.upstream || []).map(dep => `  - [${markdownText(dep.label)}](${dep.link}) — ${dep.status}`);
+      return [row, ...links].join('\n');
     });
     markdown.push(`### ${title}\n\n${rows.join('\n') || empty}`);
   }
@@ -195,24 +246,33 @@ function renderDailyWork() {
     fetchDailyWork(report, ++dailyView.load);
     return renderDailyWork();
   }
+  const previous = dailyView.report;
   dailyView.report = report;
   const filter = $('daily-status-filter').value || 'all';
   const sections = dailyFilteredSections(report, filter);
   const values = [report.start, report.end, report.from, report.to];
   DAILY_RANGE_FIELDS.forEach((field, index) => { $('daily-' + field).value = values[index]; });
-  $('daily-today').classList.toggle('hidden', !dailyView.range);
-  $('daily-dateline').textContent = dailyDateLabel(report);
+  for (const preset of DAILY_PRESETS) $('daily-' + preset).setAttribute('aria-pressed', String(report.preset === preset));
+  $('daily-dateline').textContent = (report.weekly ? 'Weekly Work Report · ' : '') + dailyDateLabel(report);
   $('daily-window').textContent = `Daily hours · ${workspaceTimeZoneLabel(report.zone)}`;
-  if (!$('daily-entry-time').value) $('daily-entry-time').value = report.start + 'T' + report.from;
+  const entryTime = $('daily-entry-time');
+  if (!entryTime.value || (previous && !dailyView.editing && !$('daily-entry-title').value
+      && entryTime.value === dailyEntryTime(previous))) {
+    entryTime.value = dailyEntryTime(report);
+  }
 
   const synced = last && workspaceTimeParts(last.finished_at, report.zone);
   const source = synced ? `GitHub synced ${synced.day} at ${synced.time.slice(0,5)}.`
     : 'Use Sync GitHub to refresh the GitHub activity.';
   $('daily-status').textContent = dailyView.error ? 'Couldn’t load saved Daily Work. ' + dailyView.error
-    : source + ' Under Review uses the selected dates and hours. To Review includes pending requests from before the range.'
-      + (last?.warnings?.some(warning => warning.startsWith('Some Daily Work'))
-        ? ' Some review request dates could not be verified.' : '');
+    : !dailyView.saved ? 'Loading saved work and review requests…'
+    : source + (report.weekly
+      ? ' Review queues and blockers use the latest synced status. To Review includes older pending requests.'
+      : ' Under Review uses the selected dates and hours. To Review includes pending requests from before the range.')
+    + (last?.warnings?.some(warning => warning.startsWith('Some Daily Work'))
+      ? ' Some review request dates could not be verified.' : '');
   $('daily-entry-save').disabled = !dailyView.saved;
+  $('daily-copy').disabled = report.weekly && !dailyView.saved;
   $('daily-checklist').innerHTML = sections.map(({title, empty, items}) => `<section class="daily-section">
     <h3>${esc(title)}</h3>
     ${items.length ? `<ul>${items.map(item => {
@@ -230,6 +290,9 @@ function renderDailyWork() {
       return `<li>${indicator}<div class="daily-item">
         <div class="daily-repo">${esc(item.repo ? item.repo + ' #' + item.number : 'Personal')}</div>
         ${name}<div class="daily-meta">${esc([when,item.description,reviewers].filter(Boolean).join(' · '))}</div>
+        ${item.upstream?.length ? `<ul class="daily-upstreams">${item.upstream.map(dep =>
+          `<li><a href="${esc(dep.link)}" target="_blank" rel="noopener noreferrer">${esc(dep.label)}</a> · ${esc(dep.status)}</li>`
+        ).join('')}</ul>` : ''}
         ${item.manual ? `<button class="text-button" data-daily-edit="${esc(id)}" type="button">Edit</button>` : ''}</div></li>`;
     }).join('')}</ul>` : `<p class="daily-meta">${esc(empty)}</p>`}
   </section>`).join('');
@@ -277,13 +340,18 @@ async function cycleDailyStatus(button) {
 function editDailyEntry(item) {
   dailyView.editing = item?.id || null;
   $('daily-entry-title').value = item?.title || '';
-  $('daily-entry-time').value = item ? item.day + 'T' + item.time : dailyView.report.start + 'T' + dailyView.report.from;
+  $('daily-entry-time').value = item ? item.day + 'T' + item.time : dailyEntryTime(dailyView.report);
   $('daily-entry-save').textContent = item ? 'Save item' : 'Add item';
   $('daily-entry-cancel').classList.toggle('hidden', !item);
   if (item) {
     $('daily-entry-details').open = true;
     $('daily-entry-title').focus();
   }
+}
+
+function dailyEntryTime(report) {
+  const day = report.today >= report.start && report.today <= report.end ? report.today : report.start;
+  return day + 'T' + report.from;
 }
 
 async function saveDailyEntry(event) {
@@ -320,10 +388,15 @@ function bindDailyWork() {
       $('daily-status').textContent = 'Choose a daily end time at or after the start time.';
       return;
     }
-    dailyView.range = {start,end,from,to};
+    const preset = field.endsWith('-time') ? dailyView.report.preset : null;
+    dailyView.range = preset ? {preset,from,to} : {start,end,from,to};
     renderDailyWork();
   };
-  $('daily-today').onclick = () => { dailyView.range = null; renderDailyWork(); };
+  for (const preset of DAILY_PRESETS) $('daily-' + preset).onclick = () => {
+    const {from, to} = dailyView.report;
+    dailyView.range = {preset,from,to};
+    renderDailyWork();
+  };
   $('daily-status-filter').onchange = renderDailyWork;
   $('daily-checklist').onclick = event => {
     const {dailyEdit, dailyStatus} = event.target.dataset;
