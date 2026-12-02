@@ -1,5 +1,6 @@
 'use strict';
 
+const AI_VOICE_LIMIT_SECONDS = 60;
 let aiRecording = null;
 
 function showAIVoice(phase) {
@@ -8,12 +9,14 @@ function showAIVoice(phase) {
   button.classList.toggle('ai-voice-recording', recording);
   button.setAttribute('aria-pressed', String(recording));
   $('ai-voice-label').textContent = recording ? 'Stop recording' : 'Dictate';
+  $('ai-voice-meter').hidden = !recording;
   button.disabled = phase === 'starting' || phase === 'transcribing' || aiPanel.sending;
   $('ai-send').disabled = !!phase || aiPanel.sending;
 }
 
 function releaseAIVoice(session) {
   clearTimeout(session.timer);
+  cancelAnimationFrame(session.meterFrame);
   session.stream?.getTracks().forEach(track => track.stop());
   if (session.audio.state !== 'closed') void session.audio.close().catch(() => {});
 }
@@ -29,7 +32,7 @@ function cancelAIVoice() {
 }
 
 function aiVoiceWAV(chunks, rate) {
-  const count = Math.min(chunks.reduce((total, chunk) => total + chunk.length, 0), rate * 60);
+  const count = Math.min(chunks.reduce((total, chunk) => total + chunk.length, 0), rate * AI_VOICE_LIMIT_SECONDS);
   if (count < rate * .2) throw Error('Record a little longer and try again.');
   const view = new DataView(new ArrayBuffer(44 + count * 2));
   const label = (start, text) => {
@@ -57,6 +60,43 @@ function aiVoiceWAV(chunks, rate) {
   return view.buffer;
 }
 
+function aiVoiceLevel(samples) {
+  const rms = Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
+  return Math.max(0, Math.min(1, (20 * Math.log10(rms) + 55) / 42));
+}
+
+function formatAIVoiceTime(seconds) {
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+}
+
+function startAIVoiceMeter(session, analyser) {
+  const timer = $('ai-voice-time');
+  const bars = [...$('ai-voice-wave').children];
+  const levels = bars.map(() => 0);
+  const samples = new Float32Array(analyser.fftSize);
+  const started = performance.now();
+  const limit = formatAIVoiceTime(AI_VOICE_LIMIT_SECONDS);
+  let lastFrame = -Infinity;
+  let lastSecond = -1;
+  const draw = now => {
+    if (aiRecording !== session || session.phase !== 'recording') return;
+    const seconds = Math.max(0, Math.min(AI_VOICE_LIMIT_SECONDS, Math.floor((now - started) / 1000)));
+    if (seconds !== lastSecond) {
+      timer.textContent = formatAIVoiceTime(seconds) + ' / ' + limit;
+      lastSecond = seconds;
+    }
+    if (now - lastFrame >= 40) {
+      analyser.getFloatTimeDomainData(samples);
+      levels.shift();
+      levels.push(aiVoiceLevel(samples));
+      bars.forEach((bar, index) => bar.style.scale = '1 ' + (.17 + .83 * levels[index]).toFixed(3));
+      lastFrame = now;
+    }
+    session.meterFrame = requestAnimationFrame(draw);
+  };
+  draw(started);
+}
+
 function insertAIVoice(text) {
   const prompt = $('ai-prompt');
   const {value, selectionStart, selectionEnd, maxLength} = prompt;
@@ -73,12 +113,13 @@ function insertAIVoice(text) {
   aiStatus('ai-chat-status', insertion.length > capacity ? 'The message reached its character limit.' : 'Transcription added. Review it before sending.');
 }
 
-async function stopAIVoice(session) {
+async function stopAIVoice(session, limitReached = false) {
   if (aiRecording !== session || session.phase !== 'recording') return;
   session.phase = 'transcribing';
   showAIVoice(session.phase);
-  aiStatus('ai-chat-status', 'Transcribing on this Mac…');
+  aiStatus('ai-chat-status', limitReached ? 'One-minute limit reached. Transcribing on this Mac…' : 'Transcribing on this Mac…');
   clearTimeout(session.timer);
+  cancelAnimationFrame(session.meterFrame);
   session.stream.getTracks().forEach(track => track.stop());
   try {
     await new Promise(resolve => {
@@ -134,14 +175,17 @@ async function startAIVoice() {
       if (data === null) session.flushed?.();
       else session.chunks.push(data);
     };
-    session.audio.createMediaStreamSource(session.stream).connect(session.node);
+    const analyser = session.audio.createAnalyser();
+    analyser.fftSize = 1024;
+    session.audio.createMediaStreamSource(session.stream).connect(analyser).connect(session.node);
     session.node.connect(session.audio.destination);
     session.phase = 'recording';
     session.stream.getAudioTracks().forEach(track => {
       track.addEventListener('ended', () => stopAIVoice(session), {once:true});
     });
-    session.timer = setTimeout(() => stopAIVoice(session), 60_000);
+    session.timer = setTimeout(() => stopAIVoice(session, true), AI_VOICE_LIMIT_SECONDS * 1000);
     showAIVoice(session.phase);
+    startAIVoiceMeter(session, analyser);
     aiStatus('ai-chat-status', 'Listening. Click Stop recording when you’re done.');
   } catch (error) {
     if (aiRecording !== session && session) return;
