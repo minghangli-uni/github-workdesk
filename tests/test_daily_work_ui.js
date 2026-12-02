@@ -120,3 +120,13 @@ test('manual timestamps keep their instant when viewed in another time zone', ()
   assert.equal(daily.workspaceTimeParts(timestamp, 'America/New_York').day, '2026-12-01');
   assert.throws(() => daily.dateTimeInWorkspace('2026-10-04T02:30', 'Australia/Melbourne'), /does not exist/);
 });
+
+test('China standard time uses the Harbin label for saved Shanghai and Harbin settings', () => {
+  const now = new Date('2026-12-01T17:00:00Z');
+  for (const workspace_timezone of ['Asia/Shanghai', 'Asia/Harbin']) {
+    const report = daily.dailyWorkReport({settings:{workspace_timezone}, tasks:[]}, null, null, now);
+    assert.equal(report.today, '2026-12-02');
+    assert.equal(daily.workspaceTimeParts(now, report.zone).time, '01:00:00');
+    assert.match(daily.dailyWorkMarkdown(report, report.sections), /07:00–19:00 · Asia\/Harbin/);
+  }
+});

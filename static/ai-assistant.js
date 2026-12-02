@@ -59,7 +59,7 @@ function renderAISources() {
   const provider = aiPanel.settings?.provider;
   const destination = provider === 'compatible' ? new URL(aiPanel.settings.providers.compatible.endpoint).host
     : aiProviders[provider] || 'the connected model';
-  const ranges = 'Dates use ' + zone + '. Open PRs and issues show the current snapshot.';
+  const ranges = 'Dates use ' + workspaceTimeZoneLabel(zone) + '. Open PRs and issues show the current snapshot.';
   $('ai-context-note').textContent = sources.length
     ? `Selected titles, statuses, dates and links are sent to ${destination} with this message. ${ranges}`
     : 'Only this conversation is sent. Select sources to include current Workdesk records.';

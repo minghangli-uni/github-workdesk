@@ -154,7 +154,7 @@ function markdownText(value) {
 }
 
 function dailyWorkMarkdown(report, sections) {
-  const markdown = [`## ${dailyDateLabel(report)}\n${report.from}–${report.to} · ${report.zone}`];
+  const markdown = [`## ${dailyDateLabel(report)}\n${report.from}–${report.to} · ${workspaceTimeZoneLabel(report.zone)}`];
   for (const {title, empty, items} of sections) {
     const rows = items.map(item => {
       const [symbol] = DAILY_STATES[item.status];
@@ -202,7 +202,7 @@ function renderDailyWork() {
   DAILY_RANGE_FIELDS.forEach((field, index) => { $('daily-' + field).value = values[index]; });
   $('daily-today').classList.toggle('hidden', !dailyView.range);
   $('daily-dateline').textContent = dailyDateLabel(report);
-  $('daily-window').textContent = `Daily hours · ${report.zone}`;
+  $('daily-window').textContent = `Daily hours · ${workspaceTimeZoneLabel(report.zone)}`;
   if (!$('daily-entry-time').value) $('daily-entry-time').value = report.start + 'T' + report.from;
 
   const synced = last && workspaceTimeParts(last.finished_at, report.zone);
@@ -247,7 +247,7 @@ function dateTimeInWorkspace(wallTime, zone) {
     const local = workspaceTimeParts(value, zone);
     return local.day + 'T' + local.time.slice(0,5) === wallTime;
   });
-  if (!candidates.length) throw Error(`This time does not exist in ${zone}. Choose another time.`);
+  if (!candidates.length) throw Error(`This time does not exist in ${workspaceTimeZoneLabel(zone)}. Choose another time.`);
   return new Date(Math.min(...candidates)).toISOString().slice(0, 19) + 'Z';
 }
 
