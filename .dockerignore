@@ -3,6 +3,7 @@
 !requirements-cloud.txt
 !app.py
 !ai_assistant.py
+!voice_dictation.py
 !notifications.py
 !mac_alerts.py
 !contributions.py

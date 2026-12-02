@@ -65,7 +65,9 @@
 }
 .ai-panel textarea { margin-top:4px; max-height:130px; resize:vertical }
 .ai-compose-actions, .ai-settings-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:6px }
-.ai-compose-actions .button, .ai-settings-actions .button { margin-left:auto }
+#ai-send, .ai-settings-actions .button { margin-left:auto }
+.ai-voice { display:inline-flex; align-items:center; gap:6px; white-space:nowrap }
+.ai-voice.ai-voice-recording { color:var(--red); border-color:var(--red) }
 .ai-panel .ai-text-button { border:0; padding:5px 2px; background:transparent; color:var(--accent);
   font:inherit; font-size:12px; cursor:pointer; text-align:left }
 .ai-panel .ai-text-button:hover { text-decoration:underline }

@@ -35,6 +35,7 @@ function aiReady() {
 
 function renderAIDock(data) {
   $('ai-dock').hidden = !!(data.hosted || data.phone_access?.remote);
+  $('ai-voice').hidden = data.platform !== 'darwin';
 }
 
 function aiRange() {
@@ -119,6 +120,7 @@ function fillAISetup(provider) {
 }
 
 function showAISetup(show) {
+  if (show) cancelAIVoice();
   aiPanel.setup = show;
   $('ai-setup').hidden = !show;
   $('ai-chat').hidden = show;
@@ -138,6 +140,7 @@ async function toggleAI(open) {
   $('ai-panel').hidden = !open;
   $('ai-launch').setAttribute('aria-expanded', String(open));
   if (!open) {
+    cancelAIVoice();
     $('ai-launch').focus();
     return;
   }
@@ -154,7 +157,7 @@ async function toggleAI(open) {
   try {
     const settings = await loadAISettings();
     if (settings.chatgpt.pending) pollAIAuth();
-    showAISetup(aiPanel.setup || !aiReady());
+    showAISetup(aiPanel.setup);
     if (aiPanel.setup && settings.provider === 'chatgpt' && settings.chatgpt.eligible
         && !settings.providers.chatgpt.model) await loadAIModels();
   } catch (error) {
@@ -327,7 +330,7 @@ function aiRecentMessages(prompt) {
 async function sendAIMessage(event) {
   event.preventDefault();
   const prompt = $('ai-prompt').value.trim();
-  if (!prompt || aiPanel.sending || aiPanel.configuring) return;
+  if (!prompt || aiRecording || aiPanel.sending || aiPanel.configuring) return;
   if (!aiReady()) {
     showAISetup(true);
     return;
@@ -337,6 +340,7 @@ async function sendAIMessage(event) {
   const connection = settings.providers[provider].connection;
   const messages = aiRecentMessages(prompt);
   aiPanel.sending = true;
+  showAIVoice('');
   for (const id of ['ai-send','ai-prompt','ai-new','ai-connections']) $(id).disabled = true;
   $('ai-context').open = false;
   aiStatus('ai-chat-status', 'Preparing your message…');
@@ -356,6 +360,7 @@ async function sendAIMessage(event) {
   } finally {
     aiPanel.sending = false;
     for (const id of ['ai-send','ai-prompt','ai-new','ai-connections']) $(id).disabled = false;
+    showAIVoice('');
   }
 }
 
@@ -376,6 +381,7 @@ function applyAIStarter(key) {
 }
 
 function bindAIAssistant() {
+  bindAIVoice();
   $('ai-launch').onclick = () => toggleAI($('ai-panel').hidden);
   $('ai-close').onclick = () => toggleAI(false);
   $('ai-panel').addEventListener('keydown', event => {
@@ -400,6 +406,7 @@ function bindAIAssistant() {
   $('ai-compose').onsubmit = sendAIMessage;
   $('ai-context-options').onchange = renderAISources;
   $('ai-new').onclick = () => {
+    cancelAIVoice();
     aiPanel.messages = [];
     $('ai-messages').replaceChildren();
     $('ai-welcome').hidden = false;

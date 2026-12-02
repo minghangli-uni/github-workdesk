@@ -30,6 +30,7 @@ import uuid
 import webbrowser
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import ai_assistant
+import voice_dictation
 import notifications
 import mac_alerts
 import contributions
@@ -947,6 +948,7 @@ class WorkdeskAPI:
                 return self.serve_static('styles.css', 'text/css; charset=utf-8')
             mobile_assets = {'work-items.js': 'text/javascript', 'view-filters.js': 'text/javascript', 'phone-access.js': 'text/javascript', 'mobile.js': 'text/javascript', 'mobile.css': 'text/css',
                              'ai-assistant.js': 'text/javascript', 'ai-context.js': 'text/javascript', 'ai-assistant.css': 'text/css',
+                             'ai-voice.js': 'text/javascript', 'ai-voice-worklet.js': 'text/javascript',
                              'icon-192.png': 'image/png', 'icon-512.png': 'image/png'}
             name = uri.path.removeprefix('/static/')
             if uri.path.startswith('/static/') and name in mobile_assets:
@@ -1176,6 +1178,8 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
             return self.send_json({'error': 'AI Assistant is available on this Workdesk computer.'}, 403)
         if uri.path == '/api/ai/settings':
             return self.send_json(AI.settings())
+        if uri.path == '/api/ai/voice':
+            return self.send_json(voice_dictation.status())
         if uri.path == ai_assistant.CALLBACK_PATH:
             AI.finish_oauth(parse_qs(uri.query))
             self.send_response(303)
@@ -1194,6 +1198,23 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
                 or self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin'):
             return self.send_json({'error': 'Open local Workdesk to use AI Assistant.'}, 403)
         lengths = self.headers.get_all('Content-Length', [])
+        if path == '/api/ai/voice':
+            if (self.headers.get_content_type() != 'audio/wav' or self.headers.get('Transfer-Encoding')
+                    or len(lengths) != 1 or not re.fullmatch(r'[0-9]{1,8}', lengths[0])):
+                raise ai_assistant.AIError('A WAV recording with a valid size is required.')
+            size = int(lengths[0])
+            if not 44 < size <= voice_dictation.MAX_AUDIO_BYTES:
+                raise ai_assistant.AIError('The recording is empty or too large.', 413)
+            self.connection.settimeout(15)
+            try:
+                audio = self.rfile.read(size)
+            except OSError:
+                raise ai_assistant.AIError('The recording could not be received. Try again.') from None
+            finally:
+                self.connection.settimeout(None)
+            if len(audio) != size:
+                raise ai_assistant.AIError('The recording did not finish uploading. Try again.')
+            return self.send_json(voice_dictation.transcribe(audio))
         if (self.headers.get_content_type() != 'application/json' or self.headers.get('Transfer-Encoding')
                 or len(lengths) != 1 or not re.fullmatch(r'[0-9]{1,6}', lengths[0])):
             raise ai_assistant.AIError('A JSON request with a valid size is required.')

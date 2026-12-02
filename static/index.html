@@ -251,6 +251,10 @@
           <label class="ai-prompt-label" for="ai-prompt">Message</label>
           <textarea id="ai-prompt" rows="2" maxlength="8000" required placeholder="Ask a question or draft something…"></textarea>
           <div class="ai-compose-actions">
+            <button type="button" id="ai-voice" class="button button-outline ai-voice" aria-pressed="false" hidden>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3m-3 0h6"/></svg>
+              <span id="ai-voice-label">Dictate</span>
+            </button>
             <button type="button" id="ai-new" class="ai-text-button">New chat</button>
             <a id="ai-plan-usage" class="ai-note" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer" hidden>Using ChatGPT plan · Manage usage</a>
             <button type="submit" id="ai-send" class="button button-primary">Send <span aria-hidden="true">↑</span></button>
@@ -297,6 +301,7 @@
   <script src="/static/phone-access.js" defer></script>
   <script src="/static/time-zone.js" defer></script>
   <script src="/static/ai-context.js" defer></script>
+  <script src="/static/ai-voice.js" defer></script>
   <script src="/static/ai-assistant.js" defer></script>
   <script src="/static/app.js" defer></script>
 </body>

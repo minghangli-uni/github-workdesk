@@ -62,6 +62,8 @@ python3 -m venv .venv
 
 Ask a free-form question or choose a starter for a recap, pull request overview, notifications, or annual report. **Workdesk context** is off in a new chat. Select the sources and dates you want to attach. Attachments contain selected titles, statuses, timestamps, and links. Open pull requests and issues reflect current state. When the attachment reaches its size limit, Workdesk includes record counts and as many recent rows as fit.
 
+On an Apple Silicon Mac, **Dictate** in the Ask AI composer records through your browser and sends audio to the running TypeWhisper app on the same Mac. Install [TypeWhisper](https://www.typewhisper.com/en/docs/mac/installation/), download and load **Qwen3 0.6B (6-bit)** in its [Qwen3 ASR add-on](https://www.typewhisper.com/en/addons/qwen3-asr/macos/), and enable its [local API Server](https://www.typewhisper.com/en/docs/mac/api/) with **Require API Token** on. Allow the Workdesk page to use your microphone the first time you dictate. Select **Stop recording** to add the transcript to your draft. Workdesk uses local Qwen3-ASR for transcription and sends only the edited draft when you select **Send**.
+
 API keys and ChatGPT credentials are stored in a separate owner-only SQLite file in your local Workdesk data folder and excluded from Workdesk exports and backups. Replies and recent conversation history stay in the open tab. Sending a message shares the conversation and selected context with the connected provider. ChatGPT usage is managed in [ChatGPT settings](https://chatgpt.com/settings/usage).
 
 1. Sign in to your own GitHub account with `gh auth login` (skip this if an authorized token is already in your environment).
