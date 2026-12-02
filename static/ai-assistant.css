@@ -63,7 +63,10 @@
   border:1px solid var(--input-border,var(--border)); border-radius:7px; background:var(--input-bg,var(--surface));
   color:var(--text); font:inherit; font-size:13px;
 }
-.ai-panel textarea { margin-top:4px; max-height:130px; resize:vertical }
+.ai-panel textarea {
+  display:block; margin-top:4px; max-height:min(270px,38dvh); line-height:1.5;
+  overflow-y:auto; resize:vertical; scrollbar-gutter:stable;
+}
 .ai-compose-actions, .ai-settings-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:6px }
 #ai-send, .ai-settings-actions .button { margin-left:auto }
 .ai-voice { display:inline-flex; align-items:center; gap:6px; white-space:nowrap }

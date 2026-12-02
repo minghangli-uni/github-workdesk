@@ -69,6 +69,7 @@ function insertAIVoice(text) {
   if (!capacity) throw Error('The message is full. Shorten it before dictating more.');
   prompt.setRangeText(insertion.slice(0, capacity), selectionStart, selectionEnd, 'end');
   prompt.focus();
+  resizeAIPrompt();
   aiStatus('ai-chat-status', insertion.length > capacity ? 'The message reached its character limit.' : 'Transcription added. Review it before sending.');
 }
 

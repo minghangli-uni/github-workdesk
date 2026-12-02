@@ -119,6 +119,22 @@ function fillAISetup(provider) {
   $('ai-save').disabled = chatgpt && (!auth.eligible || !$('ai-chatgpt-model').value);
 }
 
+function resizeAIPrompt() {
+  const prompt = $('ai-prompt');
+  if (!prompt.offsetWidth) return;
+  const scrollTop = prompt.scrollTop;
+  prompt.style.height = 'auto';
+  const borderHeight = prompt.offsetHeight - prompt.clientHeight;
+  prompt.style.height = `${prompt.scrollHeight + borderHeight}px`;
+  const atEnd = document.activeElement === prompt && prompt.selectionEnd === prompt.value.length;
+  prompt.scrollTop = atEnd ? prompt.scrollHeight : scrollTop;
+}
+
+function setAIPrompt(value) {
+  $('ai-prompt').value = value;
+  resizeAIPrompt();
+}
+
 function showAISetup(show) {
   if (show) cancelAIVoice();
   aiPanel.setup = show;
@@ -351,7 +367,7 @@ async function sendAIMessage(event) {
     const reply = await aiPost('chat', {provider, connection, messages, context});
     appendAIMessage('assistant', reply.reply);
     aiPanel.messages = [...messages, {role:'assistant', content:reply.reply.slice(0, 12_000)}];
-    $('ai-prompt').value = '';
+    setAIPrompt('');
     aiStatus('ai-chat-status', '');
   } catch (error) {
     sent.remove();
@@ -376,12 +392,20 @@ function applyAIStarter(key) {
   }
   renderAISources();
   $('ai-context').open = true;
-  $('ai-prompt').value = starter.prompt;
+  setAIPrompt(starter.prompt);
   $('ai-prompt').focus();
 }
 
 function bindAIAssistant() {
   bindAIVoice();
+  const prompt = $('ai-prompt');
+  prompt.addEventListener('input', resizeAIPrompt);
+  let promptWidth;
+  new ResizeObserver(([entry]) => {
+    if (entry.contentRect.width === promptWidth) return;
+    promptWidth = entry.contentRect.width;
+    resizeAIPrompt();
+  }).observe(prompt);
   $('ai-launch').onclick = () => toggleAI($('ai-panel').hidden);
   $('ai-close').onclick = () => toggleAI(false);
   $('ai-panel').addEventListener('keydown', event => {
@@ -410,7 +434,7 @@ function bindAIAssistant() {
     aiPanel.messages = [];
     $('ai-messages').replaceChildren();
     $('ai-welcome').hidden = false;
-    $('ai-prompt').value = '';
+    setAIPrompt('');
     $('ai-context-options').querySelectorAll('input').forEach(input => {input.checked = false;});
     renderAISources();
     aiStatus('ai-chat-status', '');
