@@ -312,21 +312,19 @@ function appendAIMessage(role, text) {
   const content = document.createElement('p');
   content.textContent = text;
   message.append(label, content);
-  if (role === 'assistant') {
-    const copy = document.createElement('button');
-    copy.type = 'button';
-    copy.textContent = 'Copy response';
-    copy.className = 'ai-text-button';
-    copy.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(text);
-        copy.textContent = 'Copied';
-      } catch (_) {
-        aiStatus('ai-chat-status', 'Clipboard unavailable. You can select and copy the response.', true);
-      }
-    };
-    message.append(copy);
-  }
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.textContent = role === 'user' ? 'Copy request' : 'Copy response';
+  copy.className = 'ai-text-button';
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      copy.textContent = 'Copied';
+    } catch (_) {
+      aiStatus('ai-chat-status', 'Clipboard unavailable. You can select and copy the message.', true);
+    }
+  };
+  message.append(copy);
   $('ai-welcome').hidden = true;
   $('ai-messages').append(message);
   const transcript = $('ai-transcript');
