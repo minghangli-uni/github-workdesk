@@ -63,6 +63,28 @@ test('local Mac GitHub links use the same opener and keep their comment fragment
   assert.deepEqual(sent, addresses.map(url => ['/api/open-github-link',url]));
 });
 
+test('Focus Mode can pause or resume Mac alerts from either notification view', async () => {
+  const {context, el} = harness();
+  context.state.data.platform = 'darwin';
+  vm.runInContext('notificationData = {desktop: true, focus: {enabled: false, queued: 0}}', context);
+  const calls = [];
+  context.request = async (path, options) => {
+    const {enabled} = JSON.parse(options.body);
+    calls.push([path, enabled]);
+    return {focus: {enabled, queued: 2}};
+  };
+  await context.toggleNotificationFocus();
+  assert.equal(el('notification-focus-inbox-status').textContent, 'Focus Mode is on. 2 alerts queued.');
+  assert.equal(el('notification-focus-settings-status').textContent, 'Focus Mode is on. 2 alerts queued.');
+  await context.toggleNotificationFocus();
+  assert.equal(el('notification-focus-inbox-status').textContent, '2 alerts waiting to appear.');
+  context.state.data.phone_access = {remote:true};
+  context.renderNotificationFocus();
+  assert.equal(el('notification-focus-inbox').classList.contains('hidden'), true);
+  await context.toggleNotificationFocus();
+  assert.deepEqual(calls, [['/api/notification-focus', true], ['/api/notification-focus', false]]);
+});
+
 test('notification banner distinguishes empty, stale, login and unreachable checks', () => {
   const {context} = harness();
   const at = Date.parse('2026-12-01T05:34:00Z');

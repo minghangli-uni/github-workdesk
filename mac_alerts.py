@@ -1,6 +1,7 @@
 """Durable Mac alert cards and a launcher for the native panel."""
 from contextlib import closing
 import hashlib
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -12,11 +13,16 @@ from urllib.parse import urlsplit
 
 SOURCE = Path(__file__).resolve().parent / 'macos' / 'NotificationPanel.swift'
 MODES = ('persistent', 'brief')
-VISIBLE = """
-    (SELECT value FROM settings WHERE key='desktop_notifications') = 'true'
-    AND (username='' OR username=lower(coalesce(nullif(
+ACTIVE_ACCOUNT = """
+    (username='' OR username=lower(coalesce(nullif(
         json_extract((SELECT value FROM settings WHERE key='github_username'), '$'), ''),
         (SELECT username FROM notification_monitor WHERE id=1))))
+"""
+FOCUS_ENABLED = "(SELECT value FROM settings WHERE key='notification_focus') = 'true'"
+VISIBLE = f"""
+    (SELECT value FROM settings WHERE key='desktop_notifications') = 'true'
+    AND NOT ({FOCUS_ENABLED})
+    AND {ACTIVE_ACCOUNT}
 """
 retry_after = 0
 
@@ -34,12 +40,39 @@ def init_db(con):
     for column in ('reason', 'kind', 'updated_at', 'comment_url'):
         if column not in columns:
             con.execute(f"ALTER TABLE mac_alerts ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+    if 'focus_number' not in columns:
+        # NULL is a regular alert, zero is queued, and positive numbers are replayed.
+        con.execute('ALTER TABLE mac_alerts ADD COLUMN focus_number INTEGER')
+        con.execute('DROP VIEW IF EXISTS visible_mac_alerts')
+    con.execute("INSERT OR IGNORE INTO settings(key,value) VALUES ('notification_focus','false'), ('notification_focus_next','1')")
     con.execute(f"CREATE VIEW IF NOT EXISTS visible_mac_alerts AS SELECT * FROM mac_alerts WHERE {VISIBLE}")
 
 
+def focus_status(con):
+    enabled, count = con.execute(f"""
+        SELECT {FOCUS_ENABLED}, (SELECT count(*) FROM mac_alerts WHERE focus_number=0 AND {ACTIVE_ACCOUNT})
+    """).fetchone()
+    return {'enabled': bool(enabled), 'queued': count}
+
+
+def set_focus(con, enabled):
+    if not isinstance(enabled, bool):
+        raise ValueError('Focus Mode must be on or off.')
+    con.execute('BEGIN IMMEDIATE')
+    was_enabled = con.execute(f'SELECT {FOCUS_ENABLED}').fetchone()[0]
+    if enabled and not was_enabled:
+        con.execute("UPDATE settings SET value='1' WHERE key='notification_focus_next'")
+        con.execute('UPDATE mac_alerts SET focus_number=NULL WHERE focus_number > 0')
+    con.execute("UPDATE settings SET value=? WHERE key='notification_focus'", (json.dumps(enabled),))
+    return focus_status(con)
+
+
 def enqueue(con, items, username, mode):
-    con.executemany('''INSERT INTO mac_alerts(username,title,detail,url,mode,reason,kind,updated_at,comment_url)
-                       VALUES (?,?,?,?,?,?,?,?,?)''',
+    con.executemany(f"""INSERT INTO mac_alerts
+                       (username,title,detail,url,mode,reason,kind,updated_at,comment_url,focus_number)
+                       VALUES (?,?,?,?,?,?,?,?,?,CASE WHEN {FOCUS_ENABLED} OR EXISTS (
+                           SELECT 1 FROM mac_alerts WHERE focus_number=0 AND {ACTIVE_ACCOUNT}
+                       ) THEN 0 END)""",
                     [(username, item['title'][:1000], item['repo'][:260], item['url'], mode,
                       item.get('reason', ''), item.get('kind', ''), item['updated_at'], item.get('comment_url', ''))
                      for item in sorted(items, key=lambda item: item['updated_at'])])

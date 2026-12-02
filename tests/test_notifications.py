@@ -110,6 +110,40 @@ class TestNotifications(unittest.TestCase):
         other.mark_read({'username': 'sample-user', 'items': old})
         self.assertEqual(other.snapshot()['unread'], 1)
 
+    def test_focus_hides_open_cards_and_keeps_ingesting_github_updates(self):
+        self.monitor.poll(FakeClient())
+        self.advance()
+        self.monitor.poll(FakeClient([thread('shown')]))
+        with app.db_conn() as con:
+            self.assertEqual(mac_alerts.set_focus(con, True), {'enabled': True, 'queued': 0})
+        self.assertEqual(self.cards(), [])
+        with patch.object(mac_alerts, 'build') as build:
+            mac_alerts.show_pending(app.db_conn)
+            build.assert_not_called()
+
+        self.advance()
+        self.monitor.poll(FakeClient([thread('queued', '2026-11-10T00:02:00Z')]))
+        self.assertEqual(self.cards(), [])
+        self.assertEqual(self.monitor.snapshot()['unread'], 2)
+        self.assertEqual(self.monitor.snapshot()['focus'], {'enabled': True, 'queued': 1})
+
+        app.init_db()
+        with app.db_conn() as con:
+            self.assertEqual(mac_alerts.set_focus(con, False), {'enabled': False, 'queued': 1})
+        self.assertEqual([card['focus_number'] for card in self.cards()], [0, None])
+
+        self.advance()
+        self.monitor.poll(FakeClient([thread('arrived-during-replay', '2026-11-10T00:04:00Z')]))
+        self.assertEqual(self.monitor.snapshot()['focus'], {'enabled': False, 'queued': 2})
+        with app.db_conn() as con:
+            con.execute("UPDATE mac_alerts SET focus_number=1 WHERE focus_number=0 AND updated_at='2026-11-10T00:02:00Z'")
+        with app.db_conn() as con:
+            # A second Focus session keeps the unreplayed card and clears the previous sequence.
+            self.assertEqual(mac_alerts.set_focus(con, True), {'enabled': True, 'queued': 1})
+        with app.db_conn() as con:
+            self.assertEqual([row[0] for row in con.execute('SELECT focus_number FROM mac_alerts ORDER BY id')],
+                             [None, None, 0])
+
     def test_new_versions_stack_above_old_cards_and_capture_their_display_mode(self):
         self.monitor.poll(FakeClient())
         self.advance()
@@ -147,7 +181,7 @@ class TestNotifications(unittest.TestCase):
         self.assertEqual(self.cards(), [{
             'id': 7, 'username': '', 'title': 'Earlier notification', 'detail': 'example/demo',
             'url': 'https://github.com/example/demo/issues/42', 'mode': 'persistent',
-            'reason': '', 'kind': '', 'updated_at': '', 'comment_url': '',
+            'reason': '', 'kind': '', 'updated_at': '', 'comment_url': '', 'focus_number': None,
         }])
 
     def test_recent_link_upgrade_updates_same_revision_without_a_new_alert(self):

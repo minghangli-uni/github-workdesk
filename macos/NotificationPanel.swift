@@ -247,7 +247,9 @@ struct Alert: Equatable {
     let reason: String
     let kind: String
     let updatedAt: String
+    let focusNumber: Int64?
 
+    var isQueued: Bool { focusNumber == 0 }
     var isWorkdesk: Bool { workdeskLinks.contains(url) }
     var reasonLabel: String {
         switch reason {
@@ -321,8 +323,7 @@ private let githubFractionalDateFormatter: ISO8601DateFormatter = {
 private let alertTimeFormatter: DateFormatter = {
     let formatter = DateFormatter()
     formatter.dateStyle = .medium
-    formatter.timeStyle = .short
-    formatter.doesRelativeDateFormatting = true
+    formatter.timeStyle = .medium
     return formatter
 }()
 private let metadataColor = NSColor(name: nil) { appearance in
@@ -349,9 +350,9 @@ final class AlertStore {
 
     func alerts() -> [Alert]? {
         let sql = """
-        SELECT id, title, detail, COALESCE(NULLIF(comment_url, ''), url), mode, reason, kind, updated_at
+        SELECT id, title, detail, COALESCE(NULLIF(comment_url, ''), url), mode, reason, kind, updated_at, focus_number
         FROM visible_mac_alerts
-        ORDER BY id DESC
+        ORDER BY julianday(updated_at) DESC, id DESC
         """
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return nil }
@@ -363,13 +364,31 @@ final class AlertStore {
         while true {
             switch sqlite3_step(statement) {
             case SQLITE_ROW:
+                let focusNumber = sqlite3_column_type(statement, 8) == SQLITE_NULL ? nil : sqlite3_column_int64(statement, 8)
                 cards.append(Alert(id: sqlite3_column_int64(statement, 0), title: string(1),
                                    detail: string(2), url: string(3), brief: string(4) == "brief",
-                                   reason: string(5), kind: string(6), updatedAt: string(7)))
+                                   reason: string(5), kind: string(6), updatedAt: string(7), focusNumber: focusNumber))
             case SQLITE_DONE: return cards
             default: return nil
             }
         }
+    }
+
+    func releaseNextQueuedAlert() -> Bool {
+        guard sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else { return false }
+        var committed = false
+        defer { if !committed { sqlite3_exec(db, "ROLLBACK", nil, nil, nil) } }
+        let release = """
+        UPDATE mac_alerts
+        SET focus_number = (SELECT CAST(value AS INTEGER) FROM settings WHERE key='notification_focus_next')
+        WHERE id = (SELECT id FROM visible_mac_alerts WHERE focus_number=0
+                    ORDER BY julianday(updated_at), id LIMIT 1)
+        """
+        guard sqlite3_exec(db, release, nil, nil, nil) == SQLITE_OK, sqlite3_changes(db) == 1 else { return false }
+        let advance = "UPDATE settings SET value=CAST(value AS INTEGER)+1 WHERE key='notification_focus_next'"
+        guard sqlite3_exec(db, advance, nil, nil, nil) == SQLITE_OK else { return false }
+        committed = sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK
+        return committed
     }
 
     @discardableResult
@@ -453,6 +472,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let stack = NSStackView()
     private var cards: [Alert] = []
     private var expiry: [Int64: TimeInterval] = [:]
+    private var nextReplayAt: TimeInterval = 0
     private var idleSince: TimeInterval?
     private var timer: Timer?
 
@@ -556,6 +576,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func refresh() {
         guard var next = store.alerts() else { return }
         let now = ProcessInfo.processInfo.systemUptime
+        if next.contains(where: \.isQueued) {
+            if now >= nextReplayAt, store.releaseNextQueuedAlert() {
+                nextReplayAt = now + 1.5
+                if let updated = store.alerts() { next = updated }
+            }
+        } else {
+            nextReplayAt = 0
+        }
+        let waitingForReplay = next.contains(where: \.isQueued)
+        next.removeAll(where: \.isQueued)
         let briefIDs = Set(next.filter { $0.brief }.map { $0.id })
         expiry = expiry.filter { briefIDs.contains($0.key) }
         for id in briefIDs where expiry[id] == nil { expiry[id] = now + 8 }
@@ -565,8 +595,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if next.isEmpty {
             panel.orderOut(nil)
-            if let idleSince, now - idleSince > 10 { NSApp.terminate(nil) }
-            if idleSince == nil { idleSince = now }
+            if waitingForReplay {
+                idleSince = nil
+            } else {
+                if let idleSince, now - idleSince > 10 { NSApp.terminate(nil) }
+                if idleSince == nil { idleSince = now }
+            }
         } else {
             idleSince = nil
         }
@@ -613,7 +647,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         let date = githubDateFormatter.date(from: card.updatedAt) ?? githubFractionalDateFormatter.date(from: card.updatedAt)
-        let time = NSTextField(labelWithString: date.map(alertTimeFormatter.string(from:)) ?? "")
+        let time = NSTextField(labelWithString: date.map(alertTimeFormatter.string(from:)) ?? "Time unavailable")
+        time.toolTip = time.stringValue
         time.font = .systemFont(ofSize: 10)
         time.textColor = metadataColor
         time.alignment = .right
@@ -657,9 +692,26 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             view.translatesAutoresizingMaskIntoConstraints = false
             row.addSubview(view)
         }
+        let left = row.leadingAnchor
+        var badgeLeading = badge.leadingAnchor.constraint(equalTo: left, constant: 13)
+        if let number = card.focusNumber {
+            let sequence = NSTextField(labelWithString: "#\(number)")
+            sequence.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+            sequence.textColor = .systemTeal
+            sequence.toolTip = "Focus Mode replay order"
+            sequence.setAccessibilityLabel("Focus Mode notification \(number)")
+            sequence.setContentCompressionResistancePriority(.required, for: .horizontal)
+            sequence.translatesAutoresizingMaskIntoConstraints = false
+            row.addSubview(sequence)
+            NSLayoutConstraint.activate([
+                sequence.leadingAnchor.constraint(equalTo: left, constant: 13),
+                sequence.centerYAnchor.constraint(equalTo: badge.centerYAnchor)
+            ])
+            badgeLeading = badge.leadingAnchor.constraint(equalTo: sequence.trailingAnchor, constant: 8)
+        }
         NSLayoutConstraint.activate([
             row.heightAnchor.constraint(equalToConstant: rowHeight),
-            badge.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 13),
+            badgeLeading,
             badge.centerYAnchor.constraint(equalTo: close.centerYAnchor),
             badge.heightAnchor.constraint(equalToConstant: 23),
             badge.trailingAnchor.constraint(lessThanOrEqualTo: time.leadingAnchor, constant: -8),
@@ -676,11 +728,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             close.topAnchor.constraint(equalTo: row.topAnchor, constant: 6),
             close.widthAnchor.constraint(equalToConstant: 28),
             close.heightAnchor.constraint(equalToConstant: 28),
-            title.leadingAnchor.constraint(equalTo: badge.leadingAnchor),
+            title.leadingAnchor.constraint(equalTo: left, constant: 13),
             title.trailingAnchor.constraint(equalTo: close.trailingAnchor),
             title.topAnchor.constraint(equalTo: close.bottomAnchor),
             title.heightAnchor.constraint(equalToConstant: 39),
-            detail.leadingAnchor.constraint(equalTo: badge.leadingAnchor),
+            detail.leadingAnchor.constraint(equalTo: title.leadingAnchor),
             detail.trailingAnchor.constraint(lessThanOrEqualTo: open.leadingAnchor, constant: -8),
             detail.centerYAnchor.constraint(equalTo: open.centerYAnchor),
             open.trailingAnchor.constraint(equalTo: close.trailingAnchor),

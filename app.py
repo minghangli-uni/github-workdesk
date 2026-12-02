@@ -962,7 +962,7 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path in ('/api/phone-access', '/api/notifications/check', '/api/open-github-link'):
+        if path in ('/api/phone-access', '/api/notifications/check', '/api/open-github-link', '/api/notification-focus'):
             if not self.allowed_host():
                 return self.send_json({'error': 'Only localhost requests are accepted'}, 403)
             try:
@@ -976,6 +976,14 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
                     mac_alerts.open_github_link(default_data_dir(), payload.get('url') if isinstance(payload, dict) else None)
                     return self.send_json({'ok': True})
                 payload = self.read_payload()
+                if path == '/api/notification-focus':
+                    if sys.platform != 'darwin':
+                        return self.send_json({'error': 'Focus Mode is available in local Workdesk on Mac.'}, 404)
+                    with db_conn() as con:
+                        focus = mac_alerts.set_focus(con, payload.get('enabled') if isinstance(payload, dict) else None)
+                    if not focus['enabled']:
+                        threading.Thread(target=mac_alerts.show_pending, args=(db_conn,), daemon=True).start()
+                    return self.send_json({'focus': focus})
                 if path == '/api/notifications/check':
                     return self.send_json(NOTIFICATIONS.poll(retry=True))
                 return self.send_json(PHONE_ACCESS.change(payload.get('action')))

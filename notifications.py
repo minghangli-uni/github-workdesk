@@ -388,7 +388,8 @@ class Monitor:
             items = [dict(r) for r in con.execute('SELECT * FROM notifications WHERE username=? ORDER BY unread DESC,updated_at DESC LIMIT 200', (username,))]
             unread = con.execute('SELECT count(*) FROM notifications WHERE username=? AND unread=1', (username,)).fetchone()[0]
             latest = con.execute('SELECT COALESCE(MAX(alert_seq),0) FROM notifications WHERE username=?', (username,)).fetchone()[0]
-        return {'items': items, 'unread': unread, 'latest': latest, 'username': username,
+            focus = mac_alerts.focus_status(con)
+        return {'items': items, 'focus': focus, 'unread': unread, 'latest': latest, 'username': username,
                 'status': status, 'enabled': opts['notifications_enabled'],
                 'desktop': opts['desktop_notifications'], 'interval': opts['notification_interval']}
 
