@@ -534,13 +534,33 @@ final class AlertDocument: NSView {
     override var isFlipped: Bool { true }
 }
 
+private struct AlertPanelLayout: Codable {
+    var topLeft: NSPoint?
+    var size: NSSize?
+
+    func frame(in screen: NSRect, automaticSize: NSSize, minimumSize: NSSize) -> NSRect {
+        let requested = size ?? automaticSize
+        let width = min(screen.width, max(minimumSize.width, requested.width))
+        let height = min(screen.height, max(minimumSize.height, requested.height))
+        let left = topLeft?.x ?? screen.maxX - width - 16
+        let top = topLeft?.y ?? screen.maxY - 16
+        return NSRect(x: min(max(left, screen.minX), screen.maxX - width),
+                      y: min(max(top - height, screen.minY), screen.maxY - height),
+                      width: width, height: height)
+    }
+}
+
 final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let rowHeight: CGFloat = 116
     private let rowSpacing: CGFloat = 8
     private let headerHeight: CGFloat = 46
     private let store: AlertStore
-    private let panel = AlertPanel(contentRect: NSRect(x: 0, y: 0, width: 390, height: 140),
-                                   styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel, .fullSizeContentView],
+    private let layoutURL: URL
+    private var layout: AlertPanelLayout
+    private var applyingFrame = false
+    private var minimumSize: NSSize { NSSize(width: 340, height: headerHeight + rowHeight + 12) }
+    private let panel = AlertPanel(contentRect: NSRect(x: 0, y: 0, width: 416, height: 174),
+                                   styleMask: [.titled, .closable, .resizable, .utilityWindow, .nonactivatingPanel, .fullSizeContentView],
                                    backing: .buffered, defer: false)
     private let scroll = NSScrollView()
     private let stack = NSStackView()
@@ -550,7 +570,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var idleSince: TimeInterval?
     private var timer: Timer?
 
-    init(store: AlertStore) { self.store = store }
+    init(store: AlertStore, layoutURL: URL) {
+        self.store = store
+        self.layoutURL = layoutURL
+        let saved = try? Data(contentsOf: layoutURL)
+        layout = saved.flatMap { try? JSONDecoder().decode(AlertPanelLayout.self, from: $0) } ?? AlertPanelLayout()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         panel.title = "Workdesk Notifications"
@@ -590,6 +615,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             surface.addSubview(view)
         }
         NSLayoutConstraint.activate([
+            surface.widthAnchor.constraint(greaterThanOrEqualToConstant: minimumSize.width),
+            surface.heightAnchor.constraint(greaterThanOrEqualToConstant: minimumSize.height),
             header.leadingAnchor.constraint(equalTo: surface.leadingAnchor),
             header.trailingAnchor.constraint(equalTo: surface.trailingAnchor),
             header.topAnchor.constraint(equalTo: surface.topAnchor),
@@ -613,6 +640,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func makeHeader() -> NSView {
         let header = NSView()
+        header.toolTip = "Drag to move the panel. Drag an edge or corner to resize it."
         let title = NSTextField(labelWithString: "Workdesk")
         title.font = .systemFont(ofSize: 13, weight: .semibold)
         let icon = symbol("bell.badge", tint: .systemTeal)
@@ -690,19 +718,47 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             row.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24).isActive = true
         }
         guard !cards.isEmpty else { return }
-        let visible = panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
-        let contentHeight = CGFloat(cards.count) * rowHeight + CGFloat(cards.count - 1) * rowSpacing + 12
-        let height = headerHeight + min(contentHeight, min(520, visible.height - headerHeight - 48))
         let wasVisible = panel.isVisible
-        let old = panel.frame
-        panel.setContentSize(NSSize(width: 416, height: max(headerHeight + rowHeight, height)))
-        let top = wasVisible ? min(visible.maxY - 16, old.maxY) : visible.maxY - 16
-        panel.setFrameOrigin(NSPoint(x: wasVisible ? old.minX : visible.maxX - panel.frame.width - 16,
-                                     y: max(visible.minY, top - panel.frame.height)))
+        applyPanelFrame()
         panel.contentView?.layoutSubtreeIfNeeded()
         scroll.contentView.scroll(to: .zero)
         scroll.reflectScrolledClipView(scroll.contentView)
         if !wasVisible { panel.orderFrontRegardless() }
+    }
+
+    private func applyPanelFrame() {
+        guard !panel.inLiveResize else { return }
+        let savedScreen = layout.topLeft.flatMap { point in
+            NSScreen.screens.first { $0.frame.contains(NSPoint(x: point.x + 1, y: point.y - 1)) }
+        }
+        let screen = savedScreen ?? (panel.isVisible ? panel.screen : nil) ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
+        let contentHeight = CGFloat(cards.count) * rowHeight + CGFloat(max(cards.count - 1, 0)) * rowSpacing + 12
+        let automaticSize = NSSize(width: 416, height: headerHeight + min(contentHeight, 520))
+        applyingFrame = true
+        panel.setFrame(layout.frame(in: visible, automaticSize: automaticSize, minimumSize: minimumSize), display: false)
+        applyingFrame = false
+    }
+
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        if panel.isVisible { applyPanelFrame() }
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        guard panel.isVisible, !panel.inLiveResize, !applyingFrame else { return }
+        savePanelLayout()
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        layout.size = panel.frame.size
+        savePanelLayout()
+    }
+
+    private func savePanelLayout() {
+        layout.topLeft = NSPoint(x: panel.frame.minX, y: panel.frame.maxY)
+        if let data = try? JSONEncoder().encode(layout) {
+            try? data.write(to: layoutURL, options: .atomic)
+        }
     }
 
     private func rowView(for card: Alert) -> NSView {
@@ -734,6 +790,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         title.alignment = .left
         title.cell?.wraps = true
         title.lineBreakMode = .byTruncatingTail
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         title.attributedTitle = NSAttributedString(string: card.title, attributes: [
             .font: NSFont.systemFont(ofSize: 15, weight: .semibold),
             .foregroundColor: NSColor.labelColor
@@ -858,10 +915,9 @@ if arguments.count == 4, ["--open-github-link", "--open-web-link"].contains(argu
     }
 }
 guard arguments.count == 2 else { exit(1) }
-let lockPath = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
-    .appendingPathComponent("panel.lock").path
-let lock = Darwin.open(lockPath, O_RDWR | O_CREAT, S_IRUSR | S_IWUSR)
+let panelFolder = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+let lock = Darwin.open(panelFolder.appendingPathComponent("panel.lock").path, O_RDWR | O_CREAT, S_IRUSR | S_IWUSR)
 guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0, let store = AlertStore(path: arguments[1]) else { exit(1) }
-let controller = Controller(store: store)
+let controller = Controller(store: store, layoutURL: panelFolder.appendingPathComponent("panel-layout.json"))
 application.delegate = controller
 application.run()
