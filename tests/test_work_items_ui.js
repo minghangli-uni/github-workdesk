@@ -26,7 +26,7 @@ function harness(tasks = [], items = [], settings = {}) {
     window:{matchMedia:()=>({matches:false,addEventListener(){}}),location:{origin:'http://127.0.0.1:8765'},scrollTo(){}}, URL,
     localStorage:{getItem:()=>null,setItem(){}}, setTimeout:fn=>{timers.set(++timerId,fn);return timerId;}, clearTimeout:id=>timers.delete(id),
     input:{tasks,contributions:{items,username:'owner'},settings:{focus_orgs:[],...settings},repositories:[...new Set(tasks.map(t=>t.repo))]}});
-  for (const name of ['work-items.js','view-filters.js','contributions.js']) vm.runInContext(read(name), context);
+  for (const name of ['work-items.js','view-filters.js','contributions.js','time-zone.js']) vm.runInContext(read(name), context);
   vm.runInContext(read('app.js').split('\nconst initialView=')[0], context);
   vm.runInContext('state.data=input; this.state=state; this.contributionView=contributionView; restoreViewFilters(input); indexWork(input);', context);
   context.render = () => {};

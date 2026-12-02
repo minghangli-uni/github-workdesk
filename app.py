@@ -28,6 +28,7 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 import uuid
 import webbrowser
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import notifications
 import mac_alerts
 import contributions
@@ -126,6 +127,19 @@ def init_db():
           created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS events_created ON events(created_at DESC);
+        CREATE TABLE IF NOT EXISTS daily_review_requests (
+          username TEXT NOT NULL,
+          task_id TEXT NOT NULL,
+          requests TEXT NOT NULL,
+          PRIMARY KEY(username, task_id)
+        );
+        CREATE TABLE IF NOT EXISTS daily_work_entries (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          timestamp TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN ('todo','doing','done'))
+        );
+        CREATE INDEX IF NOT EXISTS daily_work_entries_timestamp ON daily_work_entries(timestamp);
         CREATE TABLE IF NOT EXISTS sync_runs (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           started_at TEXT NOT NULL,
@@ -152,6 +166,7 @@ def init_db():
             'github_username': DEFAULT_USERNAME,
             'focus_orgs': DEFAULT_ORGS,
             'lookback_days': 365,
+            'workspace_timezone': '',
             'theme': 'system',
             'theme_configured': False,
             'view_filters': {},
@@ -412,10 +427,17 @@ def sync_github(client=None):
                     review_complete = False
                 if role == 'assigned':
                     assigned_complete = False
+        with db_conn() as con:
+            open_prs = [dict(row) for row in con.execute(
+                """SELECT id,repo,role_author,role_review FROM tasks
+                   WHERE source='github' AND kind='pr' AND github_state='open' AND is_draft=0
+                   AND (role_author=1 OR role_review=1)"""
+            ) if row['role_author'] or row['id'] in review_ids]
+        daily_warnings = sync_daily_review_requests(client, username, open_prs)
         SYNC_STATE['message'] = 'Finding your contributions and checking commit evidence'
         contribution_report = contributions.sync(db_conn, client, profile, opts, since)
         errors.extend('Contributions: ' + error for error in contribution_report['errors'])
-        warnings = contribution_report['warnings']
+        warnings = [*contribution_report['warnings'], *daily_warnings]
         with db_conn() as con:
             old = con.execute("SELECT * FROM tasks WHERE source='github' AND (role_review=1 OR role_assigned=1)").fetchall()
             for task in old:
@@ -699,6 +721,146 @@ def dashboard(filters):
                 'storage': BACKUPS.info() if HOSTED_TOKEN_PROVIDER is None else None}
 
 
+def daily_work_day(value):
+    if not isinstance(value, str):
+        raise ValueError('Choose a report date.')
+    try:
+        day = date.fromisoformat(value)
+    except ValueError:
+        raise ValueError('Choose a valid report date.') from None
+    if day.isoformat() != value:
+        raise ValueError('Use YYYY-MM-DD for the report date.')
+    return value
+
+
+def review_request_identity(user, team):
+    if user and user.get('login'):
+        return ('user', str(user.get('id') or user['login'].lower()))
+    if team and team.get('slug'):
+        return ('team', str(team.get('id') or team['slug'].lower()))
+    return None
+
+
+def github_pages(client, route):
+    for page in range(1, 6):
+        batch = client.get(route, {'page': page, 'per_page': 100})
+        if not isinstance(batch, list):
+            raise ValueError('Unexpected GitHub list response.')
+        yield from batch
+        if len(batch) < 100:
+            return
+    raise ValueError('GitHub list exceeded the Daily Work page limit.')
+
+
+def sync_daily_review_requests(client, username, tasks):
+    teams = None
+    saved = []
+    unavailable = 0
+    for task in tasks:
+        repo = task['repo']
+        number = task['id'].rsplit('#', 1)[-1]
+        if not contributions.REPO.fullmatch(repo) or not number.isascii() or not number.isdigit():
+            continue
+        try:
+            pr = client.get(f'/repos/{repo}/pulls/{number}')
+            reviewers = {review_request_identity(user, None): user['login']
+                         for user in pr.get('requested_reviewers', []) if user.get('login')
+                         and (task['role_author'] or user['login'].lower() == username.lower())}
+            requested_teams = [team for team in pr.get('requested_teams', []) if team.get('slug')]
+            if requested_teams and not task['role_author']:
+                if teams is None:
+                    teams = set()
+                    try:
+                        teams = {review_request_identity(None, team) for team in github_pages(client, '/user/teams')}
+                    except (ValueError, RuntimeError):
+                        unavailable += 1
+                requested_teams = [team for team in requested_teams if review_request_identity(None, team) in teams]
+            for team in requested_teams:
+                reviewers[review_request_identity(None, team)] = repo.split('/')[0] + '/' + team['slug']
+            requests = {}
+            if reviewers:
+                for event in github_pages(client, f'/repos/{repo}/issues/{number}/events'):
+                    if event.get('event') not in ('review_requested', 'review_request_removed'):
+                        continue
+                    target = review_request_identity(event.get('requested_reviewer'), event.get('requested_team'))
+                    timestamp = event.get('created_at')
+                    if target in reviewers and timestamp and (
+                        target not in requests or timestamp >= requests[target]['timestamp']
+                    ):
+                        requests[target] = {'name': reviewers[target], 'timestamp': timestamp,
+                                            'active': event['event'] == 'review_requested'}
+                if len(requests) < len(reviewers) or any(not event['active'] for event in requests.values()):
+                    unavailable += 1
+            active = [{k: value for k, value in request.items() if k != 'active'}
+                      for request in requests.values() if request['active']]
+            saved.append((username.lower(), task['id'], json.dumps(active)))
+        except (ValueError, RuntimeError):
+            unavailable += 1
+    if saved:
+        with db_conn() as con:
+            con.executemany(
+                """INSERT INTO daily_review_requests(username,task_id,requests) VALUES (?,?,?)
+                   ON CONFLICT(username,task_id) DO UPDATE SET requests=excluded.requests""",
+                saved,
+            )
+    return ['Some Daily Work review request dates could not be verified.'] if unavailable else []
+
+
+def daily_work_snapshot(start, end):
+    start, end = map(daily_work_day, (start, end))
+    if start > end:
+        raise ValueError('The range start must be on or before the end.')
+    with db_conn() as con:
+        username = contributions.account(con)
+        requests = con.execute('SELECT task_id,requests FROM daily_review_requests WHERE username=?', (username,))
+        entries = con.execute(
+            """SELECT * FROM daily_work_entries
+               WHERE timestamp>=date(?, '-1 day') AND timestamp<date(?, '+2 days')
+               ORDER BY timestamp,id""",
+            (start, end),
+        )
+        return {'username': username, 'review_requests': {row['task_id']: json.loads(row['requests']) for row in requests},
+                'entries': [dict(row) for row in entries]}
+
+
+def save_daily_work_status(payload):
+    item_id, status = payload.get('id'), payload.get('status')
+    if not isinstance(item_id, str) or not item_id.startswith('manual:') or status not in ('todo', 'doing', 'done'):
+        raise ValueError('Choose a valid Daily Work status.')
+    with db_conn() as con:
+        updated = con.execute('UPDATE daily_work_entries SET status=? WHERE id=?', (status, item_id))
+        if updated.rowcount != 1:
+            raise KeyError('Daily Work item not found.')
+    return {'ok': True}
+
+
+def save_daily_work_entry(payload):
+    title = payload.get('title')
+    timestamp = payload.get('timestamp')
+    if not isinstance(title, str) or not 1 <= len(title.strip()) <= 300:
+        raise ValueError('Enter a title of 1 to 300 characters.')
+    if not isinstance(timestamp, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z', timestamp):
+        raise ValueError('Choose a date and time.')
+    try:
+        datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
+    except ValueError:
+        raise ValueError('Choose a valid date and time.') from None
+    item_id = payload.get('id')
+    with db_conn() as con:
+        if item_id is None:
+            item_id = 'manual:' + uuid.uuid4().hex
+            con.execute('INSERT INTO daily_work_entries(id,title,timestamp) VALUES (?,?,?)',
+                        (item_id, title.strip(), timestamp))
+        else:
+            if not isinstance(item_id, str):
+                raise ValueError('Invalid Daily Work item.')
+            updated = con.execute('UPDATE daily_work_entries SET title=?,timestamp=? WHERE id=?',
+                                  (title.strip(), timestamp, item_id))
+            if updated.rowcount != 1:
+                raise KeyError('Daily Work item not found.')
+        return dict(con.execute('SELECT * FROM daily_work_entries WHERE id=?', (item_id,)).fetchone())
+
+
 class WorkdeskAPI:
     local_storage = False
     server_version = 'GitHub-Workdesk/1.0'
@@ -761,6 +923,10 @@ class WorkdeskAPI:
                 return self.serve_static('local-data.js', 'text/javascript; charset=utf-8')
             if uri.path == '/static/contributions.js':
                 return self.serve_static('contributions.js', 'text/javascript; charset=utf-8')
+            if uri.path == '/static/daily-work.js':
+                return self.serve_static('daily-work.js', 'text/javascript; charset=utf-8')
+            if uri.path == '/static/time-zone.js':
+                return self.serve_static('time-zone.js', 'text/javascript; charset=utf-8')
             if uri.path == '/static/app.js':
                 return self.serve_static('app.js', 'text/javascript; charset=utf-8')
             if uri.path == '/static/styles.css':
@@ -776,6 +942,9 @@ class WorkdeskAPI:
                 return self.send_json(dashboard(parse_qs(uri.query)))
             if uri.path == '/api/notifications':
                 return self.send_json(NOTIFICATIONS.snapshot())
+            if uri.path == '/api/daily-work':
+                query = parse_qs(uri.query)
+                return self.send_json(daily_work_snapshot(*(query.get(key, [None])[0] for key in ('start', 'end'))))
             if uri.path == '/api/health':
                 return self.send_json({'ok': True, 'timestamp': utcnow()})
             if uri.path == '/api/export':
@@ -847,6 +1016,11 @@ class WorkdeskAPI:
                         print('GitHub sync failed:', exc, file=sys.stderr)
                 threading.Thread(target=work, daemon=True).start()
                 return self.send_json({'started': True}, 202)
+            if uri.path in ('/api/daily-work/status', '/api/daily-work/entries'):
+                if not isinstance(p, dict):
+                    raise ValueError('Expected a Daily Work item.')
+                save = save_daily_work_status if uri.path.endswith('/status') else save_daily_work_entry
+                return self.send_json(save(p))
             if uri.path == '/api/contributions':
                 with db_conn() as con:
                     contributions.update(con, p)
@@ -869,6 +1043,17 @@ class WorkdeskAPI:
                     if 'view_filters' in p:
                         saved = view_filters.validate_saved(p['view_filters'])
                         con.execute("UPDATE settings SET value=? WHERE key='view_filters'", (json.dumps(saved),))
+                    if 'workspace_timezone' in p:
+                        zone = p['workspace_timezone']
+                        if not isinstance(zone, str) or (zone and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_+/-]{0,95}', zone)):
+                            raise ValueError('Choose a valid time zone.')
+                        if zone:
+                            try:
+                                ZoneInfo(zone)
+                            except (ZoneInfoNotFoundError, ValueError):
+                                if sys.platform != 'win32':
+                                    raise ValueError('Choose a valid time zone.') from None
+                        con.execute("UPDATE settings SET value=? WHERE key='workspace_timezone'", (json.dumps(zone),))
                     if 'theme' in p:
                         theme = p['theme']
                         if not isinstance(theme, str) or theme not in THEMES:

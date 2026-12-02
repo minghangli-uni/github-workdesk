@@ -1,0 +1,313 @@
+'use strict';
+
+const DAILY_STATES = {todo: [' ', 'Not started'], doing: ['-', 'In progress'], done: ['x', 'Done']};
+const DAILY_RANGE_FIELDS = ['start-date', 'end-date', 'start-time', 'end-time'];
+const dailyView = {range: null, key: '', load: 0, saved: null, error: '', pending: new Set(), editing: null};
+
+function dailyGitHubItem(value) {
+  const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(issues|pull)\/(\d+)\/?(?:#(pullrequestreview-\d+))?$/i.exec(value || '');
+  if (!match) return null;
+  const [, repo, route, number, anchor] = match;
+  const base = `https://github.com/${repo}/${route}/${number}`;
+  return {key:base.toLowerCase(), link:anchor ? base + '#' + anchor : base, repo, number};
+}
+
+function dailyContains(range, local) {
+  return local && local.day >= range.start && local.day <= range.end &&
+    local.time.slice(0, 5) >= range.from && local.time.slice(0, 5) <= range.to;
+}
+
+function dailyWorkReport(data, range, saved, now = new Date()) {
+  const zone = workspaceTimeZone(data.settings);
+  const today = workspaceTimeParts(now, zone).day;
+  const selected = range || {start:today, end:today, from:'07:00', to:'19:00'};
+  const username = data.contributions?.username || '';
+  const lastAccount = (data.settings.last_synced_user || '').toLowerCase();
+  const tasks = username && username === lastAccount ? data.tasks.filter(task => task.source === 'github') : [];
+  const work = new Map();
+  const underReview = [];
+  const toReview = [];
+
+  function inRange(timestamp) {
+    const local = workspaceTimeParts(timestamp, zone);
+    return dailyContains(selected, local) && +new Date(timestamp) <= +now ? local : null;
+  }
+
+  function record(kind, item, page, timestamp, description, status = 'done') {
+    const local = inRange(timestamp);
+    if (!local) return;
+    const entry = {id:kind + ':' + page.key, day:local.day, title:item.title, ...page,
+      timestamp, time:local.time.slice(0, 5), description, status};
+    const key = dailyItemKey(entry);
+    if (!work.has(key) || +new Date(work.get(key).timestamp) < +new Date(timestamp)) work.set(key, entry);
+  }
+
+  for (const task of tasks) {
+    const page = dailyGitHubItem(task.url);
+    if (!page) continue;
+    const isPR = task.kind === 'pr';
+    if (task.role_author) {
+      const status = task.github_state === 'open' ? (isPR ? 'doing' : 'todo') : 'done';
+      const description = isPR ? (task.is_draft ? 'Draft PR' : 'Opened PR') : 'Opened issue';
+      record('work', task, page, task.created_at, description, status);
+      if (isPR && task.github_state === 'merged') record('work', task, page, task.closed_at, 'Merged');
+      if (isPR && task.github_state === 'closed') record('work', task, page, task.closed_at, 'Closed without merge');
+      if (isPR && task.github_state === 'closed_unknown') record('work', task, page, task.closed_at, 'PR closed');
+    }
+    if (!isPR && (task.role_author || task.role_assigned) && task.github_state === 'closed') {
+      record('work', task, page, task.closed_at, 'Issue closed');
+    }
+    if (!isPR || task.github_state !== 'open' || task.is_draft) continue;
+    const currentRequests = saved?.review_requests?.[task.id] || [];
+    const requests = currentRequests.filter(request => inRange(request.timestamp));
+    if (!requests.length) continue;
+    const latest = requests.reduce((a,b) => a.timestamp > b.timestamp ? a : b);
+    const local = inRange(latest.timestamp);
+    const item = {day:local.day, title:task.title, ...page, timestamp:latest.timestamp, time:local.time.slice(0,5)};
+    if (task.role_author) {
+      const reviewers = [...new Set(currentRequests.map(request => request.name))].sort();
+      underReview.push({...item, id:'under-review:' + page.key, description:'Waiting review', status:'doing', reviewers});
+    } else if (task.role_review) {
+      toReview.push({...item, id:'to-review:' + page.key, description:'', status:'todo'});
+    }
+  }
+
+  for (const item of data.contributions?.items || []) {
+    const page = dailyGitHubItem(item.url);
+    if (!page || item.kind !== 'pr') continue;
+    for (const evidence of item.evidence || []) {
+      if (evidence.type === 'author') {
+        const status = item.state === 'open' ? 'doing' : 'done';
+        record('work', item, page, evidence.date, item.status === 'Draft' ? 'Draft PR' : 'Opened PR', status);
+      } else if (evidence.type === 'review') {
+        const review = dailyGitHubItem(evidence.url);
+        if (review?.key === page.key) record('reviewed', item, review, evidence.date, 'Review');
+      }
+    }
+  }
+  for (const entry of saved?.entries || []) {
+    const local = workspaceTimeParts(entry.timestamp, zone);
+    if (!dailyContains(selected, local)) continue;
+    const item = {...entry, day:local.day, time:local.time.slice(0, 5), description:'', manual:true};
+    work.set(dailyItemKey(item), item);
+  }
+
+  const byTime = (a,b) => +new Date(a.timestamp) - +new Date(b.timestamp) || a.id.localeCompare(b.id);
+  const sections = [
+    {title:selected.start === today && selected.end === today ? "Today's Work" : 'Work in This Range',
+     empty:'No activity or manual items in this range.', items:[...work.values()].sort(byTime)},
+    {title:'Under Review', empty:'No pending requests on your PRs in this range.', items:underReview.sort(byTime)},
+    {title:'To Review', empty:'No pending requests for you in this range.', items:toReview.sort(byTime)},
+  ];
+  return {...selected, today, username, zone, sections};
+}
+
+function dailyItemKey(item) {
+  return `${item.day}:${item.id}`;
+}
+
+function dailyFilteredSections(report, filter) {
+  return report.sections.map(section => {
+    const items = section.items.filter(item =>
+      filter === 'all' || item.status === filter || (filter === 'outstanding' && item.status !== 'done'));
+    return {...section, items, empty:section.items.length ? 'No items with this status.' : section.empty};
+  });
+}
+
+function dailyDateLabel(report) {
+  return report.start === report.end ? report.start : `${report.start} – ${report.end}`;
+}
+
+function markdownText(value) {
+  return value.replace(/\s+/g, ' ').replace(/[\\[\]*_~`<>]/g, '\\$&');
+}
+
+function dailyWorkMarkdown(report, sections) {
+  const markdown = [`## ${dailyDateLabel(report)}\n${report.from}–${report.to} · ${report.zone}`];
+  for (const {title, empty, items} of sections) {
+    const rows = items.map(item => {
+      const [symbol] = DAILY_STATES[item.status];
+      const title = markdownText(item.title || 'Untitled');
+      const task = item.link ? `[${title}](${item.link})` : title;
+      const prefix = markdownText(item.repo || 'Personal');
+      const when = item.manual ? `${report.start === report.end ? '' : item.day + ' '}${item.time}` : '';
+      const reviewers = item.reviewers?.length ? 'Reviewers: ' + item.reviewers.map(markdownText).join(', ') : '';
+      return `- [${symbol}] ${[prefix, task, item.description, when, reviewers].filter(Boolean).join(' — ')}`;
+    });
+    markdown.push(`### ${title}\n\n${rows.join('\n') || empty}`);
+  }
+  return markdown.join('\n\n') + '\n';
+}
+
+async function fetchDailyWork(report, load) {
+  try {
+    const result = await request('/api/daily-work?' + new URLSearchParams({start:report.start, end:report.end}));
+    if (dailyView.load !== load) return;
+    if (result.username !== report.username) throw Error('The GitHub account changed. Refresh Workdesk.');
+    dailyView.saved = result;
+  } catch (error) {
+    if (dailyView.load !== load) return;
+    dailyView.error = error.message;
+  }
+  renderDailyWork();
+}
+
+function renderDailyWork() {
+  if (state.view !== 'daily-work' || !state.data) return;
+  const last = state.data.runs.find(run => run.finished_at && ['success', 'limited', 'partial'].includes(run.status));
+  const report = dailyWorkReport(state.data, dailyView.range, dailyView.saved);
+  const key = [report.username, report.start, report.end, report.today, report.zone, last?.finished_at].join(':');
+  if (dailyView.key !== key) {
+    dailyView.key = key;
+    dailyView.saved = null;
+    dailyView.error = '';
+    fetchDailyWork(report, ++dailyView.load);
+    return renderDailyWork();
+  }
+  dailyView.report = report;
+  const filter = $('daily-status-filter').value || 'all';
+  const sections = dailyFilteredSections(report, filter);
+  const values = [report.start, report.end, report.from, report.to];
+  DAILY_RANGE_FIELDS.forEach((field, index) => { $('daily-' + field).value = values[index]; });
+  $('daily-today').classList.toggle('hidden', !dailyView.range);
+  $('daily-dateline').textContent = dailyDateLabel(report);
+  $('daily-window').textContent = `Daily hours · ${report.zone}`;
+  if (!$('daily-entry-time').value) $('daily-entry-time').value = report.start + 'T' + report.from;
+
+  const synced = last && workspaceTimeParts(last.finished_at, report.zone);
+  const source = synced ? `GitHub synced ${synced.day} at ${synced.time.slice(0,5)}.`
+    : 'Use Sync GitHub to refresh the GitHub activity.';
+  $('daily-status').textContent = dailyView.error ? 'Couldn’t load saved Daily Work. ' + dailyView.error
+    : source + (last?.warnings?.some(warning => warning.startsWith('Some Daily Work'))
+      ? ' Some review request dates could not be verified.' : '');
+  $('daily-entry-save').disabled = !dailyView.saved;
+  $('daily-checklist').innerHTML = sections.map(({title, empty, items}) => `<section class="daily-section">
+    <h3>${esc(title)}</h3>
+    ${items.length ? `<ul>${items.map(item => {
+      const [symbol, stateLabel] = DAILY_STATES[item.status];
+      const id = dailyItemKey(item);
+      const title = esc(item.title || 'Untitled');
+      const name = item.link ? `<a href="${esc(item.link)}" target="_blank" rel="noopener noreferrer">${title}</a>` : `<strong>${title}</strong>`;
+      const marker = `[${symbol === ' ' ? '&nbsp;' : symbol}]`;
+      const indicator = item.manual
+        ? `<button class="daily-marker" data-daily-status="${esc(id)}" type="button"
+             aria-label="${title}: ${stateLabel}. Click to change status."${dailyView.pending.has(id) ? ' disabled' : ''}>${marker}</button>`
+        : `<span class="daily-marker" aria-label="${stateLabel}">${marker}</span>`;
+      const when = item.time ? [report.start === report.end ? null : item.day, item.time].filter(Boolean).join(' ') : '';
+      const reviewers = item.reviewers?.length ? 'Reviewers: ' + item.reviewers.join(', ') : '';
+      return `<li>${indicator}<div class="daily-item">
+        <div class="daily-repo">${esc(item.repo ? item.repo + ' #' + item.number : 'Personal')}</div>
+        ${name}<div class="daily-meta">${esc([when,item.description,reviewers].filter(Boolean).join(' · '))}</div>
+        ${item.manual ? `<button class="text-button" data-daily-edit="${esc(id)}" type="button">Edit</button>` : ''}</div></li>`;
+    }).join('')}</ul>` : `<p class="daily-meta">${esc(empty)}</p>`}
+  </section>`).join('');
+  $('daily-raw').value = dailyWorkMarkdown(report, sections);
+}
+
+function dateTimeInWorkspace(wallTime, zone) {
+  const naive = Date.parse(wallTime + ':00Z');
+  if (!Number.isFinite(naive)) throw Error('Choose a valid date and time.');
+  const candidates = [naive - 86400000, naive, naive + 86400000].map(sample => {
+    const local = workspaceTimeParts(sample, zone);
+    const offset = Date.parse(local.day + 'T' + local.time + 'Z') - sample;
+    return naive - offset;
+  }).filter(value => {
+    const local = workspaceTimeParts(value, zone);
+    return local.day + 'T' + local.time.slice(0,5) === wallTime;
+  });
+  if (!candidates.length) throw Error(`This time does not exist in ${zone}. Choose another time.`);
+  return new Date(Math.min(...candidates)).toISOString().slice(0, 19) + 'Z';
+}
+
+function findDailyItem(id) {
+  return dailyView.report.sections.flatMap(section => section.items).find(item => dailyItemKey(item) === id);
+}
+
+async function cycleDailyStatus(button) {
+  const id = button.dataset.dailyStatus;
+  const item = findDailyItem(id);
+  if (!item?.manual || dailyView.pending.has(id)) return;
+  const status = {todo:'doing', doing:'done', done:'todo'}[item.status];
+  dailyView.pending.add(id);
+  button.disabled = true;
+  try {
+    await request('/api/daily-work/status', {method:'POST', body:JSON.stringify({id:item.id,status})});
+    const entry = dailyView.saved?.entries.find(entry => entry.id === item.id);
+    if (entry) entry.status = status;
+  } catch (error) {
+    toast('Couldn’t save the Daily Work status. ' + error.message, true);
+  } finally {
+    dailyView.pending.delete(id);
+    renderDailyWork();
+  }
+}
+
+function editDailyEntry(item) {
+  dailyView.editing = item?.id || null;
+  $('daily-entry-title').value = item?.title || '';
+  $('daily-entry-time').value = item ? item.day + 'T' + item.time : dailyView.report.start + 'T' + dailyView.report.from;
+  $('daily-entry-save').textContent = item ? 'Save item' : 'Add item';
+  $('daily-entry-cancel').classList.toggle('hidden', !item);
+  if (item) {
+    $('daily-entry-details').open = true;
+    $('daily-entry-title').focus();
+  }
+}
+
+async function saveDailyEntry(event) {
+  event.preventDefault();
+  const load = dailyView.load;
+  const {zone} = dailyView.report;
+  $('daily-entry-save').disabled = true;
+  try {
+    const timestamp = dateTimeInWorkspace($('daily-entry-time').value, zone);
+    const entry = await request('/api/daily-work/entries', {method:'POST', body:JSON.stringify({
+      id:dailyView.editing, title:$('daily-entry-title').value, timestamp,
+    })});
+    if (dailyView.load === load && dailyView.saved) {
+      dailyView.saved.entries = [...dailyView.saved.entries.filter(item => item.id !== entry.id), entry];
+    }
+    editDailyEntry(null);
+    $('daily-entry-details').open = false;
+    const visible = dailyContains(dailyView.report, workspaceTimeParts(entry.timestamp, dailyView.report.zone));
+    toast(visible ? 'Daily Work item saved' : 'Item saved outside the selected time range');
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    renderDailyWork();
+  }
+}
+
+function bindDailyWork() {
+  for (const field of DAILY_RANGE_FIELDS) $('daily-' + field).onchange = () => {
+    let [start,end,from,to] = DAILY_RANGE_FIELDS.map(field => $('daily-' + field).value);
+    if (!start || !end || !from || !to) return;
+    if (start > end && field === 'start-date') end = start;
+    if (start > end && field === 'end-date') start = end;
+    if (from > to) {
+      $('daily-status').textContent = 'Choose a daily end time at or after the start time.';
+      return;
+    }
+    dailyView.range = {start,end,from,to};
+    renderDailyWork();
+  };
+  $('daily-today').onclick = () => { dailyView.range = null; renderDailyWork(); };
+  $('daily-status-filter').onchange = renderDailyWork;
+  $('daily-checklist').onclick = event => {
+    const {dailyEdit, dailyStatus} = event.target.dataset;
+    if (dailyEdit) editDailyEntry(findDailyItem(dailyEdit));
+    if (dailyStatus) cycleDailyStatus(event.target);
+  };
+  $('daily-entry-form').onsubmit = saveDailyEntry;
+  $('daily-entry-cancel').onclick = () => editDailyEntry(null);
+  $('daily-copy').onclick = async () => {
+    const raw = $('daily-raw');
+    try {
+      await navigator.clipboard.writeText(raw.value);
+      toast('Markdown copied');
+    } catch (_) {
+      raw.select();
+      toast('Markdown selected. Copy it with your keyboard.');
+    }
+  };
+}

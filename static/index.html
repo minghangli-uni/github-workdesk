@@ -19,6 +19,7 @@
       <div class="nav-label">WORKSPACE</div>
       <nav aria-label="Main navigation" id="nav">
         <button class="nav-item active" data-view="overview"><span class="nav-icon">▦</span> Overview <span class="nav-count" id="nav-overview"></span></button>
+        <button class="nav-item" data-view="daily-work"><span class="nav-icon" aria-hidden="true">◷</span> Daily Work</button>
         <button class="nav-item" data-view="notifications"><span class="nav-icon">🔔</span> Notifications <span class="nav-count highlight" id="nav-notifications">0</span></button>
         <button class="nav-item" data-view="reviews"><span class="nav-icon">◎</span> My reviews <span class="nav-count highlight" id="nav-reviews">0</span></button>
         <button class="nav-item" data-view="prs"><span class="nav-icon">⑂</span> My pull requests <span class="nav-count" id="nav-prs"></span></button>
@@ -94,6 +95,46 @@
           <div id="contributions-list"></div><div class="table-bottom"><span id="contribution-result-count"></span><button class="text-button hidden" id="contribution-more">Show more ↓</button></div>
           <p class="settings-note" id="contribution-storage-note">Following a PR sends new activity to your notification inbox while automatic notification checks are enabled. Private notes and follow preferences stay local.</p>
         </section>
+        <section id="daily-work-panel" class="panel hidden" aria-label="Daily Work">
+          <div class="daily-toolbar">
+            <div>
+              <h2 id="daily-dateline"></h2>
+              <p id="daily-window" class="daily-window"></p>
+            </div>
+            <button class="button button-quiet hidden" id="daily-today" type="button">Today</button>
+          </div>
+          <div class="daily-range">
+            <label>Start date<input id="daily-start-date" type="date"></label>
+            <label>End date<input id="daily-end-date" type="date"></label>
+            <label>From time<input id="daily-start-time" type="time" value="07:00" required></label>
+            <label>To time<input id="daily-end-time" type="time" value="19:00" required></label>
+            <label>Status<select id="daily-status-filter">
+              <option value="all">All statuses</option>
+              <option value="done">Done</option>
+              <option value="outstanding">Outstanding</option>
+            </select></label>
+          </div>
+          <p class="settings-note" id="daily-status" role="status"></p>
+          <details class="daily-add" id="daily-entry-details">
+            <summary>Add Work Item</summary>
+            <form id="daily-entry-form">
+              <label>Title<input id="daily-entry-title" type="text" maxlength="300" required></label>
+              <label>Date and time<input id="daily-entry-time" type="datetime-local" required></label>
+              <button id="daily-entry-save" class="button button-primary" type="submit">Add item</button>
+              <button id="daily-entry-cancel" class="button button-quiet hidden" type="button">Cancel edit</button>
+            </form>
+          </details>
+          <div class="daily-layout">
+            <div id="daily-checklist" class="daily-checklist"></div>
+            <div class="daily-markdown">
+              <div class="daily-markdown-heading">
+                <label for="daily-raw">Raw Markdown</label>
+                <button class="button button-outline" id="daily-copy" type="button">Copy Markdown</button>
+              </div>
+              <textarea id="daily-raw" readonly spellcheck="false"></textarea>
+            </div>
+          </div>
+        </section>
         <section id="notifications-panel" class="panel hidden" aria-labelledby="inbox-title">
           <div class="panel-title-row"><div><div class="eyebrow">GITHUB UPDATES</div><h2 id="inbox-title">Notification inbox</h2></div><div class="button-row"><button class="button button-outline hidden" id="check-github-notifications" type="button">Check GitHub notifications</button><button class="button button-quiet" id="notifications-read-all">Mark displayed as read</button></div></div>
           <p class="settings-note" id="notification-status" role="status">Starting notification checks…</p>
@@ -132,7 +173,7 @@
             <p class="settings-note" id="notification-delivery-note"></p>
             <p class="settings-note hidden" id="notification-window-error" role="status"></p>
             <p class="settings-note" id="notification-local-note">GitHub may require a longer check interval. Background checks use your <code>gh auth login</code> credentials.</p>
-          </div><div class="panel settings-card"><div class="eyebrow">APPEARANCE</div><h2>Theme</h2><p>Choose a familiar developer palette. Your preference is saved with your Workdesk data and included in backups.</p><label>Colour theme<select id="theme-select"><option value="system">Follow system</option><option value="github-light">GitHub Light</option><option value="github-dark">GitHub Dark</option><option value="linear-dark">Linear-inspired Dark</option><option value="catppuccin-mocha">Catppuccin Mocha</option><option value="nord">Nord</option><option value="dracula">Dracula</option></select></label><div class="theme-swatches" aria-hidden="true"><span></span><span></span><span></span><span></span></div></div><div class="panel settings-card" id="local-reminder-card"><div class="eyebrow">AUTOMATION</div><h2>Daily reminder</h2><p>On macOS, a LaunchAgent can refresh your work every day and show a desktop alert, even if this webpage isn't open (while logged in).</p><label>Daily time (your computer's timezone)<input type="time" id="reminder-time" value="09:00" /></label><div class="button-row"><button class="button button-primary" id="reminder-install">Enable daily sync</button><button class="button button-quiet" id="reminder-remove">Disable</button></div><div class="settings-note" id="reminder-status"></div></div><div class="panel settings-card"><div class="eyebrow" id="backup-eyebrow">LOCAL DATA</div><h2 id="backup-heading">Saved on this computer</h2><p id="backup-description">Tasks, GitHub snapshots, notes, and historical events are stored in SQLite. Export anytime; no application data is sent to a Workdesk server.</p><div class="backup-path" id="database-path"></div><div id="local-save-controls"><div class="button-row"><button class="button button-primary" id="local-backup-button">Save backup on this computer</button><button class="button button-outline" id="local-folder-button">Open data folder</button></div><p class="settings-note" id="local-backup-status" role="status"></p><p class="settings-note">Automatic backups run once a day while Workdesk or its background checks run. The latest 7 automatic copies are kept; manual copies are kept until you delete them.</p><div class="backup-path" id="local-backup-directory"></div><p class="settings-note">Backups include the whole Workdesk database, including notes and saved settings. Unfinished edits, GitHub credentials and macOS background schedules are not included.</p></div><div class="button-row"><a class="button button-outline" href="/api/backup" download>↓ SQLite backup</a><a class="button button-quiet" href="/api/export" download>↓ JSON export</a></div></div></div>
+          </div><div class="panel settings-card"><div class="eyebrow">APPEARANCE</div><h2>Theme</h2><p>Choose a familiar developer palette. Your preference is saved with your Workdesk data and included in backups.</p><label>Time zone<select id="workspace-time-zone"></select></label><label>Colour theme<select id="theme-select"><option value="system">Follow system</option><option value="github-light">GitHub Light</option><option value="github-dark">GitHub Dark</option><option value="linear-dark">Linear-inspired Dark</option><option value="catppuccin-mocha">Catppuccin Mocha</option><option value="nord">Nord</option><option value="dracula">Dracula</option></select></label><div class="theme-swatches" aria-hidden="true"><span></span><span></span><span></span><span></span></div></div><div class="panel settings-card" id="local-reminder-card"><div class="eyebrow">AUTOMATION</div><h2>Daily reminder</h2><p>On macOS, a LaunchAgent can refresh your work every day and show a desktop alert, even if this webpage isn't open (while logged in).</p><label>Daily time (your computer's timezone)<input type="time" id="reminder-time" value="09:00" /></label><div class="button-row"><button class="button button-primary" id="reminder-install">Enable daily sync</button><button class="button button-quiet" id="reminder-remove">Disable</button></div><div class="settings-note" id="reminder-status"></div></div><div class="panel settings-card"><div class="eyebrow" id="backup-eyebrow">LOCAL DATA</div><h2 id="backup-heading">Saved on this computer</h2><p id="backup-description">Tasks, GitHub snapshots, notes, and historical events are stored in SQLite. Export anytime; no application data is sent to a Workdesk server.</p><div class="backup-path" id="database-path"></div><div id="local-save-controls"><div class="button-row"><button class="button button-primary" id="local-backup-button">Save backup on this computer</button><button class="button button-outline" id="local-folder-button">Open data folder</button></div><p class="settings-note" id="local-backup-status" role="status"></p><p class="settings-note">Automatic backups run once a day while Workdesk or its background checks run. The latest 7 automatic copies are kept; manual copies are kept until you delete them.</p><div class="backup-path" id="local-backup-directory"></div><p class="settings-note">Backups include the whole Workdesk database, including notes and saved settings. Unfinished edits, GitHub credentials and macOS background schedules are not included.</p></div><div class="button-row"><a class="button button-outline" href="/api/backup" download>↓ SQLite backup</a><a class="button button-quiet" href="/api/export" download>↓ JSON export</a></div></div></div>
         </section>
         <footer class="footer">GITHUB WORKDESK <span>•</span> LOCAL-FIRST & OPEN SOURCE <span>•</span> LAST VIEWED <span id="footer-date"></span></footer>
       </div>
@@ -144,9 +185,11 @@
   <script src="/static/work-items.js" defer></script>
   <script src="/static/view-filters.js" defer></script>
   <script src="/static/contributions.js" defer></script>
+  <script src="/static/daily-work.js" defer></script>
   <script src="/static/mobile.js" defer></script>
   <script src="/static/local-data.js" defer></script>
   <script src="/static/phone-access.js" defer></script>
+  <script src="/static/time-zone.js" defer></script>
   <script src="/static/app.js" defer></script>
 </body>
 </html>

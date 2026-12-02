@@ -61,6 +61,43 @@ class TestWorkdesk(unittest.TestCase):
             self.assertEqual(row['github_state'],'merged')
             self.assertEqual(app.summary_counts(con)['completed'],1)
 
+    def test_daily_work_joins_current_reviewers_to_actual_request_dates(self):
+        class Client:
+            def get(self, route, params=None):
+                if route.endswith('/pulls/1'):
+                    return {'requested_reviewers': [{'id': 1, 'login': 'first-reviewer'}, {'id': 2, 'login': 're-requested'}]}
+                if route.endswith('/pulls/2'):
+                    return {'requested_teams': [{'id': 10, 'slug': 'mine'}, {'id': 11, 'slug': 'another-team'}]}
+                if route == '/user/teams':
+                    return [{'id': 10, 'slug': 'mine'}]
+                def event(verb, timestamp, target):
+                    return {'event': verb, 'created_at': timestamp, **target}
+                if route.endswith('/issues/1/events'):
+                    return [
+                        event('review_requested', '2026-11-01T03:00:00Z', {'requested_reviewer': {'id': 1, 'login': 'first-reviewer'}}),
+                        event('review_requested', '2026-11-01T05:00:00Z', {'requested_reviewer': {'id': 2, 'login': 're-requested'}}),
+                        event('review_request_removed', '2026-11-02T05:00:00Z', {'requested_reviewer': {'id': 2, 'login': 're-requested'}}),
+                        event('review_requested', '2026-12-02T02:00:00Z', {'requested_reviewer': {'id': 2, 'login': 're-requested'}}),
+                    ]
+                if route.endswith('/issues/2/events'):
+                    return [
+                        event('review_requested', '2026-12-02T01:00:00Z', {'requested_team': {'id': 10, 'slug': 'mine'}}),
+                        event('review_requested', '2026-12-02T02:00:00Z', {'requested_team': {'id': 11, 'slug': 'another-team'}}),
+                    ]
+                raise AssertionError(route)
+
+        with app.db_conn() as con:
+            con.execute('INSERT INTO settings(key,value) VALUES (?,?)', ('last_synced_user', json.dumps('sample-user')))
+        candidates = [{'id':'gh:example/demo#1','repo':'example/demo','role_author':True},
+                      {'id':'gh:example/demo#2','repo':'example/demo','role_author':False}]
+        self.assertEqual(app.sync_daily_review_requests(Client(), 'sample-user', candidates), [])
+        requests = app.daily_work_snapshot('2026-12-02', '2026-12-02')['review_requests']
+        self.assertEqual(requests['gh:example/demo#1'], [
+            {'name':'first-reviewer','timestamp':'2026-11-01T03:00:00Z'},
+            {'name':'re-requested','timestamp':'2026-12-02T02:00:00Z'},
+        ])
+        self.assertEqual(requests['gh:example/demo#2'], [{'name':'example/mine','timestamp':'2026-12-02T01:00:00Z'}])
+
     def test_multiple_roles_and_review_removed_historical(self):
         data = {'id':'gh:someorg/repo#10','kind':'pr','title':'Review',
                 'description':'','repo':'someorg/repo','url':'https://github.com/someorg/repo/pull/10',
@@ -114,6 +151,8 @@ class TestWorkdesk(unittest.TestCase):
         class Client:
             def get(self, route, params=None):
                 if route == '/user': return {'login':'sample-user'}
+                if route == '/repos/example-org/demo-repo/pulls/104':
+                    return {'requested_reviewers': [], 'requested_teams': []}
                 raise AssertionError(route)
             def search(self, query):
                 if query.startswith('is:pr author:') and 'is:open' in query:
