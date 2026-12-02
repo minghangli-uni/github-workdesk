@@ -99,8 +99,19 @@ def build(folder):
             subprocess.run(['/usr/bin/xcrun', 'swiftc', str(SOURCE), '-o', str(target),
                             '-module-cache-path', str(folder / 'module-cache'), '-lsqlite3'],
                            check=True, capture_output=True, timeout=90)
+            subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', str(staged)],
+                           check=True, capture_output=True, timeout=15)
             os.replace(staged, bundle)
     return binary
+
+
+def launch(binary, *args, wait=False):
+    # LaunchServices starts the app under its own macOS Automation identity.
+    command = ['/usr/bin/open', '-gn']
+    if wait:
+        command.append('-W')
+    command.extend(('-a', str(binary.parents[2]), '--args', *args))
+    subprocess.run(command, check=True, capture_output=True, timeout=45 if wait else 5)
 
 
 def open_github_link(data_dir, url):
@@ -113,12 +124,14 @@ def open_github_link(data_dir, url):
     folder = data_dir / 'notification-panel'
     folder.mkdir(mode=0o700, exist_ok=True)
     try:
-        result = subprocess.run([str(build(folder)), '--open-github-link', url],
-                                capture_output=True, timeout=40)
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            result = Path(tmp) / 'opened'
+            launch(build(folder), '--open-github-link', url, str(result), wait=True)
+            if result.is_file():
+                return
     except (OSError, subprocess.SubprocessError):
         raise RuntimeError('The Mac browser helper was unavailable.') from None
-    if result.returncode:
-        raise RuntimeError('The Mac browser helper could not open this link.')
+    raise RuntimeError('The Mac browser helper could not reuse a window or open this link.')
 
 
 def show_pending(db_conn):
@@ -134,22 +147,31 @@ def show_pending(db_conn):
             database = Path(con.execute('PRAGMA database_list').fetchone()['file'])
         folder = database.parent / 'notification-panel'
         folder.mkdir(mode=0o700, exist_ok=True)
-        with (folder / 'panel.lock').open('ab') as lock:
+        with (folder / 'launch.lock').open('ab') as launch_lock, (folder / 'panel.lock').open('ab') as panel_lock:
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(launch_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return
-            try:
-                process = subprocess.Popen([str(build(folder)), str(database)], start_new_session=True,
-                                           pass_fds=(lock.fileno(),), stdin=subprocess.DEVNULL,
-                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            def panel_running():
                 try:
-                    process.wait(timeout=1)
-                except subprocess.TimeoutExpired:
-                    pass  # The panel stays alive while it has cards to display.
+                    fcntl.flock(panel_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+                fcntl.flock(panel_lock, fcntl.LOCK_UN)
+                return False
+
+            if panel_running():
+                return
+            try:
+                launch(build(folder), str(database))
+                for _ in range(20):
+                    time.sleep(0.1)
+                    if panel_running():
+                        (folder / 'error.txt').unlink(missing_ok=True)
+                        break
                 else:
                     raise RuntimeError('The Mac notification window exited during startup.')
-                (folder / 'error.txt').unlink(missing_ok=True)
             except RuntimeError as exc:
                 retry_after = time.monotonic() + 300
                 (folder / 'error.txt').write_text(str(exc) + ' Your GitHub updates are in the Workdesk inbox.')

@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import SQLite3
 
 private let workdeskLinks = ["http://127.0.0.1:8765/", "http://127.0.0.1:8765/?view=notifications"]
@@ -14,6 +15,14 @@ private struct BrowserTab {
     let windowID: String
     let index: Int
     let address: String
+    let isActive: Bool
+}
+
+private struct BrowserSearch {
+    var reused = false
+    var mayHaveWindows = false
+    var blockedBrowser: Browser?
+    var details: [String] = []
 }
 
 private enum ExistingBrowserTab {
@@ -45,47 +54,85 @@ private enum ExistingBrowserTab {
         return matching.filter { $0.address == address } + matching.filter { $0.address != address }
     }
 
-    static func focus(_ url: URL) -> Bool {
+    static func focus(_ url: URL) -> BrowserSearch {
+        var search = BrowserSearch()
         let address = url.absoluteString
-        guard pageKey(address) != nil else { return false }
+        guard pageKey(address) != nil else { return search }
         let workspace = NSWorkspace.shared
         let running = Set(workspace.runningApplications.compactMap(\.bundleIdentifier))
+        let defaultBrowser = workspace.urlForApplication(toOpen: url).flatMap { Bundle(url: $0)?.bundleIdentifier }
         var browsers = Browser.allCases.filter { running.contains($0.rawValue) }
-        if let front = workspace.frontmostApplication?.bundleIdentifier,
-           let browser = Browser(rawValue: front), let position = browsers.firstIndex(of: browser) {
+        let front = workspace.frontmostApplication?.bundleIdentifier
+        if let preferred = [front, defaultBrowser].compactMap({ $0 }).compactMap(Browser.init(rawValue:)).first,
+           let position = browsers.firstIndex(of: preferred) {
             browsers.remove(at: position)
-            browsers.insert(browser, at: 0)
+            browsers.insert(preferred, at: 0)
         }
+        if let defaultBrowser, Browser(rawValue: defaultBrowser) == nil, running.contains(defaultBrowser) {
+            search.mayHaveWindows = true
+            search.details.append("The default browser is running and does not expose scriptable tabs.")
+        }
+
+        var activeTabs: [(Browser, BrowserTab)] = []
         for browser in browsers {
-            for tab in candidates(tabs(in: browser), for: address) {
-                if select(tab, in: browser, destination: address) { return true }
+            guard let tabs = tabs(in: browser, search: &search) else {
+                search.mayHaveWindows = true
+                continue
+            }
+            let matches = candidates(tabs, for: address)
+            search.mayHaveWindows = search.mayHaveWindows || !tabs.isEmpty
+            search.details.append("\(browser.rawValue): \(tabs.count) tabs, \(matches.count) matching.")
+            for tab in matches {
+                if select(tab, in: browser, destination: address, search: &search) {
+                    search.reused = true
+                    return search
+                }
+            }
+            activeTabs.append(contentsOf: tabs.filter(\.isActive).map { (browser, $0) })
+        }
+
+        // With no matching conversation, use the active tab of an existing window.
+        for (browser, tab) in activeTabs {
+            if select(tab, in: browser, destination: address, search: &search) {
+                search.reused = true
+                return search
             }
         }
-        return false
+        return search
     }
 
-    private static func execute(_ source: String) -> NSAppleEventDescriptor? {
+    private static func execute(_ source: String, in browser: Browser, stage: String,
+                                search: inout BrowserSearch) -> NSAppleEventDescriptor? {
         guard let script = NSAppleScript(source: source) else { return nil }
         var error: NSDictionary?
         let result = script.executeAndReturnError(&error)
-        return error == nil ? result : nil
+        if let error {
+            // AppleScript error messages can contain browser URLs. Keep only the code.
+            let code = error[NSAppleScript.errorNumber] as? NSNumber
+            if code?.intValue == -1743, search.blockedBrowser == nil { search.blockedBrowser = browser }
+            search.details.append("\(browser.rawValue) \(stage): Apple event error \(code?.stringValue ?? "unknown").")
+            return nil
+        }
+        return result
     }
 
     static func listScript(_ browser: Browser) -> String {
-        """
+        let activeIndex = browser == .safari ? "index of current tab of browserWindow" : "active tab index of browserWindow"
+        return """
         set tabsFound to {}
         if application id "\(browser.rawValue)" is not running then return tabsFound
         tell application id "\(browser.rawValue)"
             with timeout of 4 seconds
                 repeat with browserWindow in every window
-                    try
-                        set windowID to (id of browserWindow) as text
-                        set addresses to URL of every tab of browserWindow
-                        repeat with tabIndex from 1 to (count of addresses)
-                            set tabAddress to item tabIndex of addresses
-                            if tabAddress is not missing value then set end of tabsFound to {windowID, tabIndex as integer, tabAddress}
-                        end repeat
-                    end try
+                    set windowID to (id of browserWindow) as text
+                    set addresses to URL of every tab of browserWindow
+                    if (count of addresses) is 0 then error number -1728
+                    set activeIndex to (\(activeIndex)) as integer
+                    repeat with tabIndex from 1 to (count of addresses)
+                        set tabAddress to item tabIndex of addresses
+                        if tabAddress is missing value then set tabAddress to ""
+                        set end of tabsFound to {windowID, tabIndex as integer, tabAddress, tabIndex = activeIndex}
+                    end repeat
                 end repeat
             end timeout
         end tell
@@ -93,14 +140,16 @@ private enum ExistingBrowserTab {
         """
     }
 
-    private static func tabs(in browser: Browser) -> [BrowserTab] {
-        guard let result = execute(listScript(browser)), result.numberOfItems > 0 else { return [] }
-        return (1...result.numberOfItems).compactMap { offset in
-            guard let tab = result.atIndex(offset), let windowID = tab.atIndex(1)?.stringValue,
+    private static func tabs(in browser: Browser, search: inout BrowserSearch) -> [BrowserTab]? {
+        guard let result = execute(listScript(browser), in: browser, stage: "listing", search: &search) else { return nil }
+        var tabs: [BrowserTab] = []
+        for offset in 0..<result.numberOfItems {
+            guard let tab = result.atIndex(offset + 1), let windowID = tab.atIndex(1)?.stringValue,
                   let index = tab.atIndex(2)?.int32Value, index > 0,
-                  let address = tab.atIndex(3)?.stringValue else { return nil }
-            return BrowserTab(windowID: windowID, index: Int(index), address: address)
+                  let address = tab.atIndex(3)?.stringValue, let isActive = tab.atIndex(4)?.booleanValue else { return nil }
+            tabs.append(BrowserTab(windowID: windowID, index: Int(index), address: address, isActive: isActive))
         }
+        return tabs
     }
 
     private static func quote(_ value: String) -> String {
@@ -114,29 +163,35 @@ private enum ExistingBrowserTab {
     static func selectScript(_ tab: BrowserTab, in browser: Browser, destination: String) -> String? {
         // Window IDs remain stable when the front window changes. Recheck the
         // URL because tabs can move or navigate between listing and selection.
-        guard let numericID = Int(tab.windowID), numericID >= 0 else { return nil }
-        let windowID = browser == .safari ? String(numericID) : quote(tab.windowID)
+        guard !tab.windowID.isEmpty, tab.index > 0 else { return nil }
         let makeCurrent = browser == .safari ? "set current tab of matchedWindow to matchedTab"
             : "set active tab index of matchedWindow to \(tab.index)"
         return """
         if application id "\(browser.rawValue)" is not running then return false
         tell application id "\(browser.rawValue)"
             with timeout of 4 seconds
-                set matchedWindow to window id \(windowID)
+                set matchedWindow to missing value
+                repeat with candidateWindow in every window
+                    if ((id of candidateWindow) as text) is \(quote(tab.windowID)) then
+                        set matchedWindow to contents of candidateWindow
+                        exit repeat
+                    end if
+                end repeat
+                if matchedWindow is missing value then return false
                 set matchedTab to tab \(tab.index) of matchedWindow
+                set currentAddress to URL of matchedTab
+                if currentAddress is missing value then set currentAddress to ""
                 considering case
-                    if (URL of matchedTab) is not \(quote(tab.address)) then return false
+                    if currentAddress is not \(quote(tab.address)) then return false
+                    if currentAddress is not \(quote(destination)) or \(destination.contains("#") ? "true" : "false") then set URL of matchedTab to \(quote(destination))
                 end considering
                 \(makeCurrent)
                 try
                     set \(browser.minimizedProperty) of matchedWindow to false
                 end try
-                set index of matchedWindow to 1
-                considering case
-                    set currentAddress to URL of matchedTab
-                    if currentAddress is not \(quote(tab.address)) then return false
-                    if currentAddress is not \(quote(destination)) then set URL of matchedTab to \(quote(destination))
-                end considering
+                try
+                    set index of matchedWindow to 1
+                end try
                 try
                     activate
                 end try
@@ -146,19 +201,41 @@ private enum ExistingBrowserTab {
         """
     }
 
-    private static func select(_ tab: BrowserTab, in browser: Browser, destination: String) -> Bool {
+    private static func select(_ tab: BrowserTab, in browser: Browser, destination: String,
+                               search: inout BrowserSearch) -> Bool {
         guard let script = selectScript(tab, in: browser, destination: destination) else { return false }
-        return execute(script)?.booleanValue == true
+        return execute(script, in: browser, stage: "selection", search: &search)?.booleanValue == true
     }
 }
 
-@discardableResult
-private func openWorkdeskLink(_ value: String, allowLocal: Bool = false) -> Bool {
+private func saveBrowserSearch(_ search: BrowserSearch, outcome: String) {
+    let reportURL = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("browser-search.txt")
+    try? (search.details + [outcome]).joined(separator: "\n").write(to: reportURL, atomically: true, encoding: .utf8)
+}
+
+// A nil result means the browser took the link. The panel can show a failure
+// directly, and the dashboard can navigate in its own tab on failure.
+private func openWorkdeskLink(_ value: String, allowLocal: Bool = false) -> String? {
     guard let url = URL(string: value), let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-          parts.user == nil, parts.password == nil else { return false }
+          parts.user == nil, parts.password == nil else { return "The link is invalid." }
     let github = parts.scheme == "https" && parts.host?.lowercased() == "github.com" && parts.port == nil
-    guard github || (allowLocal && workdeskLinks.contains(value)) else { return false }
-    return ExistingBrowserTab.focus(url) || NSWorkspace.shared.open(url)
+    guard github || (allowLocal && workdeskLinks.contains(value)) else { return "The link is invalid." }
+    let search = ExistingBrowserTab.focus(url)
+    if search.reused {
+        saveBrowserSearch(search, outcome: "Reused an existing browser tab.")
+        return nil
+    }
+    if search.mayHaveWindows {
+        saveBrowserSearch(search, outcome: "Could not reuse an existing window. No new window was opened.")
+        if let browser = search.blockedBrowser {
+            let name = browser == .chrome ? "Google Chrome" : "Safari"
+            return "Check that Workdesk Notifications can control \(name) in System Settings → Privacy & Security → Automation, then try again."
+        }
+        return "Try again with a Chrome or Safari window open, or copy the link and paste it into your browser."
+    }
+    let opened = NSWorkspace.shared.open(url)
+    saveBrowserSearch(search, outcome: opened ? "Opened the link with no reusable window." : "The default browser could not open the link.")
+    return opened ? nil : "The default browser could not open the link."
 }
 
 struct Alert: Equatable {
@@ -614,7 +691,21 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func open(_ value: String) {
-        openWorkdeskLink(value, allowLocal: true)
+        guard let message = openWorkdeskLink(value, allowLocal: true) else { return }
+        let alert = NSAlert()
+        alert.messageText = "Couldn’t open this link"
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Copy Link")
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        if alert.runModal() == .alertSecondButtonReturn {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(value, forType: .string)
+        }
     }
 
     private func dismissAll() {
@@ -631,10 +722,20 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
 let arguments = CommandLine.arguments
-if arguments.count == 3, arguments[1] == "--open-github-link" {
-    exit(openWorkdeskLink(arguments[2]) ? 0 : 1)
+if arguments.count == 4, arguments[1] == "--open-github-link" {
+    guard openWorkdeskLink(arguments[2]) == nil else { exit(1) }
+    do {
+        try Data().write(to: URL(fileURLWithPath: arguments[3]), options: .atomic)
+        exit(0)
+    } catch {
+        exit(1)
+    }
 }
-guard arguments.count == 2, let store = AlertStore(path: arguments[1]) else { exit(1) }
+guard arguments.count == 2 else { exit(1) }
+let lockPath = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("panel.lock").path
+let lock = Darwin.open(lockPath, O_RDWR | O_CREAT, S_IRUSR | S_IWUSR)
+guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0, let store = AlertStore(path: arguments[1]) else { exit(1) }
 let controller = Controller(store: store)
 application.delegate = controller
 application.run()

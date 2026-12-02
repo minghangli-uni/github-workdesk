@@ -58,8 +58,15 @@ class TestNotifications(unittest.TestCase):
 
     def test_github_opener_accepts_only_github_and_preserves_the_exact_destination(self):
         target = 'https://github.com/example/demo/pull/42#issuecomment-11'
-        with patch.object(mac_alerts, 'build', return_value=Path('/tmp/example-helper')) as build, \
-                patch.object(mac_alerts.subprocess, 'run', return_value=Mock(returncode=0)) as run:
+        helper = Path('/tmp/Workdesk Notifications.app/Contents/MacOS/workdesk-notifications')
+
+        def launch(command, **kwargs):
+            self.assertEqual(command[:-1], ['/usr/bin/open', '-gn', '-W', '-a', str(helper.parents[2]),
+                                            '--args', '--open-github-link', target])
+            Path(command[-1]).touch()
+
+        with patch.object(mac_alerts, 'build', return_value=helper) as build, \
+                patch.object(mac_alerts.subprocess, 'run', side_effect=launch) as run:
             for url in ('file:///tmp/secret', 'https://github.com@example.net/pull/42',
                         'https://github.com:443/example/demo', 'https://github.com\\example.net',
                         'https://github.com/example/demo/\n', None):
@@ -67,7 +74,13 @@ class TestNotifications(unittest.TestCase):
                     mac_alerts.open_github_link(Path(self.temp.name), url)
             build.assert_not_called()
             mac_alerts.open_github_link(Path(self.temp.name), target)
-            self.assertEqual(run.call_args.args[0], ['/tmp/example-helper', '--open-github-link', target])
+            run.assert_called_once()
+
+    def test_github_opener_reports_failure_when_app_exits_without_reusing_a_tab(self):
+        helper = Path('/tmp/Workdesk Notifications.app/Contents/MacOS/workdesk-notifications')
+        with patch.object(mac_alerts, 'build', return_value=helper), patch.object(mac_alerts.subprocess, 'run'):
+            with self.assertRaisesRegex(RuntimeError, 'could not reuse a window'):
+                mac_alerts.open_github_link(Path(self.temp.name), 'https://github.com/example/demo/pull/42')
 
     def setting(self, key, value):
         with app.db_conn() as con:
