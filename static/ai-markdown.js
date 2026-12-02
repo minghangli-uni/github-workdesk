@@ -43,6 +43,9 @@ function aiMessageMarkdown(text) {
   const env = {};
   const tokens = aiMarkdown.parse(text, env);
   const codeOnly = tokens.length === 1 && ['fence', 'code_block'].includes(tokens[0].type);
+  if (codeOnly && tokens[0].type === 'fence' && /^(?:markdown|md)(?:\s|$)/i.test(tokens[0].info.trim())) {
+    return {html:aiMarkdown.render(tokens[0].content, env), switchable:true};
+  }
   const formatted = tokens.some(token => token.type === 'inline'
     ? token.children.some(child => !['text', 'softbreak', 'hardbreak'].includes(child.type))
     : !['paragraph_open', 'paragraph_close'].includes(token.type));

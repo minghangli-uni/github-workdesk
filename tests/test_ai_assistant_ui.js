@@ -88,6 +88,11 @@ test('the Markdown view recognizes formatted text and keeps other formats out of
   assert.equal(render('<section><b>HTML</b></section>'), null);
   assert.equal(render('---\nname: example\nactive: true'), null);
   assert.equal(render('\x60\x60\x60json\n{"name":"example"}\n\x60\x60\x60').switchable, false);
+  const fencedReply = render('\x60\x60\x60markdown\n## Weekly update\n\n- [x] Finished\n\x60\x60\x60');
+  assert.equal(fencedReply.switchable, true);
+  assert.match(fencedReply.html, /<h2>Weekly update<\/h2>/);
+  assert.match(fencedReply.html, /<input type="checkbox"[^>]*checked>/);
+  assert.doesNotMatch(fencedReply.html, /language-markdown/);
   const markdown = render('## Update\n\n- [x] Complete\n\n [Work](https://example.net/)'
     + ' [Unsafe](javascript:alert(1)) ![Alt text](https://example.net/img)\n\n<script>unsafe</script>');
   assert.equal(markdown.switchable, true);
