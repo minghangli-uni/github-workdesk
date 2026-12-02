@@ -47,7 +47,7 @@ async function request(path,opts={}){const r=await fetch(path,{...opts,headers:{
 function toast(message,error=false){const node=document.createElement('div');node.className='toast'+(error?' error':'');node.textContent=message;$('toast-stack').appendChild(node);setTimeout(()=>node.remove(),4700)}
 function banner(html,tone='warning'){$('banner').innerHTML=html;$('banner').className='banner banner-'+tone}
 function clearBanner(){$('banner').classList.add('hidden')}
-async function refresh(silent=false){try{state.data=await request('/api/dashboard');await restoreAppearance(state.data);restoreViewFilters(state.data);indexWork(state.data);render();if(!silent&&!state.data.sync.running)toast('Workspace refreshed');}catch(e){banner(`<strong>Cannot load your workspace.</strong> ${esc(e.message)}`)}}
+async function refresh(silent=false){try{state.data=await request('/api/dashboard');await restoreAppearance(state.data);restoreViewFilters(state.data);indexWork(state.data);render();renderAIDock(state.data);if(!silent&&!state.data.sync.running)toast('Workspace refreshed');}catch(e){banner(`<strong>Cannot load your workspace.</strong> ${esc(e.message)}`)}}
 
 function render(){if(!state.data)return;const data=state.data, c=counts();
   $('stat-reviews').textContent=c.reviews;$('stat-prs').textContent=c.prs;$('stat-issues').textContent=c.issues;$('stat-manual').textContent=c.manual;$('stat-completed').textContent=c.completed;
@@ -458,7 +458,7 @@ function bind(){bindViewFilters();bindPhoneAccess();bindLocalData();bindMobile()
 
 const initialView=new URLSearchParams(window.location.search).get('view');
 if(Object.hasOwn(navNames,initialView))state.view=initialView;
-bind();refresh(true);refreshNotifications();
+bind();bindAIAssistant();refresh(true);refreshNotifications();
 setInterval(refreshNotifications,5000);
 // Refresh background sync progress too, including a sync that was already running on page load.
 setInterval(()=>{if($('modal-backdrop').classList.contains('hidden')&&!state.poll)refresh(true)},60000);

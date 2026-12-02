@@ -1,0 +1,115 @@
+import base64
+import hashlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import stat
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+import ai_assistant as ai
+
+
+class TestAssistant(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.assistant = ai.Assistant(lambda: Path(self.folder.name), 'GitHub Workdesk')
+
+    def test_configured_keys_are_private_and_do_not_follow_an_endpoint_change(self):
+        data = self.assistant.configure({'provider': 'compatible', 'model': 'local-model',
+                                         'endpoint': ai.LOCAL_ENDPOINT, 'key': 'test-private-key'})
+        connection = data['providers']['compatible']['connection']
+        self.assertTrue(data['providers']['compatible']['has_key'])
+        self.assertNotIn('test-private-key', json.dumps(data))
+        path = Path(self.folder.name) / 'ai-credentials.sqlite3'
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode) & 0o077, 0)
+        data = self.assistant.configure({'provider': 'compatible', 'model': 'local-model',
+                                         'endpoint': 'https://models.example/v1'})
+        self.assertFalse(data['providers']['compatible']['has_key'])
+        self.assertNotEqual(data['providers']['compatible']['connection'], connection)
+        with patch.object(ai, 'json_response') as upstream:
+            with self.assertRaisesRegex(ai.AIError, 'connection changed'):
+                self.assistant.chat({'provider': 'compatible', 'connection': connection,
+                                     'messages': [{'role': 'user', 'content': 'Hello'}]})
+            upstream.assert_not_called()
+
+    def test_compatible_connection_sends_only_the_requested_chat_and_attachment(self):
+        data = self.assistant.configure({'provider': 'compatible', 'model': 'local-model', 'endpoint': ai.LOCAL_ENDPOINT})
+        payload = {'provider': 'compatible', 'connection': data['providers']['compatible']['connection'],
+                   'messages': [{'role': 'user', 'content': 'Summarize this.'}], 'context': 'A selected PR title'}
+        response = {'choices': [{'message': {'content': 'Here is a summary.'}}]}
+        with patch.object(ai, 'json_response', return_value=response) as upstream:
+            self.assertEqual(self.assistant.chat(payload)['reply'], 'Here is a summary.')
+            self.assertEqual(upstream.call_args.args[0], ai.LOCAL_ENDPOINT + '/chat/completions')
+            self.assertTrue(upstream.call_args.kwargs['local'])
+            messages = upstream.call_args.kwargs['body']['messages']
+            self.assertEqual(messages[0]['role'], 'system')
+            self.assertIn('A selected PR title', messages[1]['content'])
+            self.assertIn('Summarize this.', messages[1]['content'])
+            del payload['context']
+            self.assistant.chat(payload)
+            self.assertEqual(upstream.call_args.kwargs['body']['messages'][1]['content'], 'Summarize this.')
+
+    @unittest.skipUnless(importlib.util.find_spec('jwt'), 'optional ChatGPT OAuth dependency')
+    def test_oauth_validates_state_and_signature_and_refreshes_rotating_token(self):
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        import jwt
+
+        url = self.assistant.begin_oauth(8765)
+        query = {key: values[0] for key, values in parse_qs(urlsplit(url).query).items()}
+        self.assertTrue(url.startswith(ai.ISSUER + '/api/accounts/authorize?'))
+        self.assertEqual(query['client_id'], ai.DYNAMIC_CLIENT)
+        self.assertEqual(query['redirect_uri'], 'http://127.0.0.1:8765/auth/callback')
+        self.assertEqual(query['code_challenge_method'], 'S256')
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        client = 'oaiapp_example'
+        now = int(time.time())
+        identity = jwt.encode({'iss': ai.ISSUER, 'aud': client, 'sub': 'example', 'iat': now,
+                               'exp': now + 120, 'nonce': query['nonce']}, key, algorithm='RS256')
+        token = {'token_type': 'Bearer', 'access_token': 'first', 'refresh_token': 'rotate-me',
+                 'expires_in': 15, 'scope': ai.SCOPES, 'id_token': identity}
+        params = {'state': [query['state']], 'client_id': [client], 'code': ['authorized-code']}
+        with patch.object(ai, 'json_response', return_value=token) as requested, patch('jwt.PyJWKClient') as jwks:
+            jwks.return_value.get_signing_key_from_jwt.return_value.key = key.public_key()
+            self.assertIn('invalid', self.assistant.finish_oauth({**params, 'state': ['wrong']}))
+            requested.assert_not_called()
+            with self.assertRaisesRegex(ai.AIError, 'could not be verified'):
+                self.assistant.identity(identity, client, 'wrong-nonce')
+            self.assertEqual(self.assistant.finish_oauth(params), '')
+            self.assertEqual(requested.call_args.kwargs['body']['client_id'], client)
+            verifier = requested.call_args.kwargs['body']['code_verifier']
+            challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
+            self.assertEqual(query['code_challenge'], challenge)
+            self.assertIn('invalid', self.assistant.finish_oauth(params))
+            requested.assert_called_once()
+        self.assertTrue(self.assistant.settings()['chatgpt']['eligible'])
+        with patch.object(ai, 'json_response', return_value={**token, 'access_token': 'second',
+                          'refresh_token': 'next-refresh', 'expires_in': 3600}) as requested:
+            self.assertEqual(self.assistant.plan_token(), 'second')
+            self.assertEqual(requested.call_args.kwargs['body']['refresh_token'], 'rotate-me')
+            self.assertEqual(self.assistant.plan_token(), 'second')
+            requested.assert_called_once()
+        self.assistant.disconnect('chatgpt')
+        with self.assertRaisesRegex(ai.AIError, 'grant ChatGPT plan access'):
+            self.assistant.plan_token()
+
+    def test_chatgpt_stream_requires_a_completed_event(self):
+        delta = b'data: {"type":"response.output_text.delta","delta":"Hello"}\n\n'
+        end = b'data: {"type":"response.completed","response":{}}\n\n'
+        with patch.object(ai, 'upstream', return_value=io.BytesIO(delta + end)) as upstream:
+            self.assertEqual(ai.plan_response('private-token', {'store': False}), 'Hello')
+            self.assertEqual(upstream.call_args.kwargs['body'], {'store': False, 'stream': True})
+        with patch.object(ai, 'upstream', return_value=io.BytesIO(delta)):
+            with self.assertRaisesRegex(ai.AIError, 'did not finish'):
+                ai.plan_response('private-token', {'store': False})
+
+    def test_endpoint_validation_disallows_credentials_and_remote_cleartext(self):
+        for url in ('http://models.example/v1', 'https://user:pass@models.example/v1',
+                    'https://models.example/v1?token=secret', 'ftp://localhost:8080'):
+            with self.subTest(url=url), self.assertRaises(ai.AIError):
+                ai.compatible_endpoint(url)

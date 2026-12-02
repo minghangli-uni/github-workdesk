@@ -29,6 +29,7 @@ from urllib.error import HTTPError, URLError
 import uuid
 import webbrowser
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+import ai_assistant
 import notifications
 import mac_alerts
 import contributions
@@ -62,6 +63,9 @@ def default_data_dir() -> Path:
     if os.name == 'nt':
         return Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'GitHub Workdesk'
     return Path.home() / '.local' / 'share' / 'github-workdesk'
+
+
+AI = ai_assistant.Assistant(default_data_dir, APP_NAME)
 
 
 def utcnow():
@@ -942,6 +946,7 @@ class WorkdeskAPI:
             if uri.path == '/static/styles.css':
                 return self.serve_static('styles.css', 'text/css; charset=utf-8')
             mobile_assets = {'work-items.js': 'text/javascript', 'view-filters.js': 'text/javascript', 'phone-access.js': 'text/javascript', 'mobile.js': 'text/javascript', 'mobile.css': 'text/css',
+                             'ai-assistant.js': 'text/javascript', 'ai-context.js': 'text/javascript', 'ai-assistant.css': 'text/css',
                              'icon-192.png': 'image/png', 'icon-512.png': 'image/png'}
             name = uri.path.removeprefix('/static/')
             if uri.path.startswith('/static/') and name in mobile_assets:
@@ -1148,8 +1153,76 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
     """Local HTTP transport. Hosted mode supplies its own authenticated transport."""
     local_storage = True
 
+    def end_headers(self):
+        self.send_header('X-Frame-Options', 'DENY')
+        super().end_headers()
+
+    def log_message(self, fmt, *args):
+        if not self.path.startswith(('/auth/callback', '/api/ai/')):
+            super().log_message(fmt, *args)
+
+    def ai_local(self):
+        hosts = self.headers.get_all('Host', [])
+        port = self.server.server_address[1]
+        return hosts in ([f'127.0.0.1:{port}'], [f'localhost:{port}'])
+
+    def handle_ai_error(self, error):
+        if isinstance(error, ai_assistant.AIError):
+            return self.send_json({'error': str(error)}, error.status)
+        return self.send_json({'error': 'The AI connection could not complete this request. Check your settings and try again.'}, 500)
+
+    def ai_get(self, uri):
+        if not self.ai_local():
+            return self.send_json({'error': 'AI Assistant is available on this Workdesk computer.'}, 403)
+        if uri.path == '/api/ai/settings':
+            return self.send_json(AI.settings())
+        if uri.path == ai_assistant.CALLBACK_PATH:
+            AI.finish_oauth(parse_qs(uri.query))
+            self.send_response(303)
+            self.send_header('Location', '/auth/chatgpt/result')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Referrer-Policy', 'no-referrer')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
+        if uri.path == '/auth/chatgpt/result':
+            return self.serve_static('ai-sign-in.html', 'text/html; charset=utf-8')
+        return self.send_json({'error': 'Not found'}, 404)
+
+    def ai_post(self, path):
+        if (not self.ai_local() or self.headers.get_all('Origin') != [f'http://{self.headers.get("Host")}']
+                or self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin'):
+            return self.send_json({'error': 'Open local Workdesk to use AI Assistant.'}, 403)
+        lengths = self.headers.get_all('Content-Length', [])
+        if (self.headers.get_content_type() != 'application/json' or self.headers.get('Transfer-Encoding')
+                or len(lengths) != 1 or not re.fullmatch(r'[0-9]{1,6}', lengths[0])):
+            raise ai_assistant.AIError('A JSON request with a valid size is required.')
+        try:
+            payload = self.read_payload()
+        except ValueError:
+            raise ai_assistant.AIError('A valid JSON request is required.') from None
+        if not isinstance(payload, dict):
+            raise ai_assistant.AIError('Expected a JSON object.')
+        if path == '/api/ai/settings':
+            return self.send_json(AI.configure(payload))
+        if path == '/api/ai/disconnect':
+            return self.send_json(AI.disconnect(payload.get('provider')))
+        if path == '/api/ai/chatgpt/start':
+            return self.send_json({'url': AI.begin_oauth(self.server.server_address[1])})
+        if path == '/api/ai/chatgpt/models':
+            return self.send_json({'models': AI.plan_models()})
+        if path == '/api/ai/chat':
+            return self.send_json(AI.chat(payload))
+        return self.send_json({'error': 'Not found'}, 404)
+
     def do_GET(self):
-        if urlparse(self.path).path == '/api/phone-access':
+        uri = urlparse(self.path)
+        if uri.path.startswith('/api/ai/') or uri.path in (ai_assistant.CALLBACK_PATH, '/auth/chatgpt/result'):
+            try:
+                return self.ai_get(uri)
+            except Exception as error:
+                return self.handle_ai_error(error)
+        if uri.path == '/api/phone-access':
             if not self.allowed_host():
                 return self.send_json({'error': 'Only localhost requests are accepted'}, 403)
             return self.send_json(PHONE_ACCESS.info())
@@ -1157,6 +1230,11 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if path.startswith('/api/ai/'):
+            try:
+                return self.ai_post(path)
+            except Exception as error:
+                return self.handle_ai_error(error)
         open_link_routes = ('/api/open-github-link', '/api/open-web-link')
         if path in (*open_link_routes, '/api/phone-access', '/api/notifications/check', '/api/notification-focus'):
             if not self.allowed_host():

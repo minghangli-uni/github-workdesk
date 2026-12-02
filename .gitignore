@@ -51,3 +51,4 @@ local.github-workdesk.daily-sync.plist
 # Local device access configuration
 phone-access.json
 .phone-access-*
+ai-credentials.sqlite3*

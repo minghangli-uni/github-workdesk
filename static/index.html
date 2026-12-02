@@ -7,6 +7,7 @@
   <title>GitHub Workdesk — Your daily engineering cockpit</title>
   <link rel="stylesheet" href="/static/styles.css" />
   <link rel="stylesheet" href="/static/mobile.css" />
+  <link rel="stylesheet" href="/static/ai-assistant.css" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
 </head>
 <body>
@@ -203,6 +204,89 @@
   </div>
   <div class="modal-backdrop hidden" id="modal-backdrop" role="presentation"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-top"><div><div class="eyebrow" id="modal-eyebrow">PERSONAL TASK</div><h2 id="modal-title">Create a new task</h2></div><button class="modal-close" id="modal-close" aria-label="Close">×</button></div><form id="task-form"><input type="hidden" id="task-id"><div class="form-grid"><label class="wide" id="title-wrapper">Task title *<input id="task-title" type="text" maxlength="300" required placeholder="e.g. Review API changes" /></label><label class="wide" id="description-wrapper">Description<textarea id="task-description" rows="3" placeholder="Context, acceptance criteria, next steps…"></textarea></label><label id="status-wrapper">Status<select id="task-status"><option value="todo">To do</option><option value="in_progress">In progress</option><option value="blocked">Blocked</option><option value="done">Done</option></select></label><label>Priority<select id="task-priority"><option value="1">High</option><option value="2">Medium</option><option value="3">Low</option></select></label><label>Due date<input type="date" id="task-due" /></label><label class="wide" id="repo-wrapper">Project / repository<input type="text" id="task-repo" placeholder="example-org / side project" /></label><label class="wide" id="url-wrapper">Related URL<input type="url" id="task-url" placeholder="https://github.com/..." /></label><label class="wide">Private notes<textarea id="task-notes" rows="3" placeholder="Your own reminders; never sent to GitHub"></textarea></label></div><div class="modal-actions"><button type="button" id="task-delete" class="button button-danger hidden">Delete task</button><div class="modal-spacer"></div><button type="button" class="button button-quiet" id="task-cancel">Cancel</button><button type="submit" class="button button-primary" id="task-submit">Save task</button></div></form></section></div>
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+  <div id="ai-dock" hidden>
+    <aside id="ai-panel" class="ai-panel" aria-labelledby="ai-title" hidden>
+      <header class="ai-header">
+        <div class="ai-mark" aria-hidden="true">✦</div>
+        <div class="ai-heading"><h2 id="ai-title">Workdesk AI</h2><p id="ai-connection-label">Connect a model to start</p></div>
+        <button id="ai-connections" type="button" class="ai-icon-button" aria-label="AI connections" title="AI connections">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/><path stroke-width="4" stroke-linecap="round" d="M8 7h.01M16 12h.01M10 17h.01"/></svg>
+        </button>
+        <button id="ai-close" type="button" class="ai-icon-button" aria-label="Collapse AI Assistant" title="Collapse"><span aria-hidden="true">−</span></button>
+      </header>
+      <div id="ai-chat" class="ai-chat">
+        <div class="ai-transcript" id="ai-transcript" role="log" aria-label="Conversation" tabindex="0">
+          <div id="ai-welcome" class="ai-welcome">
+            <h3>What would you like to work on?</h3>
+            <div class="ai-starters">
+              <button type="button" data-ai-starter="daily">Daily Work recap <span aria-hidden="true">↗</span></button>
+              <button type="button" data-ai-starter="prs">Open PR overview <span aria-hidden="true">↗</span></button>
+              <button type="button" data-ai-starter="notifications">Notification overview <span aria-hidden="true">↗</span></button>
+              <button type="button" data-ai-starter="annual">Draft an annual report <span aria-hidden="true">↗</span></button>
+            </div>
+          </div>
+          <div id="ai-messages"></div>
+        </div>
+        <form id="ai-compose" class="ai-compose">
+          <details id="ai-context">
+            <summary id="ai-context-summary">Workdesk context · Off</summary>
+            <div class="ai-context-options" id="ai-context-options">
+              <label><input type="checkbox" value="daily"> Daily Work</label>
+              <label><input type="checkbox" value="prs"> Pull requests</label>
+              <label><input type="checkbox" value="issues"> Issues</label>
+              <label><input type="checkbox" value="contributions"> Contributions</label>
+              <label><input type="checkbox" value="notifications"> Notifications</label>
+              <label><input type="checkbox" value="completed"> Completed work</label>
+            </div>
+            <div class="ai-range">
+              <label>Start date<input id="ai-start-date" type="date"></label>
+              <label>End date<input id="ai-end-date" type="date"></label>
+            </div>
+            <div class="ai-range" id="ai-hours" hidden>
+              <label>Daily Work from<input id="ai-from-time" type="time"></label>
+              <label>Daily Work to<input id="ai-to-time" type="time"></label>
+            </div>
+            <p id="ai-context-note" class="ai-note"></p>
+          </details>
+          <label class="ai-prompt-label" for="ai-prompt">Message</label>
+          <textarea id="ai-prompt" rows="2" maxlength="8000" required placeholder="Ask a question or draft something…"></textarea>
+          <div class="ai-compose-actions">
+            <button type="button" id="ai-new" class="ai-text-button">New chat</button>
+            <a id="ai-plan-usage" class="ai-note" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer" hidden>Using ChatGPT plan · Manage usage</a>
+            <button type="submit" id="ai-send" class="button button-primary">Send <span aria-hidden="true">↑</span></button>
+          </div>
+          <p class="ai-note" id="ai-chat-status" role="status" hidden></p>
+        </form>
+      </div>
+      <div id="ai-setup" class="ai-setup" hidden>
+        <form id="ai-settings-form">
+          <label>Connection<select id="ai-provider">
+            <option value="chatgpt">ChatGPT account · OAuth</option>
+            <option value="openai">OpenAI · API key</option>
+            <option value="claude">Claude · API key</option>
+            <option value="compatible">Ollama / OpenAI-compatible API</option>
+          </select></label>
+          <div id="ai-oauth-controls">
+            <p class="ai-note" id="ai-oauth-label"></p>
+            <button id="ai-oauth-start" class="ai-oauth-button" type="button">Continue with ChatGPT</button>
+            <a id="ai-oauth-link" class="ai-text-button" target="_blank" rel="noopener noreferrer" data-direct-browser-link hidden>Open ChatGPT sign-in</a>
+          </div>
+          <label id="ai-endpoint-field" hidden>API base URL<input id="ai-endpoint" type="url" autocomplete="off" placeholder="http://127.0.0.1:11434/v1"></label>
+          <label id="ai-key-field" hidden>API key<input id="ai-key" type="password" autocomplete="off" maxlength="2000"></label>
+          <label id="ai-model-field">Model ID<input id="ai-model" type="text" autocomplete="off" maxlength="160"></label>
+          <label id="ai-chatgpt-model-field" hidden>Model<select id="ai-chatgpt-model"><option value="">Load available models</option></select></label>
+          <div class="ai-settings-actions">
+            <button type="button" id="ai-disconnect" class="ai-text-button" hidden>Disconnect</button>
+            <button type="button" id="ai-models" class="ai-text-button" hidden>Load models</button>
+            <button type="submit" id="ai-save" class="button button-primary">Use connection</button>
+          </div>
+          <p id="ai-setup-status" class="ai-note" role="status" hidden></p>
+        </form>
+        <button id="ai-back" type="button" class="ai-text-button">← Back to chat</button>
+      </div>
+    </aside>
+    <button id="ai-launch" type="button" aria-controls="ai-panel" aria-expanded="false" class="ai-launch"><span aria-hidden="true">✦</span> Ask AI</button>
+  </div>
   <script src="/static/sync-status.js" defer></script>
   <script src="/static/work-items.js" defer></script>
   <script src="/static/view-filters.js" defer></script>
@@ -212,6 +296,8 @@
   <script src="/static/local-data.js" defer></script>
   <script src="/static/phone-access.js" defer></script>
   <script src="/static/time-zone.js" defer></script>
+  <script src="/static/ai-context.js" defer></script>
+  <script src="/static/ai-assistant.js" defer></script>
   <script src="/static/app.js" defer></script>
 </body>
 </html>

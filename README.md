@@ -34,7 +34,7 @@ GitHub operations are **read-only**. You can edit your own tasks and local track
 
 ## Requirements
 
-- Python 3.10 or newer (standard library only)
+- Python 3.10 or newer (standard library for Workdesk and API-key connections)
 - A GitHub account and network connection for GitHub synchronization
 - [GitHub CLI (`gh`)](https://cli.github.com/) signed in with `gh auth login` **or** a suitable `GH_TOKEN` / `GITHUB_TOKEN` environment variable
 
@@ -47,6 +47,22 @@ python3 app.py
 ```
 
 Or download the source ZIP and run `python3 app.py` from its folder. On macOS, you can also double-click `start.command` (after approving the file in macOS if prompted). The app opens **http://127.0.0.1:8765**.
+
+### Workdesk AI
+
+Open **Ask AI** in the bottom-right corner of local Workdesk. Connect with your ChatGPT plan, an OpenAI or Claude API key, or an Ollama or OpenAI-compatible server. For Ollama, use `http://127.0.0.1:11434/v1` and enter the name of a model installed on that server. For another compatible provider, enter its API base URL and model ID.
+
+To enable ChatGPT sign-in, install the optional OAuth dependency in a virtual environment. Restart using `start.command` on macOS or the environment's Python, then choose **Continue with ChatGPT** and select a model.
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-ai.txt
+.venv/bin/python app.py
+```
+
+Ask a free-form question or choose a starter for a recap, pull request overview, notifications, or annual report. **Workdesk context** is off in a new chat. Select the sources and dates you want to attach. Attachments contain selected titles, statuses, timestamps, and links. Open pull requests and issues reflect current state. When the attachment reaches its size limit, Workdesk includes record counts and as many recent rows as fit.
+
+API keys and ChatGPT credentials are stored in a separate owner-only SQLite file in your local Workdesk data folder and excluded from Workdesk exports and backups. Replies and recent conversation history stay in the open tab. Sending a message shares the conversation and selected context with the connected provider. ChatGPT usage is managed in [ChatGPT settings](https://chatgpt.com/settings/usage).
 
 1. Sign in to your own GitHub account with `gh auth login` (skip this if an authorized token is already in your environment).
 2. Click **Sync GitHub**. Your GitHub username is detected automatically. No code edits are needed.
