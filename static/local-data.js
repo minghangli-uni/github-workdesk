@@ -3,6 +3,11 @@ let appearanceLoaded = false;
 let appearanceSaving = false;
 let localBackupSaving = false;
 
+function renderAppearanceControls() {
+  $('theme-select').disabled = appearanceSaving;
+  $('quick-theme-select').disabled = appearanceSaving;
+}
+
 async function restoreAppearance(data) {
   if (appearanceLoaded) return;
   appearanceLoaded = true;
@@ -28,7 +33,7 @@ async function saveAppearance(theme) {
   appearanceSaving = true;
   const previous = selectedTheme;
   applyTheme(theme);
-  $('theme-select').disabled = true;
+  renderAppearanceControls();
   try {
     await request('/api/settings', {method: 'POST', body: JSON.stringify({theme})});
     state.data.settings.theme = theme;
@@ -40,8 +45,16 @@ async function saveAppearance(theme) {
     toast('Appearance could not be saved: ' + error.message, true);
   } finally {
     appearanceSaving = false;
-    $('theme-select').disabled = false;
+    renderAppearanceControls();
   }
+}
+
+function bindAppearance() {
+  const settings = $('theme-select');
+  const shortcut = $('quick-theme-select');
+  shortcut.replaceChildren(...Array.from(settings.children, option => option.cloneNode(true)));
+  shortcut.value = selectedTheme;
+  settings.onchange = shortcut.onchange = event => saveAppearance(event.target.value);
 }
 
 function renderLocalData(data) {
@@ -49,13 +62,13 @@ function renderLocalData(data) {
   const remote = !!data.phone_access?.remote;
   $('local-folder-button').classList.toggle('hidden', remote);
   $('local-save-controls').classList.toggle('hidden', !local);
+  renderAppearanceControls();
   if (!local) return;
   $('backup-heading').textContent = remote ? 'Saved on your Mac' : data.platform === 'darwin' ? 'Saved on this Mac' : 'Saved on this computer';
   $('backup-description').textContent = 'Tasks, notes, synced GitHub records, contribution evidence, notification history and settings are saved here. Each successful Save or sync writes to your database. You can close and reopen Workdesk without losing saved work.';
   $('sidebar-storage-note').textContent = remote ? 'Saved on your Mac through your private connection. GitHub is read-only.' : 'Saved on this computer. No hosting subscription is needed. GitHub is read-only.';
   $('local-backup-button').textContent = remote ? 'Save backup on your Mac' : data.platform === 'darwin' ? 'Save backup on this Mac' : 'Save backup on this computer';
   $('local-backup-button').disabled = localBackupSaving;
-  $('theme-select').disabled = appearanceSaving;
   if (remote) $('backup-description').textContent = 'Each successful Save or sync updates the same database on your Mac. Automatic and manual backups stay on your Mac. The download buttons below save an extra copy on this device.';
   const storage = data.storage;
   if (!storage) return;

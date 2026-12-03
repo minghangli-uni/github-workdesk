@@ -16,7 +16,7 @@ function harness(tasks = [], items = [], settings = {}) {
   const el = id => {
     if (!elements.has(id)) {
       const classes = new Set();
-      elements.set(id, {value:'', textContent:'', innerHTML:'', checked:false, firstChild:{textContent:''}, attributes:{},
+      elements.set(id, {value:'', textContent:'', innerHTML:'', checked:false, options:[{value:'system'}], firstChild:{textContent:''}, attributes:{},
         classList:{toggle:(key, on)=>on?classes.add(key):classes.delete(key),add:key=>classes.add(key),contains:key=>classes.has(key)},
         setAttribute(key, value){this.attributes[key]=value;},querySelectorAll:()=>[],contains:()=>false});
     }

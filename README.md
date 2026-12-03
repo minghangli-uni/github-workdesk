@@ -29,7 +29,7 @@ Closed-app iPhone push alerts are not enabled by this connection.
 - **Roles and status:** separate role badges backed by contribution evidence, with purple Merged, red Closed without merge, green Open and grey Draft badges across the work table and contributions. A removed review request never implies a submitted review.
 - **Filters:** repository, text, time range, role and precise status. Choices are saved in the Workdesk database separately for each view; Reset filters restores that view’s defaults.
 - **Activity:** timestamped task updates and work-count snapshots.
-- **Appearance:** Follow System or choose from 16 light and dark palettes, including VS Code Light+ and Dark+, Quiet Light, Monokai, Solarized, One Dark, Tokyo Night, Gruvbox Dark, and Rosé Pine Dawn. Your choice is saved locally and included in backups.
+- **Appearance:** choose Follow System or one of 22 light and dark palettes from **Theme** beside the notification bell or in Settings. Your choice is saved with your Workdesk data and included in backups.
 - **Local backups:** daily automatic snapshots, a “Save backup on this Mac” button, and JSON/CSV/SQLite downloads.
 - **Notifications:** a local inbox for mentions, replies, assignments, and review requests; automatic checks every minute, unread badges, and desktop alerts. Optional macOS background checks continue after closing Workdesk.
 - **Reminders:** optional macOS scheduled daily sync and desktop notification (Linux/Windows users can sync manually or schedule the CLI command themselves).

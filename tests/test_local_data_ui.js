@@ -43,11 +43,13 @@ test('choosing a theme waits for the server before confirming persistence', asyn
   h.context.request = () => new Promise(resolve => finish = resolve);
   const pending = h.context.saveAppearance('nord');
   assert.equal(h.elements.get('theme-select').disabled, true);
+  assert.equal(h.elements.get('quick-theme-select').disabled, true);
   assert.equal(h.data.settings.theme_configured, false);
   assert.equal(h.calls.some(call => call[0] === 'toast'), false);
   finish({});await pending;
   assert.equal(h.data.settings.theme, 'nord');
   assert.equal(h.elements.get('theme-select').disabled, false);
+  assert.equal(h.elements.get('quick-theme-select').disabled, false);
   assert.match(h.calls.at(-1)[1], /saved on this computer/);
 });
 

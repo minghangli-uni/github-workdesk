@@ -53,6 +53,7 @@ THEMES = {
     'system', 'github-light', 'github-dark', 'linear-dark', 'catppuccin-mocha', 'nord', 'dracula',
     'vscode-light-plus', 'quiet-light', 'solarized-light', 'rose-pine-dawn',
     'vscode-dark-plus', 'monokai', 'solarized-dark', 'one-dark', 'tokyo-night', 'gruvbox-dark',
+    'paper', 'botanical', 'glacier', 'ink', 'aubergine', 'copper',
 }
 HOSTED_TOKEN_PROVIDER = None  # Set only by the authenticated cloud entry point.
 SYNC_STATE = {'running': False, 'started_at': None, 'finished_at': None, 'error': None, 'message': None, 'warnings': []}

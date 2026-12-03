@@ -1,11 +1,7 @@
 'use strict';
 
 // Cache appearance for first paint; the database stores the saved preference.
-const AVAILABLE_THEMES = new Set([
-  'system', 'github-light', 'github-dark', 'linear-dark', 'catppuccin-mocha', 'nord', 'dracula',
-  'vscode-light-plus', 'quiet-light', 'solarized-light', 'rose-pine-dawn',
-  'vscode-dark-plus', 'monokai', 'solarized-dark', 'one-dark', 'tokyo-night', 'gruvbox-dark',
-]);
+const AVAILABLE_THEMES = new Set(Array.from(document.getElementById('theme-select').options, option => option.value));
 let notificationData = null;
 let notificationRequestRunning = false;
 let selectedTheme = 'system';
@@ -17,7 +13,8 @@ function applyTheme(theme, persist = true) {
   const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
   document.documentElement.dataset.theme = theme === 'system' ? (dark ? 'github-dark' : 'github-light') : theme;
   if (persist) try { localStorage.setItem('github-workdesk-theme', theme); } catch (_) {}
-  if (document.getElementById('theme-select')) document.getElementById('theme-select').value = theme;
+  document.getElementById('theme-select').value = theme;
+  document.getElementById('quick-theme-select').value = theme;
 }
 applyTheme(selectedTheme, false);
 if (window.matchMedia) {
@@ -200,7 +197,7 @@ function renderSettings(){const data=state.data;
 $('settings-username').value=data.settings.github_username;$('settings-orgs').value=(data.settings.focus_orgs||[]).join(', ');$('settings-lookback').value=data.settings.lookback_days;
   $('reminder-time').value=data.reminder.time;$('reminder-status').textContent=data.reminder.installed?'Enabled: every day at '+data.reminder.time+' (local time)':'Not enabled. The webpage still supports manual sync.';
   $('reminder-install').disabled=data.platform!=='darwin';$('reminder-remove').disabled=data.platform!=='darwin'||!data.reminder.installed;
-  $('database-path').textContent=data.data_dir+'/workdesk.sqlite3';$('theme-select').value=selectedTheme;$('auth-hint').textContent='GitHub account: '+(data.settings.github_username || (data.settings.last_synced_user ? data.settings.last_synced_user+' (auto-detected)' : 'auto-detect on sync'))+' · If authentication fails, run “gh auth login” in Terminal.';
+  $('database-path').textContent=data.data_dir+'/workdesk.sqlite3';$('auth-hint').textContent='GitHub account: '+(data.settings.github_username || (data.settings.last_synced_user ? data.settings.last_synced_user+' (auto-detected)' : 'auto-detect on sync'))+' · If authentication fails, run “gh auth login” in Terminal.';
   renderTimeZoneSettings(data);
   renderLocalData(data);renderMobile();renderPhoneAccess();
 }
@@ -455,7 +452,7 @@ function bind(){bindViewFilters();bindPhoneAccess();bindLocalData();bindMobile()
   $('notification-browser-permission').onclick=allowBrowserNotifications;
   $('notification-background-install').onclick=()=>notificationWatcher('install');
   $('notification-background-remove').onclick=()=>notificationWatcher('remove');
-  $('theme-select').onchange=e=>saveAppearance(e.target.value);$('settings-form').onsubmit=saveSettings;$('reminder-install').onclick=()=>reminder('install');$('reminder-remove').onclick=()=>reminder('remove');
+  bindAppearance();$('settings-form').onsubmit=saveSettings;$('reminder-install').onclick=()=>reminder('install');$('reminder-remove').onclick=()=>reminder('remove');
 }
 
 const initialView=new URLSearchParams(window.location.search).get('view');
