@@ -323,7 +323,11 @@ test('choosing contribution status switches to the matching tab and resets do no
   assert.equal(h.context.contributionView.tab,'history');
   h.el('contribution-active').onclick();
   assert.equal(h.context.contributionView.status,'any');
+  h.el('contribution-history').onclick();
+  h.context.contributionView.repo='example/shared';
   h.el('contribution-filters-reset').onclick();
+  assert.equal(h.context.contributionView.tab,'history');
+  assert.equal(h.context.contributionView.repo,'all');
   assert.equal(h.context.contributionView.drafts.get('pr:1'),'Private unsaved note');
 });
 

@@ -93,6 +93,10 @@ function renderContributionFilters() {
 }
 function bindViewFilters() {
   $('filters-reset').onclick = () => {state.filter = defaultTaskFilters(state.view); state.limit = 30; queueFilterSave(); render();};
-  $('contribution-filters-reset').onclick = () => {Object.assign(contributionView, CONTRIBUTION_FILTER_DEFAULTS); contributionView.limit = 30; queueFilterSave(); renderContributions();};
+  $('contribution-filters-reset').onclick = () => {
+    Object.assign(contributionView, CONTRIBUTION_FILTER_DEFAULTS, {tab: contributionView.tab, limit: 30});
+    queueFilterSave();
+    renderContributions();
+  };
   for (const id of ['filters-save-retry','contribution-filters-save-retry']) $(id).onclick = queueFilterSave;
 }

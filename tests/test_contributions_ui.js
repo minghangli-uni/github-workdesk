@@ -10,7 +10,9 @@ function context(items){
   const sandbox={state:{data:{contributions:{items}}},esc:v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),relativeDate:v=>v,formatTime:v=>v,afterDays:days=>Date.parse('2026-11-10T00:00:00Z')-days*86400000};
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(root,'static/work-items.js'),'utf8'),sandbox);
-  vm.runInContext(source+'\nthis.api={contributionView,filteredContributions,contributionRow};',sandbox);
+  vm.runInContext(source+`\nthis.api={contributionView,contributionRow,contributionEmptyState,
+    filteredContributions: (tab = contributionView.tab) =>
+      sortContributions(matchingContributions(contributionItems().filter(contributionVisible), tab))};`,sandbox);
   return sandbox.api;
 }
 function item(id,changes={}){return {id,kind:'pr',repo:'example/shared',number:1,title:'Shared work',url:'https://github.com/example/shared/pull/1',state:'open',status:'Awaiting review',roles:['code'],updated_at:'2026-11-09T00:00:00Z',last_contributed_at:'2026-10-01T00:00:00Z',evidence:[],notes:'',details_complete:true,...changes}}
@@ -33,6 +35,25 @@ test('search includes evidence and notes; sorting supports your own contribution
   assert.equal(api.filteredContributions()[0].id,'first');
   api.contributionView.sort='mine';assert.equal(api.filteredContributions()[0].id,'second');
   api.contributionView.query='release';assert.equal(api.filteredContributions()[0].id,'first');
+});
+test('saved repository scope hides Active and still shows historical work from that repository', () => {
+  const api = context([
+    item('open', {repo:'example/other'}),
+    item('merged', {state:'merged'}),
+    item('closed', {state:'closed'}),
+  ]);
+  api.contributionView.repo = 'example/shared';
+  assert.equal(api.filteredContributions('active').length, 0);
+  assert.equal(api.filteredContributions('history').length, 2);
+  assert.match(api.contributionEmptyState('active', 1, 3), /Showing 0 of 1 active contributions/);
+  assert.match(api.contributionEmptyState('active', 1, 3), /data-contribution-clear/);
+
+  api.contributionView.tab = 'history';
+  api.contributionView.status = 'merged';
+  api.contributionView.repo = 'all';
+  assert.equal(api.filteredContributions('history')[0].id, 'merged');
+  assert.equal(api.filteredContributions('history').length, 1);
+  assert.equal(api.filteredContributions('active').length, 1);
 });
 test('evidence, titles and draft notes are escaped and retained in rendering',()=>{
   const api=context([]);const value=item('safe',{title:'<img onerror=alert(1)>',notes:'Old notes',evidence:[{id:'review:1',type:'review',roles:['reviewer'],title:'<script>bad</script>',url:'https://github.com/example/shared/pull/1#pullrequestreview-1',date:'2026-11-01',historical:true}]});

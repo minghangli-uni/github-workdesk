@@ -4,15 +4,24 @@ const contributionRoles = Object.fromEntries(Object.entries(WORK_ROLES).map(([ke
 function contributionItems(){return state.data?.contributions?.items||[]}
 function contributionActive(item){return item.kind==='pr'&&item.state==='open'}
 function contributionVisible(item){return contributionView.discussion||item.roles.some(role=>role!=='commenter')}
-function filteredContributions(){
+function contributionStatusForTab(tab) {
+  const status = contributionView.status;
+  const open = ['open', 'draft'].includes(status);
+  return open === (tab === 'active') ? status : 'any';
+}
+function sortContributions(items) {
+  const key = contributionView.sort === 'mine' ? 'last_contributed_at' : 'updated_at';
+  return items.sort((a, b) => new Date(b[key]) - new Date(a[key]));
+}
+function matchingContributions(items, tab) {
   const f=contributionView;
-  return contributionItems().filter(item=>contributionVisible(item)&&
-    (f.tab==='active'?contributionActive(item):!contributionActive(item))&&
+  const status = contributionStatusForTab(tab);
+  return items.filter(item=>(tab==='active')===contributionActive(item)&&
     (f.repo==='all'||item.repo===f.repo)&&(f.role==='all'||contributionRoleIds(item).includes(f.role))&&
-    matchesWorkStatus(item,f.status)&&
+    matchesWorkStatus(item,status)&&
     (f.period==='all'||new Date(item.last_contributed_at).getTime()>=afterDays(f.period))&&
     (!f.query||`${item.title} ${item.repo} ${item.notes} ${item.evidence.map(e=>e.title).join(' ')}`.toLowerCase().includes(f.query.toLowerCase()))
-  ).sort((a,b)=>new Date(f.sort==='mine'?b.last_contributed_at:b.updated_at)-new Date(f.sort==='mine'?a.last_contributed_at:a.updated_at));
+  );
 }
 function contributionRow(item){
   const commits=item.evidence.filter(e=>e.type==='commit').length;
@@ -32,11 +41,8 @@ function renderContributions(){
   const visible=data.items.filter(contributionVisible);
   const active=visible.filter(contributionActive).length;
   $('nav-contributions').textContent=active;
-  $('contribution-active-count').textContent=active;
-  $('contribution-history-count').textContent=visible.length-active;
-  $('contribution-active').setAttribute('aria-pressed',String(contributionView.tab==='active'));
-  $('contribution-history').setAttribute('aria-pressed',String(contributionView.tab==='history'));
   if(state.view!=='contributions')return;
+  contributionView.status = contributionStatusForTab(contributionView.tab);
   renderContributionFilters();
   const run=data.sync;
   $('contribution-sync-status').textContent=state.data.sync.running?'Syncing contribution evidence…':run?`Last checked ${formatTime(run.checked_at)} · ${run.repositories} repositories discovered`:'Select Sync GitHub to discover your contributions.';
@@ -48,20 +54,46 @@ function renderContributions(){
   select.innerHTML='<option value="all">All repositories</option>'+[...new Set(data.items.map(i=>i.repo))].sort().map(repo=>`<option value="${esc(repo)}">${esc(repo)}</option>`).join('');
   select.value=contributionView.repo;
   if(select.value!==contributionView.repo){contributionView.repo='all';select.value='all'}
-  const items=filteredContributions();
+  const matches = {
+    active: matchingContributions(visible, 'active'),
+    history: matchingContributions(visible, 'history'),
+  };
+  for (const [tab, matchesInTab] of Object.entries(matches)) {
+    $('contribution-'+tab+'-count').textContent = matchesInTab.length;
+    $('contribution-'+tab).setAttribute('aria-pressed', String(contributionView.tab === tab));
+  }
+  const tab = contributionView.tab;
+  const items = sortContributions(matches[tab]);
   $('contribution-result-count').textContent=`Showing ${Math.min(items.length,contributionView.limit)} of ${items.length} matching contributions`;
   $('contribution-more').classList.toggle('hidden',items.length<=contributionView.limit);
   // Background refresh must not replace an editor while the user is typing.
   if(document.activeElement?.matches('[data-contribution-notes]'))return;
-  $('contributions-list').innerHTML=items.length?items.slice(0,contributionView.limit).map(contributionRow).join(''):`<div class="empty-state"><div class="empty-glyph">⑂</div><h3>${data.items.length?'No contributions match these filters':'Your contributions will appear here'}</h3><p>${data.items.length?'Try History, another repository, or a different contribution type.':'Sync GitHub to find your authored PRs, commits, co-author credits and reviews.'}</p><p>For work in another repository, add it under Settings → Contribution discovery.</p></div>`;
+  const total = tab === 'active' ? active : visible.length - active;
+  $('contributions-list').innerHTML = items.length
+    ? items.slice(0,contributionView.limit).map(contributionRow).join('')
+    : contributionEmptyState(tab, total, data.items.length);
   document.querySelectorAll('[data-contribution-details]').forEach(details=>details.ontoggle=()=>{if(details.open)contributionView.expanded.add(details.dataset.contributionDetails);else contributionView.expanded.delete(details.dataset.contributionDetails)});
+}
+function contributionEmptyState(tab, total, savedCount) {
+  const label = tab === 'active' ? 'active' : 'historical';
+  if (total) {
+    return `<div class="empty-state"><h3>No ${label} contributions match these filters</h3>
+      <p>Showing 0 of ${total} ${label} contributions. Clear filters to see them.</p>
+      <button class="button button-outline" type="button" data-contribution-clear>Clear filters</button></div>`;
+  }
+  if (!savedCount) {
+    return '<div class="empty-state"><h3>Your contributions will appear here</h3><p>Sync GitHub to find your authored PRs, commits, co-author credits and reviews.</p></div>';
+  }
+  const message = tab === 'active' ? 'Open and draft PRs you contributed to appear in Active.'
+    : 'Merged and closed PRs and standalone commits appear in History.';
+  return `<div class="empty-state"><h3>No ${label} contributions</h3><p>${message}</p></div>`;
 }
 async function updateContribution(id,changes){
   try{await request('/api/contributions',{method:'POST',body:JSON.stringify({username:state.data.contributions.username,id,...changes})});if('notes' in changes)contributionView.drafts.delete(id);await refresh(true);toast('notes' in changes?'Private notes saved':changes.followed?'Following PR updates through your notification inbox':'Stopped following PR updates')}
   catch(e){toast(e.message,true)}
 }
 function bindContributions(){
-  for(const tab of ['active','history'])$('contribution-'+tab).onclick=()=>{contributionView.tab=tab;const status=contributionView.status;if(status!=='any'&&((tab==='active')!==['open','draft'].includes(status)))contributionView.status='any';contributionView.limit=30;queueFilterSave();renderContributions()};
+  for(const tab of ['active','history'])$('contribution-'+tab).onclick=()=>{contributionView.tab=tab;contributionView.status=contributionStatusForTab(tab);contributionView.limit=30;queueFilterSave();renderContributions()};
   for(const [id,field] of [['contribution-repo','repo'],['contribution-role','role'],['contribution-status','status'],['contribution-period','period'],['contribution-sort','sort']])$(id).onchange=event=>{contributionView[field]=event.target.value;if(field==='status'&&event.target.value!=='any')contributionView.tab=['open','draft'].includes(event.target.value)?'active':'history';if(field==='role'&&event.target.value==='commenter'){contributionView.discussion=true;$('contribution-discussion').checked=true}contributionView.limit=30;queueFilterSave();renderContributions()};
   $('contribution-search').oninput=event=>{contributionView.query=event.target.value;contributionView.limit=30;queueFilterSave();renderContributions()};
   $('contribution-discussion').onchange=event=>{contributionView.discussion=event.target.checked;contributionView.limit=30;queueFilterSave();renderContributions()};
@@ -69,6 +101,11 @@ function bindContributions(){
   $('contribution-settings').onclick=()=>switchView('settings');
   $('contributions-list').oninput=event=>{const id=event.target.dataset.contributionNotes;if(id)contributionView.drafts.set(id,event.target.value)};
   $('contributions-list').onclick=event=>{
+    if (event.target.closest('[data-contribution-clear]')) {
+      $('contribution-filters-reset').click();
+      $('contribution-filters-reset').focus();
+      return;
+    }
     const follow=event.target.closest('[data-contribution-follow]');
     const save=event.target.closest('[data-contribution-save]');
     if(follow){const item=contributionItems().find(i=>i.id===follow.dataset.contributionFollow);updateContribution(item.id,{followed:!item.followed})}
