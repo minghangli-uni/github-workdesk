@@ -3,7 +3,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from pr_readiness import PR_ID
+from .pr_readiness import PR_ID
 
 
 PR_PATH = re.compile(r'/([\w.-]+)/([\w.-]+)/pull/([1-9][0-9]{0,9})(?:/(?:files|commits|checks))?/?', re.ASCII)

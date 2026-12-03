@@ -11,7 +11,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-SOURCE = Path(__file__).resolve().parent / 'macos' / 'NotificationPanel.swift'
+SOURCE = Path(__file__).resolve().parents[2] / 'macos' / 'NotificationPanel.swift'
 MODES = ('persistent', 'brief')
 DEFAULT_OPACITY = 92
 ACTIVE_ACCOUNT = """

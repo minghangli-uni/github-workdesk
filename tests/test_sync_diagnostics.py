@@ -1,15 +1,13 @@
 import json
 import os
-from pathlib import Path
 import sqlite3
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
-import sys
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import app
-import contributions as c
-import sync_diagnostics as d
+from src.workdesk import app
+from src.workdesk import contributions as c
+from src.workdesk import sync_diagnostics as d
 from test_contributions import Client, PROFILE
 
 EMAIL_NOTE='Verified email lookup unavailable; co-author matching uses public, noreply and configured emails.'

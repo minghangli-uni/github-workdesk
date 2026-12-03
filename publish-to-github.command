@@ -61,69 +61,100 @@ if ! git config user.email >/dev/null; then
 fi
 
 SOURCE_FILES=(
-  .gitignore
   .dockerignore
   .env.example
   .github/workflows/tests.yml
+  .gitignore
+  CONTRIBUTING.md
+  Dockerfile
+  HOSTING.md
   LICENSE
+  PHONE_ACCESS.md
   README.md
   ROADMAP.md
   SECURITY.md
-  HOSTING.md
-  CONTRIBUTING.md
-  publish-to-github.command
-  start.command
   app.py
-  notifications.py
-  mac_alerts.py
-  macos/NotificationPanel.swift
-  contributions.py
-  sync_diagnostics.py
-  local_backups.py
-  phone_access.py
-  view_filters.py
-  PHONE_ACCESS.md
   cloud.py
-  cloud_identity.py
-  cloud_push.py
-  container_start.py
-  Dockerfile
-  render.yaml
-  requirements-cloud.txt
-  static/index.html
-  static/styles.css
-  static/app.js
-  static/contributions.js
-  static/work-items.js
-  static/view-filters.js
-  static/sync-status.js
-  static/mobile.js
-  static/local-data.js
-  static/phone-access.js
-  static/mobile.css
-  static/login.html
-  static/offline.html
-  static/sw.js
-  static/manifest.webmanifest
-  static/icon-192.png
-  static/icon-512.png
-  scripts/generate-app-icons.py
-  tests/test_app.py
-  tests/test_notifications.py
-  tests/test_contributions.py
-  tests/test_sync_diagnostics.py
-  tests/test_cloud.py
-  tests/test_contributions_ui.js
-  tests/test_work_items_ui.js
-  tests/test_view_filters.py
-  tests/test_sync_status_ui.js
-  tests/test_mobile_ui.js
-  tests/test_local_backups.py
-  tests/test_phone_access.py
-  tests/test_phone_access_ui.js
-  tests/test_local_data_ui.js
   docs/dashboard-demo.png
   docs/user-guide.md
+  macos/NotificationPanel.swift
+  publish-to-github.command
+  render.yaml
+  requirements-ai.txt
+  requirements-cloud.txt
+  scripts/generate-app-icons.py
+  scripts/generate-workspace-time-zones.py
+  src/workdesk/__init__.py
+  src/workdesk/ai_assistant.py
+  src/workdesk/app.py
+  src/workdesk/cloud.py
+  src/workdesk/cloud_identity.py
+  src/workdesk/cloud_push.py
+  src/workdesk/container_start.py
+  src/workdesk/contributions.py
+  src/workdesk/local_backups.py
+  src/workdesk/mac_alerts.py
+  src/workdesk/notifications.py
+  src/workdesk/phone_access.py
+  src/workdesk/pr_dependencies.py
+  src/workdesk/pr_readiness.py
+  src/workdesk/sync_diagnostics.py
+  src/workdesk/view_filters.py
+  src/workdesk/voice_dictation.py
+  src/workdesk/work_item_links.py
+  start.command
+  static/ai-assistant.css
+  static/ai-assistant.js
+  static/ai-context.js
+  static/ai-markdown.js
+  static/ai-sign-in.html
+  static/ai-voice-worklet.js
+  static/ai-voice.js
+  static/app.js
+  static/contributions.js
+  static/daily-work.js
+  static/icon-192.png
+  static/icon-512.png
+  static/index.html
+  static/local-data.js
+  static/login.html
+  static/manifest.webmanifest
+  static/mobile.css
+  static/mobile.js
+  static/offline.html
+  static/phone-access.js
+  static/pr-readiness.js
+  static/styles.css
+  static/sw.js
+  static/sync-status.js
+  static/time-zone-cities.js
+  static/time-zone.js
+  static/vendor/markdown-it.LICENSE
+  static/vendor/markdown-it.min.js
+  static/view-filters.js
+  static/work-items.js
+  tests/test_ai_assistant.py
+  tests/test_ai_assistant_ui.js
+  tests/test_ai_voice_ui.js
+  tests/test_app.py
+  tests/test_cloud.py
+  tests/test_contributions.py
+  tests/test_contributions_ui.js
+  tests/test_daily_work_ui.js
+  tests/test_local_backups.py
+  tests/test_local_data_ui.js
+  tests/test_mobile_ui.js
+  tests/test_notifications.py
+  tests/test_phone_access.py
+  tests/test_phone_access_ui.js
+  tests/test_pr_dependencies.py
+  tests/test_pr_readiness.py
+  tests/test_sync_diagnostics.py
+  tests/test_sync_status_ui.js
+  tests/test_view_filters.py
+  tests/test_voice_dictation.py
+  tests/test_work_item_links.py
+  tests/test_work_items_ui.js
 )
 git add -- "${SOURCE_FILES[@]}"
 

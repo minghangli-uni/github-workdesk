@@ -23,7 +23,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Check Python syntax
-        run: python -m compileall -q app.py notifications.py contributions.py sync_diagnostics.py local_backups.py phone_access.py view_filters.py tests
+        run: python -m compileall -q app.py cloud.py src tests
       - name: Unit tests
         run: python -m unittest discover -s tests -v
       - name: Set up Node for UI logic tests
@@ -54,7 +54,6 @@ jobs:
           python-version: '3.12'
       - name: Install test dependencies
         run: python -m pip install -r requirements-cloud.txt -r requirements-ai.txt coverage==7.18.0
-      - run: python -m compileall -q cloud.py cloud_identity.py cloud_push.py
       - name: Unit tests with Python branch coverage
         run: python -m coverage run --branch --source=. --omit='tests/*,scripts/*' -m unittest discover -s tests -v
       - name: Report Python coverage
@@ -77,6 +76,21 @@ jobs:
           retention-days: 14
       - name: Build hosted container
         run: docker build -t github-workdesk:test .
+      - name: Verify hosted container startup
+        env:
+          WORKDESK_PUBLIC_URL: https://workdesk.example.test
+          WORKDESK_OWNER_ID: '42'
+          WORKDESK_SECRET_KEY: fictional-secret-for-the-container-startup-test
+          GITHUB_CLIENT_ID: fictional-client-id
+          GITHUB_CLIENT_SECRET: fictional-client-secret
+        run: |
+          container=$(docker run --detach --publish 127.0.0.1::10000 \
+            --env WORKDESK_PUBLIC_URL --env WORKDESK_OWNER_ID --env WORKDESK_SECRET_KEY \
+            --env GITHUB_CLIENT_ID --env GITHUB_CLIENT_SECRET github-workdesk:test)
+          trap 'docker logs "$container"; docker rm --force "$container"' EXIT
+          address=$(docker port "$container" 10000/tcp)
+          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 \
+            --header 'Host: workdesk.example.test' "http://$address/api/health"
     outputs:
       coverage: ${{ steps.coverage.outputs.percent }}
 

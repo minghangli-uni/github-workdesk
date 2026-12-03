@@ -10,7 +10,7 @@ import sys
 import threading
 import wave
 
-from ai_assistant import AIError
+from .ai_assistant import AIError
 
 
 ENGINE = 'qwen3'

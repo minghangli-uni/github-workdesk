@@ -4,15 +4,13 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import sys
 import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import app
-import phone_access as phone
+from src.workdesk import app
+from src.workdesk import phone_access as phone
 
 CONFIG = {'enabled': True, 'host': 'my-mac.example.ts.net', 'owner': 'owner@example.com'}
 HOST = phone.authority(CONFIG)

@@ -1,13 +1,10 @@
 import json
 import os
-from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
-import sys
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import app
+from src.workdesk import app
 
 
 class TestWorkdesk(unittest.TestCase):
@@ -15,7 +12,7 @@ class TestWorkdesk(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.env = patch.dict(os.environ, {'WORKDESK_DATA_DIR': self.temp.name})
         self.env.start()
-        contribution_sync = patch("app.contributions.sync", return_value={"errors": [], "warnings": []})
+        contribution_sync = patch("src.workdesk.app.contributions.sync", return_value={"errors": [], "warnings": []})
         contribution_sync.start()
         self.addCleanup(contribution_sync.stop)
         app.init_db()

@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import app
-from local_backups import Backups
+from src.workdesk import app
+from src.workdesk.local_backups import Backups
 
 
 class LocalAPI(app.WorkdeskAPI):

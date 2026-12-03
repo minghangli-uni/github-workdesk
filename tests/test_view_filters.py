@@ -1,14 +1,11 @@
 import json
 import os
-from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import app
-import view_filters
+from src.workdesk import app
+from src.workdesk import view_filters
 
 
 class TestSavedFilters(unittest.TestCase):

@@ -1,14 +1,11 @@
 import json
 import os
-from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
-import sys
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-import app
-import contributions as c
-import notifications as n
+from src.workdesk import app
+from src.workdesk import contributions as c
+from src.workdesk import notifications as n
 
 PROFILE={'login':'sample-user','id':123,'email':'sample@example.com'}
 DATE='2026-11-10T00:00:00Z'

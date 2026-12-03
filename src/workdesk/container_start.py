@@ -15,7 +15,8 @@ def main():
         os.setgroups([])
         os.setgid(10001)
         os.setuid(10001)
-    os.execv(sys.executable, [sys.executable, '/opt/workdesk/cloud.py'])
+    launcher = Path(__file__).resolve().parents[2] / 'cloud.py'
+    os.execv(sys.executable, [sys.executable, str(launcher)])
 
 
 if __name__ == '__main__':

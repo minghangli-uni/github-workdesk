@@ -9,7 +9,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 import requests
 from pywebpush import webpush
 
-from cloud_identity import digest
+from .cloud_identity import digest
 
 
 def b64(value):

@@ -8,11 +8,9 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
-import sys
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import app
-import mac_alerts
-import notifications as n
+from src.workdesk import app
+from src.workdesk import mac_alerts
+from src.workdesk import notifications as n
 
 
 def thread(identifier='1', updated='2026-11-10T00:00:00Z', **overrides):
@@ -442,6 +440,8 @@ class TestNotificationAPI(unittest.TestCase):
             config = plistlib.loads((Path(folder)/'watcher.plist').read_bytes())
             self.assertEqual(config['StartInterval'], 60)
             self.assertEqual(config['ProgramArguments'][-1], 'check-notifications')
+            self.assertEqual(Path(config['ProgramArguments'][1]), Path(__file__).resolve().parents[1] / 'app.py')
+            self.assertEqual(Path(config['WorkingDirectory']), Path(config['ProgramArguments'][1]).parent)
             self.assertNotIn('secret-test-token', str(config))
             app.remove_watcher()
             self.assertFalse((Path(folder)/'watcher.plist').exists())

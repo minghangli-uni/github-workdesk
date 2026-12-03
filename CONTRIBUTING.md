@@ -10,6 +10,8 @@ Thanks for considering a contribution to GitHub Workdesk.
 
 The core app uses the Python standard library and vanilla JavaScript, with no required build step. Prefer keeping the local install straightforward.
 
+The Python implementation lives in `src/workdesk/`. The root `app.py` and `cloud.py` are launchers for the local and hosted modes. Browser assets live in `static/`, and development utilities live in `scripts/`.
+
 ## CI and coverage
 
 GitHub Actions runs the Python and JavaScript tests and builds the optional hosted container on pushes and pull requests. The hosted job measures Python branch coverage and includes the report in its run summary and the `python-coverage` artifact. The README shows the coverage published for the current `main` commit. GitHub Actions supplies its own repository token for that update.

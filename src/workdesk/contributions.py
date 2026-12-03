@@ -3,7 +3,7 @@ from datetime import datetime, timezone, timedelta
 import hashlib
 import json
 import re
-import sync_diagnostics
+from . import sync_diagnostics
 
 REPO = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/(?!\.{1,2}\Z)[A-Za-z0-9_.-]+\Z')
 EMAIL = re.compile(r'[^\s<>"\\]+@[^\s<>"\\]+\.[^\s<>"\\]+\Z')
