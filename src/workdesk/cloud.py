@@ -92,7 +92,7 @@ class CloudAPI(core.WorkdeskAPI):
 
     def handle_error(self, exc):
         if isinstance(exc, HTTPException):
-            return jsonify(error=exc.name), exc.code
+            return jsonify(error='The HTTP request could not be processed.'), exc.code
         if isinstance(exc, KeyError):
             return jsonify(error='Item not found.'), 404
         if isinstance(exc, (ValueError, TypeError)):
@@ -241,7 +241,7 @@ def create_app():
 
     @web.errorhandler(HTTPException)
     def http_error(exc):
-        return jsonify(error=exc.name), exc.code
+        return jsonify(error='The HTTP request could not be processed.'), exc.code
 
     @web.get('/api/health')
     def health():
