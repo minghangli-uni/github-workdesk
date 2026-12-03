@@ -320,6 +320,13 @@ def chat_github_scopes():
 
 
 def lookup_public_github(plan):
+    if plan.get('personal') in chat_lookup.PERSONAL_LOOKUPS:
+        try:
+            token = github_token()
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            token = ''
+        client = GitHubClient(token, timeout=6, text_matches=True) if token else None
+        return chat_lookup.personal_lookup(client, plan, chat_github_scopes)
     return chat_lookup.github_lookup(GitHubClient('', timeout=6, text_matches=True), plan, chat_github_scopes)
 
 
