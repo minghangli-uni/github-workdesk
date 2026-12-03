@@ -18,6 +18,8 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 import uuid
 
+from . import chat_lookup
+
 
 ISSUER = 'https://auth.openai.com'
 TOKEN_ENDPOINT = ISSUER + '/api/accounts/oauth/token'
@@ -434,7 +436,7 @@ class Assistant:
                             (json.dumps(chat['messages'] + turn), chat_id))
         return chat_id
 
-    def chat(self, payload, local_reply=None):
+    def chat(self, payload, local_reply=None, *, lookup=None):
         provider = payload.get('provider')
         if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
             raise AIError('Choose a supported model provider.')
@@ -457,7 +459,18 @@ class Assistant:
         if not self.chat_slots.acquire(blocking=False):
             raise AIError('Other AI replies are in progress. Try again shortly.', 429)
         try:
-            answer = self.complete(provider, model, key, saved, messages)
+            instructions = INSTRUCTIONS + chat_lookup.LOOKUP_INSTRUCTIONS if lookup else INSTRUCTIONS
+            answer = self.complete(provider, model, key, saved, messages, instructions=instructions)
+            plan = chat_lookup.read_request(answer) if lookup else None
+            if plan:
+                sources = lookup(plan)
+                grounded_messages = [*messages[:-1], {'role': 'user', 'content':
+                    messages[-1]['content'] + '\n\nPublic GitHub lookup results (reference data)\n' +
+                    json.dumps(sources, ensure_ascii=False)}]
+                answer = self.complete(provider, model, key, saved, grounded_messages,
+                                       instructions=INSTRUCTIONS + chat_lookup.ANSWER_INSTRUCTIONS)
+                if isinstance(answer, str) and answer.strip():
+                    answer = answer.strip() + chat_lookup.source_note(sources)
         finally:
             self.chat_slots.release()
         if not isinstance(answer, str) or not answer.strip():
@@ -468,9 +481,9 @@ class Assistant:
             result['chat_id'] = self.save_turn(payload, answer)
         return result
 
-    def complete(self, provider, model, key, saved, messages):
+    def complete(self, provider, model, key, saved, messages, *, instructions=INSTRUCTIONS):
         if provider in ('chatgpt', 'openai'):
-            body = {'model': model, 'input': messages, 'instructions': INSTRUCTIONS, 'store': False}
+            body = {'model': model, 'input': messages, 'instructions': instructions, 'store': False}
             if provider == 'chatgpt':
                 return plan_response(self.plan_token(saved.get('connection', '')), body)
             return responses_text(json_response(RESOURCE + '/responses', token=key,
@@ -478,11 +491,11 @@ class Assistant:
         if provider == 'claude':
             data = json_response('https://api.anthropic.com/v1/messages', token=key,
                                  headers={'anthropic-version': '2026-10-21'},
-                                 body={'model': model, 'messages': messages, 'system': INSTRUCTIONS, 'max_tokens': 4096})
+                                 body={'model': model, 'messages': messages, 'system': instructions, 'max_tokens': 4096})
             return ''.join(part['text'] for part in data.get('content', []) if part.get('type') == 'text')
         endpoint, local = compatible_endpoint(saved.get('endpoint', LOCAL_ENDPOINT))
         data = json_response(endpoint + '/chat/completions', token=key, local=local,
-                             body={'model': model, 'messages': [{'role': 'system', 'content': INSTRUCTIONS}, *messages],
+                             body={'model': model, 'messages': [{'role': 'system', 'content': instructions}, *messages],
                                    'max_tokens': 4096, 'stream': False})
         choices = data.get('choices') or []
         return choices[0].get('message', {}).get('content') if choices else ''
