@@ -1052,7 +1052,12 @@ class WorkdeskAPI:
 
     def handle_error(self, exc):
         status = 404 if isinstance(exc, KeyError) else 400 if isinstance(exc, (ValueError, TypeError)) else 500
-        return self.send_json({'error': str(exc)}, status)
+        messages = {
+            400: 'Invalid Workdesk request. Check the values and try again.',
+            404: 'Item not found.',
+            500: 'The request could not be completed. Retry or check your GitHub connection.',
+        }
+        return self.send_json({'error': messages[status]}, status)
 
     def do_GET(self):
         if not self.allowed_host():
@@ -1322,6 +1327,13 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
         hosts = self.headers.get_all('Host', [])
         port = self.server.server_address[1]
         return hosts in ([f'127.0.0.1:{port}'], [f'localhost:{port}'])
+
+    def handle_error(self, exc):
+        if isinstance(exc, (ValueError, TypeError)):
+            return self.send_json({'error': str(exc)}, 400)
+        if isinstance(exc, RuntimeError):
+            return self.send_json({'error': str(exc)}, 500)
+        return super().handle_error(exc)
 
     def end_headers(self):
         self.send_header('X-Frame-Options', 'DENY')
