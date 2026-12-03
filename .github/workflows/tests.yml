@@ -89,7 +89,7 @@ jobs:
             --env GITHUB_CLIENT_ID --env GITHUB_CLIENT_SECRET github-workdesk:test)
           trap 'docker logs "$container"; docker rm --force "$container"' EXIT
           address=$(docker port "$container" 10000/tcp)
-          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 \
+          curl --fail --silent --show-error --retry 15 --retry-all-errors --retry-delay 1 --max-time 3 \
             --header 'Host: workdesk.example.test' "http://$address/api/health"
     outputs:
       coverage: ${{ steps.coverage.outputs.percent }}
