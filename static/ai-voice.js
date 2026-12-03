@@ -68,7 +68,7 @@ function queueAIVoiceSegment(session, segment) {
     if (aiRecording !== session) return;
     try {
       const result = await request('/api/ai/voice', {method:'POST', body:segment.audio, signal:session.controller.signal,
-        headers:{'Content-Type':'audio/wav'}});
+        headers:{'Content-Type':'audio/wav', 'X-Workdesk-Voice-Model':session.model}});
       if (typeof result.text !== 'string') throw Error('TypeWhisper returned an invalid transcript.');
       segment.text = result.text;
       segment.audio = null;
@@ -239,8 +239,10 @@ async function startAIVoice() {
     aiStatus('ai-chat-status', 'Checking TypeWhisper…');
     // Resume from the button’s user gesture before waiting for the local service.
     void session.audio.resume().catch(() => {});
-    await request('/api/ai/voice', {signal:session.controller.signal});
+    const {model, label} = await request('/api/ai/voice', {signal:session.controller.signal});
     if (aiRecording !== session) return;
+    if (!model || !label) throw Error('Dictation could not select a local model. Refresh Workdesk and try again.');
+    session.model = model;
     session.stream = await navigator.mediaDevices.getUserMedia({video:false, audio:{channelCount:1}});
     if (aiRecording !== session) {
       releaseAIVoice(session);
@@ -264,7 +266,7 @@ async function startAIVoice() {
     session.timer = setTimeout(() => stopAIVoice(session, true), AI_VOICE_LIMIT_SECONDS * 1000);
     showAIVoice(session.phase);
     startAIVoiceMeter(session, analyser);
-    aiStatus('ai-chat-status', 'Listening. Click Stop recording when you’re done.');
+    aiStatus('ai-chat-status', `Listening with ${label} on this Mac. Click Stop recording when you’re done.`);
   } catch (error) {
     if (aiRecording !== session && session) return;
     cancelAIVoice();

@@ -1361,7 +1361,7 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
                 self.connection.settimeout(None)
             if len(audio) != size:
                 raise ai_assistant.AIError('The recording did not finish uploading. Try again.')
-            return self.send_json(voice_dictation.transcribe(audio))
+            return self.send_json(voice_dictation.transcribe(audio, self.headers.get('X-Workdesk-Voice-Model')))
         if (self.headers.get_content_type() != 'application/json' or self.headers.get('Transfer-Encoding')
                 or len(lengths) != 1 or not re.fullmatch(r'[0-9]{1,6}', lengths[0])):
             raise ai_assistant.AIError('A JSON request with a valid size is required.')

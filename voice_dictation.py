@@ -14,7 +14,10 @@ from ai_assistant import AIError
 
 
 ENGINE = 'qwen3'
-MODEL = 'qwen3-asr-0.6b-6bit'
+MODELS = {
+    'qwen3-asr-1.7b-6bit': 'Qwen3-ASR 1.7B (6-bit)',
+    'qwen3-asr-0.6b-6bit': 'Qwen3-ASR 0.6B (6-bit)',
+}
 MAX_AUDIO_BYTES = 24_000_044
 _transcribing = threading.Lock()
 
@@ -41,11 +44,11 @@ def _local_api():
     return port, token
 
 
-def _request(path, *, audio=None):
+def _request(path, *, audio=None, model=None):
     port, token = _local_api()
     headers = {'Authorization': 'Bearer ' + token, 'Accept': 'application/json'}
     if audio is not None:
-        headers.update({'Content-Type': 'audio/wav', 'X-Engine': ENGINE, 'X-Model': MODEL,
+        headers.update({'Content-Type': 'audio/wav', 'X-Engine': ENGINE, 'X-Model': model,
                         'X-Response-Format': 'verbose_json', 'X-Apply-Corrections': 'false'})
     connection = HTTPConnection('127.0.0.1', port, timeout=120 if audio is not None else 5)
     try:
@@ -55,7 +58,9 @@ def _request(path, *, audio=None):
             if response.status in (401, 403):
                 raise AIError('TypeWhisper rejected the local connection. Restart its API Server.', 503)
             if response.status in (404, 409):
-                raise AIError('In TypeWhisper, download and load Qwen3 0.6B (6-bit), then try again.', 503)
+                if model:
+                    raise AIError(f'In TypeWhisper, download and load {MODELS[model]}, then try again.', 503)
+                raise AIError('Update TypeWhisper and make sure its local API Server is running.', 503)
             raise AIError(f'TypeWhisper could not process the recording (HTTP {response.status}).', 502)
         data = json.loads(response.read(2_000_000))
     except (OSError, HTTPException, json.JSONDecodeError):
@@ -69,15 +74,17 @@ def _request(path, *, audio=None):
 
 def status():
     models = _request('/v1/models').get('models', [])
-    if isinstance(models, list) and any(
-        isinstance(model, dict) and model.get('engine') == ENGINE
-        and model.get('id') == MODEL and model.get('downloaded') for model in models
-    ):
-        return {'ready': True}
-    raise AIError('Install Qwen3 ASR in TypeWhisper, then download and load Qwen3 0.6B (6-bit).', 503)
+    if isinstance(models, list):
+        for model, label in MODELS.items():
+            if any(isinstance(entry, dict) and entry.get('engine') == ENGINE
+                   and entry.get('id') == model and entry.get('downloaded') is True for entry in models):
+                return {'ready': True, 'model': model, 'label': label}
+    raise AIError('Install Qwen3 ASR in TypeWhisper, then download and load Qwen3-ASR 1.7B (6-bit) or 0.6B (6-bit).', 503)
 
 
-def transcribe(audio):
+def transcribe(audio, model=None):
+    if model is not None and model not in MODELS:
+        raise AIError('This dictation model is unavailable. Start a new recording.')
     try:
         with wave.open(BytesIO(audio), 'rb') as data:
             if data.getnchannels() != 1 or data.getsampwidth() != 2 or not 8_000 <= data.getframerate() <= 192_000:
@@ -90,11 +97,12 @@ def transcribe(audio):
     if not _transcribing.acquire(blocking=False):
         raise AIError('Another recording is being transcribed. Try again in a moment.', 429)
     try:
-        result = _request('/v1/transcribe?await_download=1', audio=audio)
+        model = model or status()['model']
+        result = _request('/v1/transcribe?await_download=1', audio=audio, model=model)
     finally:
         _transcribing.release()
-    if result.get('engine') != ENGINE or result.get('model') != MODEL:
-        raise AIError('TypeWhisper did not return a transcription from the local Qwen3 model.', 502)
+    if result.get('engine') != ENGINE or result.get('model') != model:
+        raise AIError(f'TypeWhisper did not return a transcription from the selected local model, {MODELS[model]}.', 502)
     text = result.get('text')
     if not isinstance(text, str):
         raise AIError('TypeWhisper did not return transcription text.', 502)
