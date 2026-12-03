@@ -13,7 +13,7 @@ Platform checks start the local dashboard, save a task, restart Workdesk, and ve
 ## Quick start
 
 1. **Install [Python 3.10 or newer](https://www.python.org/downloads/)**. For GitHub sync and notifications, also install [GitHub CLI](https://github.com/cli/cli#installation) or provide a GitHub token.
-2. **Download the source** with **Code → Download ZIP** on GitHub, then extract it. Open a terminal in the extracted folder that contains `app.py`. On Windows, open that folder in File Explorer, type `powershell` in the address bar, and press Enter.
+2. **Download the source ZIP** from [Releases](https://github.com/minghangli-uni/github-workdesk/releases), or use **Code → Download ZIP** for the current development branch. Extract it and open a terminal in the folder containing `app.py`. On Windows, open that folder in File Explorer, type `powershell` in the address bar, and press Enter.
 3. **Sign in before your first sync.** Run the commands below, follow the browser prompts, and confirm that `gh auth status` shows the right account. Skip this if the correct account is already signed in or you supply a GitHub token through your environment.
 
    ```sh
