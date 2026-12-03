@@ -31,6 +31,7 @@ import uuid
 import webbrowser
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import ai_assistant
+from . import chat_lookup
 from . import voice_dictation
 from . import notifications
 from . import mac_alerts
@@ -240,9 +241,10 @@ class GitHubAPIError(RuntimeError):
 
 
 class GitHubClient:
-    def __init__(self, token, *, timeout=35):
+    def __init__(self, token, *, timeout=35, text_matches=False):
         self.token = token
         self.timeout = timeout
+        self.accept = 'application/vnd.github.text-match+json' if text_matches else 'application/vnd.github+json'
         self._detail_cache = {}
 
     def get(self, route, params=None):
@@ -264,8 +266,8 @@ class GitHubClient:
 
     def _request(self, url, body=None):
         req = Request(url, data=body, headers={
-            'Authorization': f'Bearer {self.token}',
-            'Accept': 'application/vnd.github+json',
+            **({'Authorization': f'Bearer {self.token}'} if self.token else {}),
+            'Accept': self.accept,
             'X-GitHub-Api-Version': '2022-11-28',
             'User-Agent': 'github-workdesk/1.0',
             **({'Content-Type': 'application/json'} if body is not None else {}),
@@ -302,6 +304,30 @@ class GitHubClient:
             if len(found) >= total or not response.get('items'):
                 break
         return found, bool(complete and len(found) >= total and total <= 1000)
+
+
+def chat_github_scopes():
+    with closing(db_conn()) as con:
+        settings = get_settings(con)
+        orgs = [f'org:{org.lower()}' for org in settings.get('focus_orgs', []) if chat_lookup.valid(org, chat_lookup.ORG)]
+        repos = [f'repo:{repo.lower()}' for repo in settings.get('contribution_repos', [])
+                 if chat_lookup.valid(repo, chat_lookup.REPO)]
+        if not orgs:
+            recent = con.execute("""SELECT repo FROM tasks WHERE source='github' AND repo <> ''
+                                    GROUP BY repo ORDER BY MAX(updated_at) DESC LIMIT 10""")
+            repos.extend(f'repo:{row[0].lower()}' for row in recent if chat_lookup.valid(row[0], chat_lookup.REPO))
+    return orgs + repos
+
+
+def lookup_public_github(plan):
+    if plan.get('personal') in chat_lookup.PERSONAL_LOOKUPS:
+        try:
+            token = github_token()
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            token = ''
+        client = GitHubClient(token, timeout=6, text_matches=True) if token else None
+        return chat_lookup.personal_lookup(client, plan, chat_github_scopes)
+    return chat_lookup.github_lookup(GitHubClient('', timeout=6, text_matches=True), plan, chat_github_scopes)
 
 
 def normalize_gh(item, role, client=None):
@@ -1413,7 +1439,8 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
         if path == '/api/ai/chat':
             if 'work_item' in payload:
                 return self.send_json(AI.chat(payload, save_daily_work_from_chat))
-            return self.send_json(AI.chat(payload))
+            lookup = lookup_public_github if 'chat_id' in payload else None
+            return self.send_json(AI.chat(payload, lookup=lookup))
         return self.send_json({'error': 'Not found'}, 404)
 
     def do_GET(self):

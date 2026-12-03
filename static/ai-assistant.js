@@ -62,7 +62,7 @@ function renderAISources() {
   const ranges = 'Dates use ' + workspaceTimeZoneLabel(zone, state.data.settings) + '. Open PRs and issues show the current snapshot.';
   $('ai-context-note').textContent = sources.length
     ? `Selected titles, statuses, dates and links are sent to ${destination} with this message. ${ranges}`
-    : 'Only this conversation is sent. Select sources to include current Workdesk records.';
+    : 'Select sources to include Workdesk records with this conversation.';
 }
 
 function applyAISettings(settings) {

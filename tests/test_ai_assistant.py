@@ -85,6 +85,41 @@ class TestAssistant(unittest.TestCase):
             self.assertNotEqual(assistant.chat(request)['chat_id'], chat_id)
         self.assertEqual(len(assistant.history()['chats']), 2)
 
+    def test_github_lookup_uses_previous_turn_and_keeps_retrieved_evidence_out_of_history(self):
+        settings = self.assistant.configure({'provider':'compatible', 'model':'test', 'endpoint':ai.LOCAL_ENDPOINT})
+        payload = {'provider':'compatible', 'connection':settings['providers']['compatible']['connection'],
+                   'chat_id':None, 'messages':[{'role':'user', 'content':'Find the issue about crashes and resubmission.'}]}
+        with patch.object(self.assistant, 'complete', return_value='Which repository?'):
+            chat_id = self.assistant.chat(payload)['chat_id']
+        history = self.assistant.history(chat_id)['messages']
+        payload.update(chat_id=chat_id, revision=2, messages=[*history, {
+            'role':'user', 'content':'https://github.com/example/configs'}])
+        plan = {'lookup':'github', 'repo':'example/configs', 'queries':['resub crash']}
+        url = 'https://github.com/example/configs/issues/12'
+        hits = {'scope':'example/configs', 'status':'matches', 'results':[
+            {'url':url, 'body':'The original unabridged evidence'}]}
+        with patch.object(self.assistant, 'complete', side_effect=[json.dumps(plan), 'Issue 12 is related.']) as complete, \
+             patch.object(ai.chat_lookup, 'github_lookup', return_value=hits) as lookup:
+            result = self.assistant.chat(payload, lookup=lookup)
+        lookup.assert_called_once_with(plan)
+        first, second = complete.call_args_list
+        self.assertEqual(first.args[4], payload['messages'])
+        self.assertIn('original clues', first.kwargs['instructions'])
+        self.assertIn('original unabridged evidence', second.args[4][-1]['content'])
+        self.assertIn(url, result['reply'])
+        self.assertNotIn('original unabridged evidence', json.dumps(self.assistant.history(chat_id)))
+
+    def test_general_chat_with_lookup_available_uses_one_completion(self):
+        settings = self.assistant.configure({'provider':'compatible', 'model':'test', 'endpoint':ai.LOCAL_ENDPOINT})
+        payload = {'provider':'compatible', 'connection':settings['providers']['compatible']['connection'],
+                   'messages':[{'role':'user', 'content':'Write a short meeting invitation.'}]}
+        with patch.object(self.assistant, 'complete', return_value='Would you like to meet on Friday?') as complete, \
+             patch.object(ai.chat_lookup, 'github_lookup') as lookup:
+            result = self.assistant.chat(payload, lookup=lookup)
+        self.assertEqual(result['reply'], 'Would you like to meet on Friday?')
+        complete.assert_called_once()
+        lookup.assert_not_called()
+
     @unittest.skipUnless(importlib.util.find_spec('jwt'), 'optional ChatGPT OAuth dependency')
     def test_oauth_validates_state_and_signature_and_refreshes_rotating_token(self):
         from cryptography.hazmat.primitives.asymmetric import rsa
