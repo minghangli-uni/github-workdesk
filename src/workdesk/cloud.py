@@ -92,11 +92,11 @@ class CloudAPI(core.WorkdeskAPI):
 
     def handle_error(self, exc):
         if isinstance(exc, HTTPException):
-            return jsonify(error=exc.description), exc.code
+            return jsonify(error=exc.name), exc.code
         if isinstance(exc, KeyError):
             return jsonify(error='Item not found.'), 404
         if isinstance(exc, (ValueError, TypeError)):
-            return jsonify(error=str(exc)), 400
+            return jsonify(error='Invalid Workdesk request. Check the values and try again.'), 400
         return jsonify(error='The request could not be completed. Retry or check your GitHub connection.'), 500
 
 
@@ -152,8 +152,11 @@ def import_backup(payload, login):
                             raise ValueError('Contribution fields do not match.')
                         if not core.contributions.REPO.fullmatch(row['repo']):
                             raise ValueError('Invalid contribution repository.')
-                    columns = ','.join('"' + k + '"' for k in row)
-                    con.execute(f'INSERT INTO {table} ({columns}) VALUES ({",".join("?" for _ in row)})', tuple(row.values()))
+                    fields = [field for field in schema if field in row]
+                    columns = ','.join('"' + field + '"' for field in fields)
+                    placeholders = ','.join('?' for _ in fields)
+                    con.execute(f'INSERT INTO {table} ({columns}) VALUES ({placeholders})',
+                                tuple(row[field] for field in fields))
                     total += 1
             settings = payload.get('settings', [])
             if not isinstance(settings, list):
@@ -238,7 +241,7 @@ def create_app():
 
     @web.errorhandler(HTTPException)
     def http_error(exc):
-        return jsonify(error=exc.description), exc.code
+        return jsonify(error=exc.name), exc.code
 
     @web.get('/api/health')
     def health():
@@ -252,8 +255,8 @@ def create_app():
     def begin_login():
         try:
             state, url = identity.begin()
-        except RuntimeError as exc:
-            return Response(str(exc), status=429, mimetype='text/plain')
+        except RuntimeError:
+            return Response('Too many sign-in attempts. Try again in a few minutes.', status=429, mimetype='text/plain')
         response = redirect(url)
         response.set_cookie(FLOW_COOKIE, state, max_age=600, secure=True, httponly=True, samesite='Lax', path='/')
         return response
@@ -274,8 +277,9 @@ def create_app():
                     con.execute('DELETE FROM sessions WHERE id=?', (old['id'],))
             response = redirect('/')
             response.set_cookie(COOKIE, cookie, max_age=30 * 86400, secure=True, httponly=True, samesite='Lax', path='/')
-        except (ValueError, RuntimeError, PermissionError) as exc:
-            response = Response(str(exc) + '\nReturn to /login to try again.', status=403, mimetype='text/plain')
+        except (ValueError, RuntimeError, PermissionError):
+            response = Response('GitHub sign-in could not be completed. Return to /login to try again.',
+                                status=403, mimetype='text/plain')
         response.delete_cookie(FLOW_COOKIE, secure=True, httponly=True, samesite='Lax', path='/')
         return response
 
@@ -314,16 +318,16 @@ def create_app():
     def import_data():
         try:
             return jsonify(imported=import_backup(request.get_json(), identity.get('login')))
-        except ValueError as exc:
-            return jsonify(error=str(exc)), 400
+        except ValueError:
+            return jsonify(error='Could not import the backup. Check that it belongs to this account and that the workspace is empty.'), 400
 
     @web.post('/api/push/subscribe')
     def subscribe():
         try:
             push.subscribe(request.get_json(), g.identity_session['id'])
             return jsonify(ok=True)
-        except ValueError as exc:
-            return jsonify(error=str(exc)), 400
+        except ValueError:
+            return jsonify(error='Could not enable alerts. Check the device subscription and try again.'), 400
 
     @web.post('/api/push/unsubscribe')
     def unsubscribe():
@@ -333,8 +337,8 @@ def create_app():
         try:
             push.unsubscribe(data.get('endpoint'))
             return jsonify(ok=True)
-        except ValueError as exc:
-            return jsonify(error=str(exc)), 400
+        except ValueError:
+            return jsonify(error='Could not disable alerts. Reload Workdesk and try again.'), 400
 
     @web.route('/api/<path:path>', methods=['GET', 'POST', 'PATCH', 'DELETE'])
     def api(path):

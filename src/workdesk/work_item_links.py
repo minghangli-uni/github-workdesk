@@ -9,8 +9,19 @@ STOP_WORDS = set('a an and add configuration config fix for help in investigate 
 
 
 def words(value):
-    value = re.sub(r'\b(\d+)\s+km\b', r'\1km', value.casefold())
-    terms = re.findall(r'[^\W_]+', value)
+    value = value.casefold()
+    terms = []
+    previous = None
+    for token in re.finditer(r'[^\W_]+', value):
+        term = token.group()
+        if (previous and term == 'km' and previous.group().isdecimal()
+                and value[previous.end():token.start()].isspace()
+                and (previous.start() == 0 or value[previous.start()-1] != '_')
+                and (token.end() == len(value) or value[token.end()] != '_')):
+            terms[-1] += term
+        else:
+            terms.append(term)
+        previous = token
     return ['optimisation' if term.startswith(('optimis', 'optimiz')) else term.removesuffix('m')
             if re.fullmatch(r'\d+km', term) else term for term in terms]
 

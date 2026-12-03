@@ -124,5 +124,5 @@ test('the Markdown view recognizes formatted text and keeps other formats out of
   assert.match(markdown.html, /<input type="checkbox"[^>]*checked>/);
   assert.match(markdown.html, /href="https:\/\/example\.net\/"[^>]*rel="noopener noreferrer"/);
   assert.match(markdown.html, /Alt text/);
-  assert.doesNotMatch(markdown.html, /href="javascript:|<script>|<img/);
+  assert.doesNotMatch(markdown.html, /href="javascript:|<script\b|<img\b/i);
 });
