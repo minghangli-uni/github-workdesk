@@ -8,6 +8,8 @@ A local dashboard for your GitHub pull requests, reviews, issues, notifications,
 
 Platform checks start the local dashboard, save a task, restart Workdesk, and verify a SQLite backup. See [optional features](#optional-features) for platform-specific setup.
 
+[![CodeQL](https://github.com/minghangli-uni/github-workdesk/actions/workflows/codeql.yml/badge.svg?branch=main&event=push)](https://github.com/minghangli-uni/github-workdesk/actions/workflows/codeql.yml?query=branch%3Amain+event%3Apush) [![Security policy](https://img.shields.io/badge/security-policy-blue)](SECURITY.md)
+
 ## Quick start
 
 1. **Install [Python 3.10 or newer](https://www.python.org/downloads/)**. For GitHub sync and notifications, also install [GitHub CLI](https://github.com/cli/cli#installation) or provide a GitHub token.
@@ -49,6 +51,6 @@ The base app runs on Python's standard library. Starting it creates the local wo
 
 ## Saving everything locally
 
-Workdesk reads from GitHub and keeps your tasks, notes, downloaded metadata, and automatic backups on your computer. No hosting subscription is required. See [backup locations and restore steps](docs/user-guide.md#saving-everything-locally) or the [full user guide](docs/user-guide.md).
+Workdesk reads from GitHub and keeps your tasks, notes, downloaded metadata, and automatic backups on your computer in local mode. See [backup and restore](docs/user-guide.md#saving-everything-locally) and the [security and privacy policy](SECURITY.md) for storage, network access, and private vulnerability reporting.
 
 [Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md) · [MIT License](LICENSE)

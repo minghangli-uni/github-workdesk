@@ -1,14 +1,40 @@
 # Security and privacy
 
-GitHub Workdesk supports **local-only mode** (`app.py`) and **single-owner hosted mode** (`cloud.py`). Source files must never contain your database, credentials, backups, or real work records.
+## Report a vulnerability
 
-- Local `app.py` binds to `127.0.0.1`. Never port-forward or publicly expose this unauthenticated development server. Use the separate authenticated cloud entry point for hosting.
-- GitHub API access requires a `gh` authentication session or a token supplied at runtime. Use the minimum permissions necessary and authorize access to private organization repositories only if required. No token is bundled with this repository.
-- The app's GitHub integration is read-only. Local task editing does not write to GitHub.
-- Keep your SQLite database, exports, tokens, screenshots and log files outside Git. `.gitignore` blocks common local-data names, and the publisher stages only an explicit list of source files. Still review `git status` and commit history before publishing.
-- Demo screenshots should only contain fictional repository names and synthetic data. Do not post private GitHub issue/PR titles in public bug reports.
-- A public source repository does not make your dashboard public. Local data resides on your machine; hosted data resides on your chosen server and requires owner sign-in.
-- To report a security vulnerability, use a private contact channel or GitHub's private vulnerability reporting feature if enabled. Avoid posting exploit details or tokens in public issues.
+Use GitHub’s [private vulnerability reporting form](https://github.com/minghangli-uni/github-workdesk/security/advisories/new).
+Include the Workdesk commit or version, your operating system, and the affected
+mode. Use fictional data in screenshots and logs. Keep tokens, real work records,
+and vulnerability details out of public issues.
+
+## Local storage and network access
+
+- Local Workdesk binds to `127.0.0.1` and checks the exact local host and port.
+  Browser writes require same-origin JSON requests. The local service trusts
+  software on your computer that can reach its loopback port. Keep the service
+  off the public internet and use authenticated hosted mode for public access.
+- The workspace and backups use ordinary SQLite files. On macOS and Linux,
+  newly created data folders are owner-only and Workdesk restricts the workspace
+  database to its owner. On Windows, access depends on the data folder’s
+  Windows permissions. Enable operating-system disk encryption if you need
+  protection at rest. Treat backup and export copies as sensitive.
+- GitHub sync and notifications send requests to GitHub. Workdesk uses a local
+  `gh` session or an environment token, and its repository integration reads
+  GitHub data. Local edits are saved to your workspace.
+- If you enable Ask AI, the connected provider receives messages you send,
+  relevant chat history, and the workspace context you choose to include.
+  Local dictation sends audio to TypeWhisper on the same Mac. AI credentials
+  and chat history are stored in a separate database excluded from workspace
+  backups and exports.
+
+## Automated checks
+
+GitHub CodeQL analyzes the Python and JavaScript source on changes to `main`,
+pull requests, and a weekly schedule. Dependabot checks dependency advisories
+and proposes updates. The CodeQL badge reports the workflow result. A passing
+scan does not guarantee the absence of vulnerabilities.
+
+## Hosted mode
 
 Hosted mode requires an HTTPS origin, GitHub OAuth credentials, a random encryption
 secret, and the owner's numeric GitHub ID. OAuth uses state, PKCE, an expiring

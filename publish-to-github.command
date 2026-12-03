@@ -63,6 +63,8 @@ fi
 SOURCE_FILES=(
   .dockerignore
   .env.example
+  .github/dependabot.yml
+  .github/workflows/codeql.yml
   .github/workflows/linux.yml
   .github/workflows/local-smoke.yml
   .github/workflows/macos.yml

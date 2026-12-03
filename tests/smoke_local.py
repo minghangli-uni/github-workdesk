@@ -20,12 +20,12 @@ ROOT = Path(__file__).resolve().parents[1]
 STARTUP_TIMEOUT = 60
 
 
-def fetch(port, route, payload=None):
+def fetch(port, route, payload=None, headers=None):
     with closing(HTTPConnection('127.0.0.1', port, timeout=2)) as connection:
         if payload is None:
-            connection.request('GET', route)
+            connection.request('GET', route, headers=headers or {})
         else:
-            connection.request('POST', route, json.dumps(payload), {'Content-Type': 'application/json'})
+            connection.request('POST', route, json.dumps(payload), {'Content-Type': 'application/json', **(headers or {})})
         response = connection.getresponse()
         return response.status, response.read()
 
@@ -86,6 +86,15 @@ class TestLocalSmoke(unittest.TestCase):
                 status, script = fetch(port, '/static/app.js')
                 self.assertEqual(status, 200)
                 self.assertIn(b'function render', script)
+                status, body = fetch(port, '/api/dashboard', headers={'Host': 'workdesk.example.test'})
+                self.assertEqual(status, 403, body)
+                for headers in (
+                    {'Origin': 'https://other.example.test'},
+                    {'Sec-Fetch-Site': 'cross-site'},
+                    {'Content-Type': 'text/plain'},
+                ):
+                    status, body = fetch(port, '/api/tasks', {'title': 'Rejected task'}, headers)
+                    self.assertEqual(status, 400, body)
                 status, body = fetch(port, '/api/tasks', {'title': title})
                 self.assertEqual(status, 201, body)
                 task_id = json.loads(body)['id']
@@ -94,7 +103,7 @@ class TestLocalSmoke(unittest.TestCase):
                 status, body = fetch(port, '/api/dashboard')
                 self.assertEqual(status, 200, body)
                 saved = {task['id']: task['title'] for task in json.loads(body)['tasks']}
-                self.assertEqual(saved.get(task_id), title)
+                self.assertEqual(saved, {task_id: title})
 
             result = subprocess.run(
                 [sys.executable, str(ROOT / 'app.py'), 'backup'],

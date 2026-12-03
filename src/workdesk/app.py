@@ -89,8 +89,16 @@ def to_dt(s):
 
 def db_conn():
     folder = default_data_dir()
-    folder.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(folder / 'workdesk.sqlite3', timeout=30)
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = folder / 'workdesk.sqlite3'
+    if os.name == 'posix':
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            if os.fstat(fd).st_mode & 0o077:
+                os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+    con = sqlite3.connect(path, timeout=30)
     con.row_factory = sqlite3.Row
     con.execute('PRAGMA journal_mode=WAL')
     con.execute('PRAGMA busy_timeout=30000')
@@ -1006,11 +1014,7 @@ class WorkdeskAPI:
     server_version = 'GitHub-Workdesk/1.0'
 
     def allowed_host(self):
-        try:
-            host = urlparse('http://' + self.headers.get('Host', '')).hostname
-        except ValueError:
-            return False
-        return host in ('127.0.0.1', 'localhost', '::1')
+        return False
 
     def log_message(self, fmt, *args):
         if not self.path.startswith(('/api/dashboard', '/api/notifications')):
@@ -1107,9 +1111,8 @@ class WorkdeskAPI:
             if uri.path == '/api/backup':
                 with tempfile.TemporaryDirectory() as tmp:
                     path = Path(tmp) / 'backup.sqlite3'
-                    with db_conn() as con:
-                        with sqlite3.connect(path) as target:
-                            con.backup(target)
+                    with closing(db_conn()) as con, closing(sqlite3.connect(path)) as target:
+                        con.backup(target)
                     return self.send_binary(path.read_bytes(), 'workdesk-backup.sqlite3', 'application/vnd.sqlite3')
             if uri.path == '/api/export.csv':
                 with db_conn() as con:
@@ -1124,14 +1127,23 @@ class WorkdeskAPI:
             return self.handle_error(exc)
 
     def read_payload(self):
-        # Bind server to localhost only, and reject cross-origin browser POSTs.
-        origin = self.headers.get('Origin', '')
-        if origin and origin != f'http://{self.headers.get("Host", "")}':
+        # Local command-line clients may omit Origin. Browser writes must be same-origin.
+        origins = self.headers.get_all('Origin', [])
+        if ((origins and origins != [f'http://{self.headers.get("Host", "")}'])
+                or self.headers.get('Sec-Fetch-Site', 'same-origin') not in ('same-origin', 'none')):
             raise ValueError('Cross-origin request rejected')
-        size = int(self.headers.get('Content-Length', '0'))
+        if self.headers.get_content_type() != 'application/json':
+            raise ValueError('JSON requests are required.')
+        lengths = self.headers.get_all('Content-Length', [])
+        if self.headers.get('Transfer-Encoding') or len(lengths) != 1 or not re.fullmatch(r'[0-9]{1,9}', lengths[0]):
+            raise ValueError('A single valid Content-Length is required.')
+        size = int(lengths[0])
         if size > 256 * 1024:
             raise ValueError('Request body too large')
-        return json.loads(self.rfile.read(size) or b'{}')
+        data = json.loads(self.rfile.read(size) or b'{}')
+        if not isinstance(data, dict):
+            raise ValueError('A JSON object is required.')
+        return data
 
     def do_POST(self):
         if not self.allowed_host():
@@ -1306,18 +1318,19 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
     """Local HTTP transport. Hosted mode supplies its own authenticated transport."""
     local_storage = True
 
+    def allowed_host(self):
+        hosts = self.headers.get_all('Host', [])
+        port = self.server.server_address[1]
+        return hosts in ([f'127.0.0.1:{port}'], [f'localhost:{port}'])
+
     def end_headers(self):
         self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'no-referrer')
         super().end_headers()
 
     def log_message(self, fmt, *args):
         if not self.path.startswith(('/auth/callback', '/api/ai/')):
             super().log_message(fmt, *args)
-
-    def ai_local(self):
-        hosts = self.headers.get_all('Host', [])
-        port = self.server.server_address[1]
-        return hosts in ([f'127.0.0.1:{port}'], [f'localhost:{port}'])
 
     def handle_ai_error(self, error):
         if isinstance(error, ai_assistant.AIError):
@@ -1325,7 +1338,7 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
         return self.send_json({'error': 'The AI connection could not complete this request. Check your settings and try again.'}, 500)
 
     def ai_get(self, uri):
-        if not self.ai_local():
+        if not self.allowed_host():
             return self.send_json({'error': 'AI Assistant is available on this Workdesk computer.'}, 403)
         if uri.path == '/api/ai/settings':
             return self.send_json(AI.settings())
@@ -1347,7 +1360,7 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
         return self.send_json({'error': 'Not found'}, 404)
 
     def ai_post(self, path):
-        if (not self.ai_local() or self.headers.get_all('Origin') != [f'http://{self.headers.get("Host")}']
+        if (not self.allowed_host() or self.headers.get_all('Origin') != [f'http://{self.headers.get("Host")}']
                 or self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin'):
             return self.send_json({'error': 'Open local Workdesk to use AI Assistant.'}, 403)
         lengths = self.headers.get_all('Content-Length', [])

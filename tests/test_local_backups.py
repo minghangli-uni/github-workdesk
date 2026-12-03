@@ -78,6 +78,15 @@ class LocalBackupTests(unittest.TestCase):
         self.assertNotEqual(first['path'], second['path'])
         self.assertEqual(another.info()['backup_count'], 2)
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX file permissions')
+    def test_existing_database_and_new_backup_are_private(self):
+        database = app.default_data_dir() / 'workdesk.sqlite3'
+        database.chmod(0o644)
+        app.init_db()
+        self.assertEqual(database.stat().st_mode & 0o777, 0o600)
+        backup = Path(self.backups.create()['path'])
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+
     def test_retention_keeps_seven_automatic_and_every_manual_copy(self):
         manual = self.backups.create(clock=self.now)
         unrelated = self.backups.directory / 'my-important-backup.sqlite3'
