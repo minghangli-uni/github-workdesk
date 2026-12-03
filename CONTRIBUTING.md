@@ -18,3 +18,17 @@ The platform checks run the same local smoke test on Windows, macOS, and Linux
 with Python 3.12. Run it with `python3 -m unittest discover -s tests -p smoke_local.py -v`.
 
 GitHub Actions runs the Python and JavaScript tests and builds the optional hosted container on pushes and pull requests. The hosted job measures Python branch coverage and includes the report in its run summary and the `python-coverage` artifact. The README shows the coverage published for the current `main` commit. GitHub Actions supplies its own repository token for that update.
+
+## Publishing a release
+
+On GitHub, open **Actions → Release → Run workflow**, select `main`, and enter a version tag such as `v0.1.0`. The workflow checks the selected commit on Windows, macOS, and Linux, then creates the tag and publishes a release with generated notes and source downloads. Use a suffix such as `-rc.1` for a prerelease.
+
+You can also push a version tag that points to a commit on `main`. To create a GPG-signed tag on the latest remote `main`, run:
+
+```sh
+git fetch origin main
+git tag -s v0.1.0 origin/main -m "GitHub Workdesk v0.1.0"
+git push origin refs/tags/v0.1.0
+```
+
+Both paths use the same workflow and its built-in GitHub token. Choose a new version for each release.
