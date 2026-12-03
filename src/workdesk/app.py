@@ -8,6 +8,7 @@ Daily macOS reminder: python3 app.py install-reminder --time 09:00
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import csv
 from datetime import datetime, timedelta, timezone, date
 import io
@@ -98,7 +99,7 @@ def db_conn():
 
 
 def init_db():
-    with db_conn() as con:
+    with closing(db_conn()) as con, con:
         con.executescript('''
         CREATE TABLE IF NOT EXISTS settings (
           key TEXT PRIMARY KEY, value TEXT NOT NULL

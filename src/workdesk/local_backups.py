@@ -117,7 +117,8 @@ class Backups:
                     target.execute('PRAGMA journal_mode=DELETE')
                     if target.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
                         raise RuntimeError('The backup could not be verified. The original database was kept.')
-                with open(temporary, 'rb') as handle:
+                # Windows requires a writable handle to flush the database file.
+                with open(temporary, 'r+b') as handle:
                     os.fsync(handle.fileno())
                 os.replace(temporary, destination)
                 temporary = None
