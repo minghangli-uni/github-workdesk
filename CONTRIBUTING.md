@@ -14,4 +14,7 @@ The Python implementation lives in `src/workdesk/`. The root `app.py` and `cloud
 
 ## CI and coverage
 
+The platform checks run the same local smoke test on Windows, macOS, and Linux
+with Python 3.12. Run it with `python3 -m unittest discover -s tests -p smoke_local.py -v`.
+
 GitHub Actions runs the Python and JavaScript tests and builds the optional hosted container on pushes and pull requests. The hosted job measures Python branch coverage and includes the report in its run summary and the `python-coverage` artifact. The README shows the coverage published for the current `main` commit. GitHub Actions supplies its own repository token for that update.

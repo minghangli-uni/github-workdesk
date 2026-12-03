@@ -4,6 +4,10 @@
 
 A local dashboard for your GitHub pull requests, reviews, issues, notifications, and personal tasks. Workdesk runs in your browser and saves your workspace in a SQLite database on your computer.
 
+[![Windows](https://github.com/minghangli-uni/github-workdesk/actions/workflows/windows.yml/badge.svg?branch=main&event=push)](https://github.com/minghangli-uni/github-workdesk/actions/workflows/windows.yml?query=branch%3Amain+event%3Apush) [![macOS](https://github.com/minghangli-uni/github-workdesk/actions/workflows/macos.yml/badge.svg?branch=main&event=push)](https://github.com/minghangli-uni/github-workdesk/actions/workflows/macos.yml?query=branch%3Amain+event%3Apush) [![Linux](https://github.com/minghangli-uni/github-workdesk/actions/workflows/linux.yml/badge.svg?branch=main&event=push)](https://github.com/minghangli-uni/github-workdesk/actions/workflows/linux.yml?query=branch%3Amain+event%3Apush)
+
+Platform checks start the local dashboard, save a task, restart Workdesk, and verify a SQLite backup. See [optional features](#optional-features) for platform-specific setup.
+
 ## Quick start
 
 1. **Install [Python 3.10 or newer](https://www.python.org/downloads/)**. For GitHub sync and notifications, also install [GitHub CLI](https://github.com/cli/cli#installation) or provide a GitHub token.

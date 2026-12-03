@@ -1,0 +1,26 @@
+name: Local Workdesk smoke test
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  local-app:
+    name: Start, save, restart, and back up
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Verify the local application
+        run: python -m unittest discover -s tests -p smoke_local.py -v

@@ -1,0 +1,14 @@
+name: Linux
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    uses: ./.github/workflows/local-smoke.yml
+    with:
+      runner: ubuntu-latest

@@ -63,7 +63,11 @@ fi
 SOURCE_FILES=(
   .dockerignore
   .env.example
+  .github/workflows/linux.yml
+  .github/workflows/local-smoke.yml
+  .github/workflows/macos.yml
   .github/workflows/tests.yml
+  .github/workflows/windows.yml
   .gitignore
   CONTRIBUTING.md
   Dockerfile
@@ -133,6 +137,7 @@ SOURCE_FILES=(
   static/vendor/markdown-it.min.js
   static/view-filters.js
   static/work-items.js
+  tests/smoke_local.py
   tests/test_ai_assistant.py
   tests/test_ai_assistant_ui.js
   tests/test_ai_voice_ui.js
