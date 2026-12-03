@@ -66,7 +66,7 @@ function renderLocalData(data) {
   if (!local) return;
   $('backup-heading').textContent = remote ? 'Saved on your Mac' : data.platform === 'darwin' ? 'Saved on this Mac' : 'Saved on this computer';
   $('backup-description').textContent = 'Tasks, notes, synced GitHub records, contribution evidence, notification history and settings are saved here. Each successful Save or sync writes to your database. You can close and reopen Workdesk without losing saved work.';
-  $('sidebar-storage-note').textContent = remote ? 'Saved on your Mac through your private connection. GitHub is read-only.' : 'Saved on this computer. No hosting subscription is needed. GitHub is read-only.';
+  $('sidebar-storage-note').textContent = remote ? 'Saved on your Mac · GitHub read-only' : 'Saved on this computer · GitHub read-only';
   $('local-backup-button').textContent = remote ? 'Save backup on your Mac' : data.platform === 'darwin' ? 'Save backup on this Mac' : 'Save backup on this computer';
   $('local-backup-button').disabled = localBackupSaving;
   if (remote) $('backup-description').textContent = 'Each successful Save or sync updates the same database on your Mac. Automatic and manual backups stay on your Mac. The download buttons below save an extra copy on this device.';

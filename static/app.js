@@ -12,6 +12,7 @@ function applyTheme(theme, persist = true) {
   selectedTheme = theme;
   const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
   document.documentElement.dataset.theme = theme === 'system' ? (dark ? 'github-dark' : 'github-light') : theme;
+  document.documentElement.dataset.themePreference = theme;
   if (persist) try { localStorage.setItem('github-workdesk-theme', theme); } catch (_) {}
   document.getElementById('theme-select').value = theme;
   document.getElementById('quick-theme-select').value = theme;
@@ -38,7 +39,11 @@ const inScope = t => t.source==='manual' || state.filter.repo==='all' || (state.
 const mainItems = () => state.data.tasks.filter(inScope);
 function counts(){const ts=mainItems();return {reviews:ts.filter(t=>t.role_review&&!isFinished(t)).length,prs:ts.filter(t=>t.kind==='pr'&&t.role_author&&!isFinished(t)).length,issues:ts.filter(t=>t.kind==='issue'&&t.role_assigned&&!isFinished(t)).length,manual:ts.filter(t=>t.source==='manual'&&!isFinished(t)).length,completed:ts.filter(isFinished).length}}
 const navNames = {'daily-work':'Daily Work',contributions:'My contributions',notifications:'Notifications',overview:'Overview',reviews:'My reviews',prs:'My pull requests',issues:'GitHub issues',tasks:'Personal tasks',completed:'Completed',history:'Activity history',settings:'Settings & backup'};
-const pageInfo={'daily-work':['ACTIVITY REPORT','Daily Work','Your GitHub work and pending reviews in Markdown.'],contributions:['SHARED WORK','My contributions','See what you helped build and what is still moving.'],notifications:['STAY UP TO DATE','Your notifications','New activity in the conversations and work that involve you.'],overview:['YOUR DAILY SNAPSHOT','Your work at a glance','Track what’s moving, what needs your review, and what’s next.'],reviews:['CODE REVIEW QUEUE','Reviews awaiting you','The pull requests where your feedback is currently requested.'],prs:['PULL REQUEST TRACKER','Your pull requests','Monitor outstanding, merged, closed, and draft PRs.'],issues:['ISSUE TRACKER','GitHub issues','Your assigned issues and issues you opened.'],tasks:['PERSONAL TO-DOS','Your personal tasks','Add, prioritise, and complete work that does not live on GitHub.'],completed:['WORK HISTORY','Completed and closed','A lasting record of merged, closed, and finished work.'],history:['AUDIT TRAIL','Activity history','See what changed and when it happened.'],settings:['YOUR WORKSPACE','Settings & backups','Manage synchronization, notifications, and saved data.']};
+
+function updatePageTitle() {
+  const unread = notificationData?.unread || 0;
+  document.title = `${unread ? `(${unread}) ` : ''}${navNames[state.view]} · GitHub Workdesk`;
+}
 
 async function request(path,opts={}){const r=await fetch(path,{...opts,headers:{'Content-Type':'application/json',...(state.data?.csrf_token?{'X-Workdesk-CSRF':state.data.csrf_token}:{}),...(opts.headers||{})}});let v;try{v=await r.json()}catch{v={error:`HTTP ${r.status}`}}if(r.status===401&&v.login_url)window.location.replace(v.login_url);if(!r.ok)throw Error(v.error||`HTTP ${r.status}`);return v}
 function toast(message,error=false){const node=document.createElement('div');node.className='toast'+(error?' error':'');node.textContent=message;$('toast-stack').appendChild(node);setTimeout(()=>node.remove(),4700)}
@@ -50,15 +55,18 @@ function render(){if(!state.data)return;const data=state.data, c=counts();
   $('stat-reviews').textContent=c.reviews;$('stat-prs').textContent=c.prs;$('stat-issues').textContent=c.issues;$('stat-manual').textContent=c.manual;$('stat-completed').textContent=c.completed;
   for(const [k,v] of Object.entries({reviews:c.reviews,prs:c.prs,issues:c.issues,tasks:c.manual,completed:c.completed}))$('nav-'+k).textContent=v;
   $('today-label').textContent=new Date().toLocaleDateString('en-AU',{timeZone:workspaceTimeZone(data.settings),weekday:'short',day:'numeric',month:'short',year:'numeric'});
-  $('footer-date').textContent=formatTime(new Date());
-  $('nav').querySelectorAll('[data-view]').forEach(e=>e.classList.toggle('active',e.dataset.view===state.view));
-  document.querySelectorAll('.sidebar .nav-item').forEach(e=>e.classList.toggle('active',e.dataset.view===state.view));
-  const [eyebrow,title,subtitle]=pageInfo[state.view];$('page-eyebrow').textContent=eyebrow;$('breadcrumb-view').textContent=navNames[state.view];
-  if(state.view==='overview') {const hour=parseInt(workspaceTimeParts(new Date(), workspaceTimeZone(data.settings)).time,10);$('page-title').innerHTML=(hour<12?'Good morning':hour<18?'Good afternoon':'Good evening')+' <span class="title-accent">✦</span>';}else $('page-title').textContent=title;
-  $('page-subtitle').textContent=subtitle;
+  document.querySelectorAll('.sidebar .nav-item').forEach(button => {
+    const current = button.dataset.view === state.view;
+    button.classList.toggle('active', current);
+    if (current) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  });
+  const title = navNames[state.view];
+  $('page-title').textContent = title;
+  updatePageTitle();
   $('normal-panel').classList.toggle('hidden',['history','settings','notifications','contributions','daily-work'].includes(state.view));
   $('daily-work-panel').classList.toggle('hidden',state.view!=='daily-work');
-  $('stats-grid').classList.toggle('hidden',state.view==='daily-work');
+  $('stats-grid').classList.toggle('hidden',state.view!=='overview');
   $('contributions-panel').classList.toggle('hidden',state.view!=='contributions');
   $('notifications-panel').classList.toggle('hidden',state.view!=='notifications');
   $('history-panel').classList.toggle('hidden',state.view!=='history');
@@ -159,9 +167,12 @@ async function saveTaskPriority(select) {
 
 function taskRow(t){const main=esc(short(t.title,135));const url=t.url&&/^https?:\/\//.test(t.url)?esc(t.url):'';const title=url?`<a class="task-title task-link" href="${url}" target="_blank" rel="noopener noreferrer" title="Open GitHub">${main}</a>`:`<span class="task-title">${main}</span>`;
   const due=t.due_date?`<div class="due-inline ${t.due_date<dateToday()&&!isFinished(t)?'overdue':''}">${t.due_date<dateToday()&&!isFinished(t)?'Overdue':'Due'} ${esc(t.due_date)}</div>`:'';
+  const reference = taskNumber(t);
   const note=t.notes?' <span title="Has private notes">✎</span>':'';
-  return `<tr data-id="${esc(t.id)}"><td>${title}<div class="task-repo"><span class="repo-box">${t.source==='manual'?'TASK':t.kind==='pr'?'PR':'ISSUE'}</span><span>${esc(t.repo||'Personal workspace')} ${esc(taskNumber(t))}</span>${note}</div>${due}</td><td>${taskRole(t)}</td><td><div class="status-badges">${taskBadge(t)}${isSnoozed(t)?attentionBadge('Snoozed'):''}</div></td><td>${taskPriority(t)}</td><td title="${esc(formatTime(t.updated_at))}">${relativeDate(t.updated_at)}</td>${prNextCell(t)}<td><div class="row-actions"><button class="row-action" data-edit="${esc(t.id)}">Details</button>${t.source==='manual'&&!isFinished(t)?`<button class="row-action" data-complete="${esc(t.id)}">Done ✓</button>`:''}${t.role_review&&!isFinished(t)?`<button class="row-action" data-snooze="${esc(t.id)}">${isSnoozed(t)?'Unsnooze':'Snooze'}</button>`:''}</div></td></tr>${prDetailRow(t)}`}
-function renderTable(){if(['history','settings','notifications','contributions','daily-work'].includes(state.view))return;renderTableFilters();const t=filteredTasks(),count=t.length;const titles={overview:['YOUR WORK QUEUE',state.filter.status==='outstanding'?'Outstanding work':'Your work'],reviews:['CODE REVIEW','Requested reviews'],prs:['PR TRACKER','Your pull requests'],issues:['ISSUE TRACKER','Issues'],tasks:['YOUR TO-DOS','Personal tasks'],completed:['ARCHIVE','Completed / closed work']};$('table-eyebrow').textContent=titles[state.view][0];$('table-heading').firstChild.textContent=titles[state.view][1]+' ';$('result-count').textContent=count;
+  return `<tr data-id="${esc(t.id)}"><td>${title}<div class="task-repo"><span class="repo-box">${t.source==='manual'?'TASK':t.kind==='pr'?'PR':'ISSUE'}</span><span>${esc(t.repo||'Personal workspace')}</span>${reference ? `<span class="task-ref">${esc(reference)}</span>` : ''}${note}</div>${due}</td><td>${taskRole(t)}</td><td><div class="status-badges">${taskBadge(t)}${isSnoozed(t)?attentionBadge('Snoozed'):''}</div></td><td>${taskPriority(t)}</td><td title="${esc(formatTime(t.updated_at))}">${relativeDate(t.updated_at)}</td>${prNextCell(t)}<td><div class="row-actions"><button class="row-action" data-edit="${esc(t.id)}">Details</button>${t.source==='manual'&&!isFinished(t)?`<button class="row-action" data-complete="${esc(t.id)}">Done ✓</button>`:''}${t.role_review&&!isFinished(t)?`<button class="row-action" data-snooze="${esc(t.id)}">${isSnoozed(t)?'Unsnooze':'Snooze'}</button>`:''}</div></td></tr>${prDetailRow(t)}`}
+function renderTable(){if(['history','settings','notifications','contributions','daily-work'].includes(state.view))return;renderTableFilters();const t=filteredTasks(),count=t.length;
+  $('table-heading').firstChild.textContent = (state.view === 'overview' && state.filter.status === 'outstanding' ? 'Outstanding work' : 'Work queue') + ' ';
+  $('result-count').textContent=count;
   $('tasks-body').innerHTML=t.slice(0,state.limit).map(taskRow).join('');$('empty-state').classList.toggle('hidden',count!==0);$('table-footer').textContent=`Showing ${Math.min(count,state.limit)} of ${count} matching items`;
   $('show-more-btn').classList.toggle('hidden',count<=state.limit);
   $('empty-title').textContent=state.data.tasks.length?'No tasks match your filters':'Nothing here yet';$('empty-message').textContent=state.data.tasks.length?'Try another role, status, repository or date, or reset these filters.':'Sync GitHub or create a personal task to get started.';
@@ -169,7 +180,19 @@ function renderTable(){if(['history','settings','notifications','contributions',
   document.querySelectorAll('[data-complete]').forEach(b=>b.onclick=()=>patchTask(b.dataset.complete,{local_status:'done'},'Task completed'));
   document.querySelectorAll('[data-snooze]').forEach(b=>b.onclick=()=>{const t=getTask(b.dataset.snooze);const tomorrow=new Date();tomorrow.setDate(tomorrow.getDate()+1);patchTask(t.id,{snoozed_until:isSnoozed(t)?null:localDate(tomorrow)},isSnoozed(t)?'Review unsnoozed':'Review snoozed until tomorrow')});
 }
-function renderAttention(){const tasks=mainItems().filter(t=>!isFinished(t)&&!isSnoozed(t)).sort((a,b)=> (b.role_review-a.role_review)||((a.due_date||'9999').localeCompare(b.due_date||'9999'))||(a.priority-b.priority));const list=tasks.slice(0,3);$('attention-list').innerHTML=list.length?list.map(t=>`<div class="attention-item" data-attention="${esc(t.id)}"><div class="attention-icon ${t.due_date?'due':''}">${t.role_review?'◎':t.due_date?'◷':'⑂'}</div><div class="attention-main"><div class="attention-name">${esc(short(t.title,90))}</div><div class="attention-meta">${esc(t.repo||'Personal task')} · ${t.role_review?'Review requested':t.due_date?'Due '+t.due_date:priorityText(t.priority)+' priority'}</div></div><div class="attention-time">${relativeDate(t.updated_at)}</div></div>`).join(''):'<div class="no-attention">✓ No urgent work in your current scope.</div>';
+function renderAttention(){const tasks=mainItems().filter(t=>!isFinished(t)&&!isSnoozed(t)).sort((a,b)=> (b.role_review-a.role_review)||((a.due_date||'9999').localeCompare(b.due_date||'9999'))||(a.priority-b.priority));
+  const list = tasks.slice(0, 3);
+  $('attention-list').innerHTML = list.length ? list.map(t => {
+    const reason = t.role_review ? 'Review requested' : t.due_date ? 'Due ' + t.due_date : priorityText(t.priority) + ' priority';
+    return `<button class="attention-item" type="button" data-attention="${esc(t.id)}">
+      <span class="attention-main">
+        <span class="attention-meta">${esc(t.repo || 'Personal task')}</span>
+        <span class="attention-name">${esc(short(t.title, 90))}</span>
+        <span class="attention-reason">${esc(reason)}</span>
+      </span>
+      <span class="attention-time">${relativeDate(t.updated_at)}</span>
+    </button>`;
+  }).join('') : '<p class="no-attention">No outstanding work in this view.</p>';
   document.querySelectorAll('[data-attention]').forEach(el=>el.onclick=()=>openTask(getTask(el.dataset.attention)));
 }
 function renderChart(){const snapshots=state.data.snapshots.slice(-26);const totals=snapshots.map(x=>x.open_prs+x.reviews+x.issues+x.manual_open);const latest=totals.length?totals[totals.length-1]:0;$('trend-latest').textContent=totals.length?latest:'—';const max=Math.max(...totals,1);$('trends-chart').innerHTML=snapshots.length?snapshots.map((row,i)=>`<div class="bar-slot" style="height:${Math.max(4,totals[i]/max*98)}%" data-title="${esc(row.created_at.slice(0,10))}: ${totals[i]} active" role="img" aria-label="${totals[i]} active at ${row.created_at.slice(0,10)}"></div>`).join(''):'<div class="no-attention" style="align-self:center;width:100%">A progress chart appears after your first GitHub sync.</div>'}
@@ -311,7 +334,7 @@ function renderNotifications(){
   const data=notificationData;
   $('nav-notifications').textContent=data.unread;
   $('notification-count').textContent=data.unread;
-  document.title=(data.unread ? `(${data.unread}) ` : '')+'GitHub Workdesk';
+  updatePageTitle();
   const last = data.status.checked_at ? 'Last successful check: ' + formatTime(data.status.checked_at) + '.'
     : 'No successful GitHub check yet.';
   const count = data.status.last_new_count;

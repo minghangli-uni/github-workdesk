@@ -4,20 +4,21 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0b1120" />
-  <title>GitHub Workdesk — Your daily engineering cockpit</title>
+  <title>GitHub Workdesk</title>
   <link rel="stylesheet" href="/static/styles.css" />
   <link rel="stylesheet" href="/static/mobile.css" />
   <link rel="stylesheet" href="/static/ai-assistant.css" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
 </head>
 <body>
+  <a class="skip-link" href="#workspace">Skip to workspace</a>
   <div class="app-shell">
     <aside class="sidebar">
       <a class="brand brand-link" href="https://github.com/minghangli-uni/github-workdesk" target="_blank" rel="noopener noreferrer" aria-label="GitHub Workdesk repository">
         <div class="brand-icon"><svg viewBox="0 0 32 32" fill="none"><path d="M6 20 16 8l10 12-10 6L6 20Z" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/><path d="m12 20 4-5 4 5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></div>
-        <div><strong>GitHub<span>Workdesk</span></strong><small>YOUR GITHUB WORKSPACE</small></div>
+        <strong>Workdesk</strong>
       </a>
-      <div class="nav-label">WORKSPACE</div>
+      <div class="nav-label">Workspace</div>
       <nav aria-label="Main navigation" id="nav">
         <button class="nav-item active" data-view="overview"><span class="nav-icon">▦</span> Overview <span class="nav-count" id="nav-overview"></span></button>
         <button class="nav-item" data-view="daily-work"><span class="nav-icon" aria-hidden="true">◷</span> Daily Work</button>
@@ -29,31 +30,30 @@
         <button class="nav-item" data-view="tasks"><span class="nav-icon">☑</span> Personal tasks <span class="nav-count" id="nav-tasks"></span></button>
         <button class="nav-item" data-view="completed"><span class="nav-icon">✓</span> Completed <span class="nav-count" id="nav-completed"></span></button>
       </nav>
-      <div class="nav-label second">INSIGHTS &amp; SETTINGS</div>
+      <div class="nav-label second">History &amp; settings</div>
       <nav aria-label="Insights">
         <button class="nav-item" data-view="history"><span class="nav-icon">◷</span> Activity history</button>
         <button class="nav-item" data-view="settings"><span class="nav-icon">⚙</span> Settings &amp; backup</button>
       </nav>
       <div class="sidebar-bottom">
         <div class="connection-status"><span class="signal" id="signal-dot"></span><div><strong id="connection-text">Local workspace</strong><small id="sync-small">Not synced yet</small></div></div>
-        <div class="sidebar-hint" id="sidebar-storage-note">Your work stays in your local SQLite database. GitHub is read-only.</div>
+        <div class="sidebar-hint" id="sidebar-storage-note">Saved on this computer · GitHub read-only</div>
       </div>
     </aside>
-    <main class="main">
+    <main class="main" id="workspace" tabindex="-1">
       <header class="topbar">
-        <a class="mobile-brand brand-link" href="https://github.com/minghangli-uni/github-workdesk" target="_blank" rel="noopener noreferrer" aria-label="GitHub Workdesk repository">◈ <strong>GitHub Workdesk</strong></a>
-        <div class="breadcrumb">MY WORKSPACE <span>/</span> <strong id="breadcrumb-view">Overview</strong></div>
+        <a class="mobile-brand brand-link" href="https://github.com/minghangli-uni/github-workdesk" target="_blank" rel="noopener noreferrer" aria-label="GitHub Workdesk repository"><strong>Workdesk</strong></a>
+        <div class="top-notifications">
+          <span class="today-label" id="today-label"></span>
+          <button class="button hidden" id="notification-focus-toggle" type="button" aria-pressed="false" disabled>Focus Mode <span id="notification-focus-state" aria-hidden="true">Off</span></button>
+          <button class="button button-quiet" id="notification-bell" aria-label="Open notifications">🔔 <span id="notification-count">0</span></button>
+          <label class="button button-quiet quick-theme">
+            <span class="quick-theme-swatch" aria-hidden="true"></span>
+            <span aria-hidden="true">Theme</span>
+            <select id="quick-theme-select" aria-label="Colour theme" disabled></select>
+          </label>
+        </div>
         <div class="top-actions">
-          <div class="top-notifications">
-            <span class="today-label" id="today-label"></span>
-            <button class="button hidden" id="notification-focus-toggle" type="button" aria-pressed="false" disabled>Focus Mode <span id="notification-focus-state" aria-hidden="true">Off</span></button>
-            <button class="button button-quiet" id="notification-bell" aria-label="Open notifications">🔔 <span id="notification-count">0</span></button>
-            <label class="button button-quiet quick-theme">
-              <span class="quick-theme-swatch" aria-hidden="true"></span>
-              <span aria-hidden="true">Theme</span>
-              <select id="quick-theme-select" aria-label="Colour theme" disabled></select>
-            </label>
-          </div>
           <button class="icon-button" id="refresh-btn" title="Refresh workspace" aria-label="Refresh workspace">↻</button>
           <button id="sync-btn" class="button button-outline"><span id="sync-icon">↻</span> <span id="sync-button-label">Sync GitHub</span></button>
           <a class="button button-quiet" href="https://github.com/minghangli-uni/github-workdesk" target="_blank" rel="noopener noreferrer">GitHub Repo <span aria-hidden="true">↗</span></a>
@@ -67,34 +67,44 @@
           <div role="status"><strong id="notification-health-title"></strong> <span id="notification-health-message"></span></div>
           <button type="button" id="notification-health-details" class="button button-outline">View notifications</button>
         </div>
-        <section class="page-heading"><div><div class="eyebrow" id="page-eyebrow">YOUR DAILY SNAPSHOT</div><h1 id="page-title">Good morning <span class="title-accent">✦</span></h1><p id="page-subtitle">Track what's moving, what needs a review, and what's next.</p></div><div class="header-side"><span class="pulse-dot"></span><span id="last-updated">Waiting for first sync</span></div></section>
+        <header class="page-heading">
+          <h1 id="page-title">Overview</h1>
+          <span class="header-side" id="last-updated">Waiting for first sync</span>
+        </header>
 
         <section class="stats-grid" id="stats-grid" aria-label="Work overview">
-          <button class="stat-card" data-jump="reviews"><div class="stat-top"><span>REQUESTING YOUR REVIEW</span><span class="stat-icon review">◎</span></div><div class="stat-number" id="stat-reviews">—</div><div class="stat-bottom"><span class="stat-desc">PRs awaiting feedback</span><span class="stat-arrow">↗</span></div></button>
-          <button class="stat-card" data-jump="prs"><div class="stat-top"><span>YOUR OPEN PRS</span><span class="stat-icon blue">⑂</span></div><div class="stat-number" id="stat-prs">—</div><div class="stat-bottom"><span class="stat-desc">Authored, not yet closed</span><span class="stat-arrow">↗</span></div></button>
-          <button class="stat-card" data-jump="issues"><div class="stat-top"><span>ASSIGNED ISSUES</span><span class="stat-icon purple">☷</span></div><div class="stat-number" id="stat-issues">—</div><div class="stat-bottom"><span class="stat-desc">Open issues assigned to you</span><span class="stat-arrow">↗</span></div></button>
-          <button class="stat-card" data-jump="tasks"><div class="stat-top"><span>PERSONAL TASKS</span><span class="stat-icon amber">☑</span></div><div class="stat-number" id="stat-manual">—</div><div class="stat-bottom"><span class="stat-desc">Unfinished manual to-dos</span><span class="stat-arrow">↗</span></div></button>
-          <button class="stat-card" data-jump="completed"><div class="stat-top"><span>COMPLETED / CLOSED</span><span class="stat-icon green">✓</span></div><div class="stat-number" id="stat-completed">—</div><div class="stat-bottom"><span class="stat-desc">Saved in task history</span><span class="stat-arrow">↗</span></div></button>
+          <button class="stat-card" data-jump="reviews"><span class="stat-number" id="stat-reviews">—</span><span>Reviews requested</span></button>
+          <button class="stat-card" data-jump="prs"><span class="stat-number" id="stat-prs">—</span><span>Your open PRs</span></button>
+          <button class="stat-card" data-jump="issues"><span class="stat-number" id="stat-issues">—</span><span>Assigned issues</span></button>
+          <button class="stat-card" data-jump="tasks"><span class="stat-number" id="stat-manual">—</span><span>Open personal tasks</span></button>
+          <button class="stat-card" data-jump="completed"><span class="stat-number" id="stat-completed">—</span><span>Completed / closed</span></button>
         </section>
-        <div id="normal-panel">
-          <section class="two-column" id="overview-panels">
-            <div class="panel attention-panel"><div class="panel-title-row"><div><div class="eyebrow">PRIORITIES</div><h2>Needs your attention</h2></div><button class="text-button" id="show-reviews">All reviews ↗</button></div><div id="attention-list" class="attention-list"></div></div>
-            <div class="panel trends-panel"><div class="panel-title-row"><div><div class="eyebrow">PROGRESS</div><h2>Activity over time</h2></div><span class="muted-small">Recorded sync snapshots</span></div><div class="chart-labels"><span>OPEN WORK</span><strong id="trend-latest">—</strong></div><div id="trends-chart" class="trends-chart"></div><div class="chart-footer"><span>Older</span><span>Most recent →</span></div></div>
-          </section>
+        <div id="normal-panel" class="work-layout">
           <section class="panel tasks-panel" id="tasks-panel">
-            <div class="panel-title-row table-heading"><div><div class="eyebrow" id="table-eyebrow">YOUR WORK QUEUE</div><h2 id="table-heading">All outstanding work <span class="result-count" id="result-count">0</span></h2></div><div class="table-tools"><button class="button button-quiet" id="export-csv">↓ CSV</button></div></div>
-            <div class="filters"><label class="filter-search"><span>⌕</span><input id="search-input" type="search" maxlength="300" placeholder="Search title, repo, notes…" aria-label="Search tasks"></label><label class="filter-select"><span>PERIOD</span><select id="period-select"><option value="all">All dates</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last year</option><option value="custom">Custom range</option></select></label><label class="filter-select"><span>DATE BY</span><select id="date-field"><option value="updated_at">Last updated</option><option value="created_at">Created</option><option value="closed_at">Completed</option></select></label><label class="filter-select"><span>REPOSITORY</span><select id="repo-select"><option value="focus">Focus organizations</option><option value="all">All repositories</option></select></label><label class="filter-select"><span>ROLE</span><select id="role-select"><option value="all">All roles</option><option value="author">Author</option><option value="assigned">Assignee</option><option value="review_requested">Review requested</option><option value="reviewer">Reviewed</option><option value="coauthor">Co-author</option><option value="code">Code contributor</option><option value="committer">Committer</option><option value="commenter">Participant</option><option value="personal">Personal</option><option value="review_previous">Previously requested</option><option value="unassigned">Previously assigned</option></select></label><label class="filter-select"><span>STATUS</span><select id="status-select"><optgroup label="Work queue"><option value="any">Any status</option><option value="outstanding">Outstanding</option><option value="finished">Finished / no longer assigned</option><option value="snoozed">Snoozed</option></optgroup><optgroup label="GitHub"><option value="open">Open (not draft)</option><option value="draft">Draft</option><option value="merged">Merged</option><option value="closed_unmerged">Closed without merge</option><option value="closed_issue">Closed issue</option><option value="closed_unknown">Closed · unverified</option></optgroup><optgroup label="Personal tasks"><option value="todo">To do</option><option value="in_progress">In progress</option><option value="blocked">Blocked</option><option value="done">Done</option></optgroup></select></label></div>
-            <div class="filter-tools"><label class="filter-select hidden" id="next-action-filter"><span>NEXT ACTION</span>
+            <div class="panel-title-row table-heading"><h2 id="table-heading">Outstanding work <span class="result-count" id="result-count">0</span></h2><div class="table-tools"><button class="button button-quiet" id="export-csv">↓ CSV</button></div></div>
+            <div class="filters"><label class="filter-search"><span>⌕</span><input id="search-input" type="search" maxlength="300" placeholder="Search title, repo, notes…" aria-label="Search tasks"></label><label class="filter-select"><span>Period</span><select id="period-select"><option value="all">All dates</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last year</option><option value="custom">Custom range</option></select></label><label class="filter-select"><span>Date by</span><select id="date-field"><option value="updated_at">Last updated</option><option value="created_at">Created</option><option value="closed_at">Completed</option></select></label><label class="filter-select"><span>Repository</span><select id="repo-select"><option value="focus">Focus organizations</option><option value="all">All repositories</option></select></label><label class="filter-select"><span>Role</span><select id="role-select"><option value="all">All roles</option><option value="author">Author</option><option value="assigned">Assignee</option><option value="review_requested">Review requested</option><option value="reviewer">Reviewed</option><option value="coauthor">Co-author</option><option value="code">Code contributor</option><option value="committer">Committer</option><option value="commenter">Participant</option><option value="personal">Personal</option><option value="review_previous">Previously requested</option><option value="unassigned">Previously assigned</option></select></label><label class="filter-select"><span>Status</span><select id="status-select"><optgroup label="Work queue"><option value="any">Any status</option><option value="outstanding">Outstanding</option><option value="finished">Finished / no longer assigned</option><option value="snoozed">Snoozed</option></optgroup><optgroup label="GitHub"><option value="open">Open (not draft)</option><option value="draft">Draft</option><option value="merged">Merged</option><option value="closed_unmerged">Closed without merge</option><option value="closed_issue">Closed issue</option><option value="closed_unknown">Closed · unverified</option></optgroup><optgroup label="Personal tasks"><option value="todo">To do</option><option value="in_progress">In progress</option><option value="blocked">Blocked</option><option value="done">Done</option></optgroup></select></label></div>
+            <div class="filter-tools"><label class="filter-select hidden" id="next-action-filter"><span>Next action</span>
               <select id="next-action-select"><option value="all">All next actions</option><option value="mine">Needs me</option>
                 <option value="others">Waiting for others</option><option value="ci">Waiting for CI</option>
                 <option value="ready">Ready</option><option value="draft">Draft</option>
                 <option value="blocked">Blocked on GitHub</option><option value="unknown">Needs status check</option></select>
               </label><button id="filters-reset" class="text-button">Reset filters</button><span id="filters-save-status" class="filter-save-status" role="status"></span><button id="filters-save-retry" class="text-button hidden">Retry saving</button></div>
             <div class="custom-dates hidden" id="custom-dates"><label>From <input type="date" id="date-from" /></label><label>To <input type="date" id="date-to" /></label><span>Dates are filtered by the “Date by” selection above.</span></div>
-            <div class="table-scroller"><table class="work-table"><thead><tr><th class="col-title">ITEM / REPOSITORY</th><th>ROLE</th><th>STATUS</th><th>PRIORITY</th><th>UPDATED</th><th id="next-action-column" class="hidden">NEXT ACTION</th><th>ACTION</th></tr></thead><tbody id="tasks-body"></tbody></table></div>
+            <div class="table-scroller"><table class="work-table"><thead><tr><th class="col-title">Item / repository</th><th>Role</th><th>Status</th><th>Priority</th><th>Updated</th><th id="next-action-column" class="hidden">Next action</th><th>Action</th></tr></thead><tbody id="tasks-body"></tbody></table></div>
             <div class="empty-state hidden" id="empty-state"><div class="empty-glyph">◌</div><h3 id="empty-title">Nothing here yet</h3><p id="empty-message">Sync GitHub or create a personal task to get started.</p><button class="button button-primary" id="empty-new">＋ Add a task</button></div>
             <div class="table-bottom"><span id="table-footer">Showing all matching items</span><button class="text-button" id="show-more-btn">Show more ↓</button></div>
           </section>
+          <aside class="overview-aside" id="overview-panels" aria-label="Priorities and activity">
+            <section class="attention-panel">
+              <div class="panel-title-row"><h2>Needs your attention</h2><button class="text-button" id="show-reviews">All reviews ↗</button></div>
+              <div id="attention-list" class="attention-list"></div>
+            </section>
+            <section class="trends-panel">
+              <div class="panel-title-row"><h2>Open work over time</h2><strong id="trend-latest" class="chart-total">—</strong></div>
+              <div id="trends-chart" class="trends-chart"></div>
+              <div class="chart-footer"><span>Earlier syncs</span><span>Latest sync</span></div>
+            </section>
+          </aside>
         </div>
         <section id="contributions-panel" class="panel hidden" aria-labelledby="contributions-title">
           <div class="panel-title-row"><div><div class="eyebrow">WORK YOU HELPED BUILD</div><h2 id="contributions-title">My contributions</h2></div><button class="button button-quiet" id="contribution-settings">Discovery settings</button></div>
@@ -222,7 +232,6 @@
                 </optgroup>
               </select></label><div class="theme-swatches" aria-hidden="true"><span></span><span></span><span></span><span></span></div></div><div class="panel settings-card" id="local-reminder-card"><div class="eyebrow">AUTOMATION</div><h2>Daily reminder</h2><p>On macOS, a LaunchAgent can refresh your work every day and show a desktop alert, even if this webpage isn't open (while logged in).</p><label>Daily time (your computer's timezone)<input type="time" id="reminder-time" value="09:00" /></label><div class="button-row"><button class="button button-primary" id="reminder-install">Enable daily sync</button><button class="button button-quiet" id="reminder-remove">Disable</button></div><div class="settings-note" id="reminder-status"></div></div><div class="panel settings-card"><div class="eyebrow" id="backup-eyebrow">LOCAL DATA</div><h2 id="backup-heading">Saved on this computer</h2><p id="backup-description">Tasks, GitHub snapshots, notes, and historical events are stored in SQLite. Export anytime; no application data is sent to a Workdesk server.</p><div class="backup-path" id="database-path"></div><div id="local-save-controls"><div class="button-row"><button class="button button-primary" id="local-backup-button">Save backup on this computer</button><button class="button button-outline" id="local-folder-button">Open data folder</button></div><p class="settings-note" id="local-backup-status" role="status"></p><p class="settings-note">Automatic backups run once a day while Workdesk or its background checks run. The latest 7 automatic copies are kept; manual copies are kept until you delete them.</p><div class="backup-path" id="local-backup-directory"></div><p class="settings-note">Backups include the whole Workdesk database, including notes and saved settings. Unfinished edits, GitHub credentials and macOS background schedules are not included.</p></div><div class="button-row"><a class="button button-outline" href="/api/backup" download>↓ SQLite backup</a><a class="button button-quiet" href="/api/export" download>↓ JSON export</a></div></div></div>
         </section>
-        <footer class="footer">GITHUB WORKDESK <span>•</span> LOCAL-FIRST & OPEN SOURCE <span>•</span> LAST VIEWED <span id="footer-date"></span></footer>
       </div>
     </main>
   </div>
@@ -237,7 +246,6 @@
         </svg>
       </button>
       <header class="ai-header">
-        <div class="ai-mark" aria-hidden="true">✦</div>
         <div class="ai-heading"><h2 id="ai-title">Workdesk AI</h2><p id="ai-connection-label">Connect a model to start</p></div>
         <button id="ai-history-toggle" type="button" class="ai-text-button" aria-expanded="false" aria-controls="ai-history-panel">History</button>
         <button id="ai-connections" type="button" class="ai-icon-button" aria-label="AI connections" title="AI connections">
@@ -342,7 +350,7 @@
         <button id="ai-back" type="button" class="ai-text-button">← Back to chat</button>
       </div>
     </aside>
-    <button id="ai-launch" type="button" aria-controls="ai-panel" aria-expanded="false" class="ai-launch"><span aria-hidden="true">✦</span> Ask AI</button>
+    <button id="ai-launch" type="button" aria-controls="ai-panel" aria-expanded="false" class="ai-launch">Ask AI</button>
   </div>
   <script src="/static/sync-status.js" defer></script>
   <script src="/static/work-items.js" defer></script>

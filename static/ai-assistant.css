@@ -2,10 +2,9 @@
 #ai-dock [hidden], #ai-dock[hidden] { display:none }
 .ai-launch {
   display:flex; align-items:center; gap:9px; min-height:44px; padding:0 17px; margin-left:auto;
-  border:1px solid transparent; border-radius:22px; background:var(--accent); color:var(--accent-ink,#fff);
-  box-shadow:0 8px 28px #0003; font:inherit; font-weight:700; cursor:pointer;
+  border:1px solid transparent; border-radius:7px; background:var(--accent); color:var(--accent-ink,#fff);
+  box-shadow:0 4px 12px #0002; font:inherit; font-weight:700; cursor:pointer;
 }
-.ai-launch span { font-size:18px }
 .ai-launch:hover, .ai-oauth-button:hover { filter:brightness(.92) }
 .ai-panel {
   --ai-max-width:calc(100vw - max(48px, env(safe-area-inset-right) + 24px));
@@ -25,10 +24,6 @@
 .ai-header {
   display:flex; align-items:center; gap:10px; padding:14px 15px;
   border-bottom:1px solid var(--border); background:var(--surface2);
-}
-.ai-mark {
-  display:grid; place-items:center; flex:none; width:35px; height:35px; border-radius:11px;
-  background:var(--accent); color:var(--accent-ink,#fff); font-size:20px;
 }
 .ai-heading { flex:1; min-width:0 }
 .ai-heading h2 { margin:0; font-size:15px; letter-spacing:0 }
