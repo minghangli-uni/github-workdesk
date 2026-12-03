@@ -123,6 +123,7 @@ SOURCE_FILES=(
   tests/test_phone_access_ui.js
   tests/test_local_data_ui.js
   docs/dashboard-demo.png
+  docs/user-guide.md
 )
 git add -- "${SOURCE_FILES[@]}"
 
