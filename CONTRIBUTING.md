@@ -9,3 +9,7 @@ Thanks for considering a contribution to GitHub Workdesk.
 5. Write your issue/PR description in English and explain the change, test coverage, and any new permissions.
 
 The core app uses the Python standard library and vanilla JavaScript, with no required build step. Prefer keeping the local install straightforward.
+
+## CI and coverage
+
+GitHub Actions runs the Python and JavaScript tests and builds the optional hosted container on pushes and pull requests. The hosted job measures Python branch coverage and includes the report in its run summary and the `python-coverage` artifact. The README shows the coverage published for the current `main` commit. GitHub Actions supplies its own repository token for that update.

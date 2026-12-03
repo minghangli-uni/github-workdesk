@@ -1,5 +1,10 @@
 # GitHub Workdesk
 
+[![CI](https://github.com/minghangli-uni/github-workdesk/actions/workflows/tests.yml/badge.svg?branch=main&event=push)](https://github.com/minghangli-uni/github-workdesk/actions/workflows/tests.yml?query=branch%3Amain+event%3Apush)
+[![Python coverage](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2Fminghangli-uni%2Fgithub-workdesk%2Fcommits%2Fmain%2Fstatuses&query=%24%5B%3F%28%40.context%3D%3D%22coverage%2Fpython%22%29%5D.description&label=Python%20coverage)](https://github.com/minghangli-uni/github-workdesk/actions/workflows/tests.yml?query=branch%3Amain+event%3Apush)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB)](#quick-start)
+[![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 A local dashboard for your GitHub pull requests, reviews, issues, notifications, and personal tasks. Workdesk runs in your browser and saves your workspace in a SQLite database on your computer.
 
 ## Quick start
