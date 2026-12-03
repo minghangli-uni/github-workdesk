@@ -191,6 +191,11 @@
                 <select id="desktop-alert-mode"><option value="persistent">Keep until I dismiss</option><option value="brief">Disappear after 8 seconds</option></select>
                 <small>Applies to new alerts. Click an alert title to open its GitHub page.</small>
               </label>
+              <label id="notification-opacity-setting" class="hidden" for="desktop-alert-opacity">
+                <span class="alert-opacity-label">Mac alert opacity <output id="desktop-alert-opacity-value" for="desktop-alert-opacity" aria-hidden="true">92%</output></span>
+                <input type="range" id="desktop-alert-opacity" min="70" max="100" value="92" aria-valuetext="92%" aria-describedby="notification-opacity-help">
+                <small id="notification-opacity-help">Lower values show more of the background. Saving also updates open alerts.</small>
+              </label>
               <button class="button button-primary" type="submit">Save notification settings</button>
             </form>
             <p class="settings-note" id="notification-settings-status" role="status"></p>

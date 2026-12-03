@@ -134,6 +134,23 @@ class LocalBackupTests(unittest.TestCase):
                 _, code = remote.do_POST()
                 self.assertEqual(code, 404)
 
+    def test_mac_alert_opacity_defaults_validates_and_survives_startup(self):
+        with app.db_conn() as con:
+            con.execute("DELETE FROM settings WHERE key='desktop_alert_opacity'")
+        app.init_db()
+        with app.db_conn() as con:
+            self.assertEqual(app.get_settings(con)['desktop_alert_opacity'], 92)
+        for valid in (70, 100, 85):
+            _, code = LocalAPI('/api/settings', {'desktop_alert_opacity': valid}).do_POST()
+            self.assertEqual(code, 200)
+        for invalid in (69, 101, 80.5, True, '85', None):
+            with self.subTest(opacity=invalid):
+                _, code = LocalAPI('/api/settings', {'desktop_alert_opacity': invalid}).do_POST()
+                self.assertEqual(code, 400)
+        app.init_db()
+        with app.db_conn() as con:
+            self.assertEqual(app.get_settings(con)['desktop_alert_opacity'], 85)
+
     def test_open_folder_uses_only_the_configured_data_directory(self):
         with patch.object(app.sys, 'platform', 'darwin'), patch.object(app.subprocess, 'run') as run:
             _, code = LocalAPI('/api/open-data-folder', {'path': '/unrelated'}).do_POST()

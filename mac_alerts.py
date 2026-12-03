@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 SOURCE = Path(__file__).resolve().parent / 'macos' / 'NotificationPanel.swift'
 MODES = ('persistent', 'brief')
+DEFAULT_OPACITY = 92
 ACTIVE_ACCOUNT = """
     (username='' OR username=lower(coalesce(nullif(
         json_extract((SELECT value FROM settings WHERE key='github_username'), '$'), ''),
@@ -45,6 +46,8 @@ def init_db(con):
         con.execute('ALTER TABLE mac_alerts ADD COLUMN focus_number INTEGER')
         con.execute('DROP VIEW IF EXISTS visible_mac_alerts')
     con.execute("INSERT OR IGNORE INTO settings(key,value) VALUES ('notification_focus','false'), ('notification_focus_next','1')")
+    con.execute("INSERT OR IGNORE INTO settings(key,value) VALUES ('desktop_alert_opacity',?)",
+                (json.dumps(DEFAULT_OPACITY),))
     con.execute(f"CREATE VIEW IF NOT EXISTS visible_mac_alerts AS SELECT * FROM mac_alerts WHERE {VISIBLE}")
 
 

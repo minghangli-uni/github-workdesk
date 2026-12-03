@@ -380,6 +380,9 @@ button.daily-marker:hover{border-color:var(--accent)}
 #workspace-time-zone{width:100%;min-width:0;text-overflow:ellipsis}
 #workspace-time-zone-results{margin:-8px 0 16px}
 .settings-card .checkbox-label input{accent-color:var(--accent);width:16px;height:16px}
+.alert-opacity-label {display:flex; justify-content:space-between; gap:12px}
+#desktop-alert-opacity {width:100%; margin:0; padding:0; border:0; background:transparent; min-height:32px; accent-color:var(--accent)}
+#desktop-alert-opacity-value {font-variant-numeric:tabular-nums}
 @media(max-width:700px){#notifications-panel{padding:16px}.notification-item{align-items:flex-start;flex-wrap:wrap}.notification-content{flex-basis:70%}#notifications-panel .panel-title-row{flex-wrap:wrap;gap:12px}}
 
 /* Contributions share the existing theme and remain readable on narrow screens. */

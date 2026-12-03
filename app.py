@@ -1234,6 +1234,11 @@ class WorkdeskAPI:
                         if mode not in mac_alerts.MODES:
                             raise ValueError('Choose a valid Mac alert display mode.')
                         con.execute("UPDATE settings SET value=? WHERE key='desktop_alert_mode'", (json.dumps(mode),))
+                    if 'desktop_alert_opacity' in p:
+                        opacity = p['desktop_alert_opacity']
+                        if type(opacity) is not int or not 70 <= opacity <= 100:
+                            raise ValueError('Mac alert opacity must be between 70% and 100%.')
+                        con.execute("UPDATE settings SET value=? WHERE key='desktop_alert_opacity'", (json.dumps(opacity),))
                     if 'notification_interval' in p:
                         interval = p['notification_interval']
                         if type(interval) is not int or not 60 <= interval <= 3600:

@@ -422,6 +422,23 @@ final class AlertStore {
 
     deinit { sqlite3_close(db) }
 
+    func opacity() -> CGFloat? {
+        var statement: OpaquePointer?
+        let sql = "SELECT value FROM settings WHERE key='desktop_alert_opacity'"
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(statement) }
+        switch sqlite3_step(statement) {
+        case SQLITE_ROW:
+            if let value = sqlite3_column_text(statement, 0),
+               let percent = Int(String(cString: value)), (70...100).contains(percent) {
+                return CGFloat(percent) / 100
+            }
+            return 0.92
+        case SQLITE_DONE: return 0.92
+        default: return nil
+        }
+    }
+
     func alerts() -> [Alert]? {
         let sql = """
         SELECT id, title, detail, COALESCE(NULLIF(comment_url, ''), url), mode, reason, kind, updated_at, focus_number
@@ -676,6 +693,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func refresh() {
+        if let opacity = store.opacity(), abs(panel.alphaValue - opacity) > 0.001 {
+            panel.alphaValue = opacity
+        }
         guard var next = store.alerts() else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if next.contains(where: \.isQueued) {

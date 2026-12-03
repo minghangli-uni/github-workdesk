@@ -207,10 +207,13 @@ function renderSettings(){const data=state.data;
     $('notifications-desktop').checked=data.settings.desktop_notifications;
     $('notification-interval').value=String(data.settings.notification_interval);
     $('desktop-alert-mode').value=data.settings.desktop_alert_mode || 'persistent';
+    $('desktop-alert-opacity').value=String(data.settings.desktop_alert_opacity ?? 92);
+    updateAlertOpacityLabel();
   }
   const mac=data.platform==='darwin';
   const localMac=mac && !data.hosted && !data.phone_access?.remote;
   $('notification-display-mode').classList.toggle('hidden',!localMac);
+  $('notification-opacity-setting').classList.toggle('hidden',!localMac);
   $('notification-window-error').classList.toggle('hidden',!localMac || !data.desktop_alert_error);
   $('notification-window-error').textContent=localMac ? data.desktop_alert_error || '' : '';
   $('notification-background-install').disabled=!mac||data.notification_watcher;
@@ -400,9 +403,25 @@ async function markNotificationsRead(items){
   try{await request('/api/notifications/read',{method:'POST',body:JSON.stringify({username:notificationData.username,items:items.map(n=>({thread_id:n.thread_id,revision:n.revision}))})});await refreshNotifications()}
   catch(e){toast(e.message,true)}
 }
+function updateAlertOpacityLabel() {
+  const slider = $('desktop-alert-opacity');
+  const percent = slider.value + '%';
+  $('desktop-alert-opacity-value').textContent = percent;
+  slider.setAttribute('aria-valuetext', percent);
+}
+
 async function saveNotificationSettings(event){
   event.preventDefault();
-  try{await request('/api/settings',{method:'POST',body:JSON.stringify({notifications_enabled:$('notifications-enabled').checked,desktop_notifications:$('notifications-desktop').checked,notification_interval:Number($('notification-interval').value),...(!$('notification-display-mode').classList.contains('hidden')?{desktop_alert_mode:$('desktop-alert-mode').value}:{})})});await refresh(true);await refreshNotifications();toast('Notification settings saved')}
+  const payload = {
+    notifications_enabled: $('notifications-enabled').checked,
+    desktop_notifications: $('notifications-desktop').checked,
+    notification_interval: Number($('notification-interval').value),
+  };
+  if (!$('notification-display-mode').classList.contains('hidden')) {
+    payload.desktop_alert_mode = $('desktop-alert-mode').value;
+    payload.desktop_alert_opacity = Number($('desktop-alert-opacity').value);
+  }
+  try{await request('/api/settings',{method:'POST',body:JSON.stringify(payload)});await refresh(true);await refreshNotifications();toast('Notification settings saved')}
   catch(e){toast(e.message,true)}
 }
 async function allowBrowserNotifications(){
@@ -472,6 +491,7 @@ function bind(){bindViewFilters();bindPhoneAccess();bindLocalData();bindMobile()
   $('check-github-notifications').onclick=checkNotificationsNow;
   $('notifications-read-all').onclick=()=>markNotificationsRead(notificationData?.items.filter(n=>n.unread)||[]);
   $('notification-settings-form').onsubmit=saveNotificationSettings;
+  $('desktop-alert-opacity').oninput=updateAlertOpacityLabel;
   $('notification-browser-permission').onclick=allowBrowserNotifications;
   $('notification-background-install').onclick=()=>notificationWatcher('install');
   $('notification-background-remove').onclick=()=>notificationWatcher('remove');
