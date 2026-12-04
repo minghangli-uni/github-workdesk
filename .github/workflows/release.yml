@@ -92,7 +92,15 @@ jobs:
             gh api --silent --method POST "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$COMMIT"
           fi
 
-          if [[ $(gh api "repos/$GH_REPO/commits/tags/$TAG" --jq .sha) != "$COMMIT" ]]; then
+          # Annotated tags point to a tag object. Resolve that object before comparing commits.
+          fields='.object | [.type, .sha] | @tsv'
+          target=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq "$fields")
+          read -r kind sha <<< "$target"
+          while [[ "$kind" == tag ]]; do
+            target=$(gh api "repos/$GH_REPO/git/tags/$sha" --jq "$fields")
+            read -r kind sha <<< "$target"
+          done
+          if [[ "$kind" != commit || "$sha" != "$COMMIT" ]]; then
             echo '::error::The remote tag does not point to the tested commit.'
             exit 1
           fi
