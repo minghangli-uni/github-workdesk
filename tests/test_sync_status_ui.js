@@ -36,6 +36,18 @@ test('failed sync never becomes a successful coverage notice',()=>{
   assert.equal(syncPresentation({status:'failed',errors:['Bad credentials'],warnings:[warning]}).title,'GitHub sync failed');
   assert.equal(syncPresentation({status:'failed',errors:[],warnings:[warning]}).tone,'error');
 });
+test('rate limits show a retry time and suppress immediate retry advice',()=>{
+  const retryAt=new Date(Date.now()+120000).toISOString();
+  sandbox.formatTime=()=> '5:30 pm';
+  const run={id:9,status:'partial',errors:['GitHub API 403: You exceeded a secondary rate limit.'],warnings:[warning]};
+  const html=syncBannerHTML(run,retryAt);
+  assert.ok(html.includes('GitHub is temporarily rate-limiting requests'));
+  assert.ok(html.includes('5:30 pm'));
+  assert.ok(!html.includes('data-sync-retry'));
+  assert.ok(!html.includes('check authentication'));
+  assert.ok(syncBannerHTML(run).includes('data-sync-retry'));
+  assert.ok(!syncBannerHTML(run).includes('check authentication'));
+});
 test('clean successful sync clears the notice and unknown partial results remain visible',()=>{
   assert.equal(syncBannerHTML({status:'success',errors:[],warnings:[]}),'');
   assert.equal(syncPresentation({status:'partial',errors:[],warnings:[]}).title,'Some data could not be refreshed');

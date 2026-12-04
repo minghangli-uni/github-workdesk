@@ -3,6 +3,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
+from . import github_rate
 from .pr_readiness import PR_ID
 
 
@@ -117,6 +118,8 @@ def sync(db_conn, client, username, task_ids, utcnow):
         try:
             response = client.graphql('query WorkdeskDependencies { ' + '\n'.join(fields) + ' }')
             data = response.get('data') or {}
+        except github_rate.RateLimited:
+            raise
         except (ValueError, RuntimeError) as error:
             errors.append(f'PR dependencies: could not refresh upstream PRs. {error}')
             # Keep the last verified result, but flag every upstream skipped after a failed request.

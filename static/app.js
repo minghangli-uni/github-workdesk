@@ -72,13 +72,15 @@ function render(){if(!state.data)return;const data=state.data, c=counts();
   $('history-panel').classList.toggle('hidden',state.view!=='history');
   $('settings-panel').classList.toggle('hidden',state.view!=='settings');
   $('overview-panels').classList.toggle('hidden',state.view!=='overview');
-  const last=data.runs.find(r=>r.status!=='running'), syncView=syncPresentation(last);
+  const last=data.runs.find(r=>r.status!=='running'), retryAt=data.sync.retry_at;
+  const cooling=syncCoolingDown(retryAt), syncView=syncPresentation(last,retryAt);
   $('signal-dot').className='signal '+syncView.signal;
   $('connection-text').textContent=syncView.connection;
   $('sync-small').textContent=last?'Synced '+relativeDate(last.finished_at):'Not synced yet';
   $('last-updated').textContent=last?`Last sync: ${formatTime(last.finished_at||last.started_at)}`:'No GitHub sync recorded';
-  const syncing=!!data.sync.running;$('sync-btn').disabled=syncing;$('sync-button-label').textContent=syncing?'Syncing…':'Sync GitHub';$('sync-icon').textContent=syncing?'◌':'↻';
-  if(!last&&data.hosted)banner('<strong>Welcome to your shared Workdesk.</strong> Import your saved work in Settings, or select “Sync GitHub” to get started.','info');
+  const syncing=!!data.sync.running;$('sync-btn').disabled=syncing||cooling;$('sync-button-label').textContent=syncing?'Syncing…':cooling?'Sync paused':'Sync GitHub';$('sync-icon').textContent=syncing?'◌':'↻';
+  if(cooling)renderSyncNotice(last,retryAt);
+  else if(!last&&data.hosted)banner('<strong>Welcome to your shared Workdesk.</strong> Import your saved work in Settings, or select “Sync GitHub” to get started.','info');
   else if(!last)banner('<strong>Welcome to your local workdesk.</strong> Sign in with <code>gh auth login</code> on your computer, then select “Sync GitHub” to import your PRs, review requests, and issues. You can add personal tasks immediately.');
   else if(!renderSyncNotice(last))clearBanner();
   $('banner').querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>switchView(b.dataset.go));
@@ -242,7 +244,31 @@ function closeTask(){$('modal-backdrop').classList.add('hidden');state.editing=n
 async function patchTask(id,payload,message){try{await request('/api/tasks/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify(payload)});await refresh(true);toast(message)}catch(e){toast(e.message,true)}}
 async function submitTask(e){e.preventDefault();const task=state.editing;const payload={priority:Number($('task-priority').value),due_date:$('task-due').value||null,notes:$('task-notes').value};if(!task||task.source==='manual')Object.assign(payload,{title:$('task-title').value.trim(),description:$('task-description').value,local_status:$('task-status').value,repo:$('task-repo').value.trim(),url:$('task-url').value.trim()});
   try{if(task)await request('/api/tasks/'+encodeURIComponent(task.id),{method:'PATCH',body:JSON.stringify(payload)});else await request('/api/tasks',{method:'POST',body:JSON.stringify(payload)});closeTask();await refresh(true);toast(task?'Task updated':'Task created and saved')}catch(err){toast(err.message,true)}}
-async function startSync(){try{await request('/api/sync',{method:'POST',body:'{}'});state.data.sync.running=true;render();toast('Sync started. GitHub history is saved in your workspace.');if(state.poll)clearInterval(state.poll);state.poll=setInterval(async()=>{await refresh(true);if(!state.data.sync.running){clearInterval(state.poll);state.poll=null;if(state.data.sync.error)toast(state.data.sync.error,true);else toast(state.data.sync.warnings?.length?'GitHub sync complete · limited contribution coverage':'GitHub sync complete')}} ,2500)}catch(e){toast(e.message,true)}}
+async function startSync() {
+  try {
+    const result = await request('/api/sync', {method:'POST',body:'{}'});
+    if (result.retry_at) {
+      await refresh(true);
+      return;
+    }
+    state.data.sync.running = true;
+    render();
+    toast('Sync started. GitHub history is saved in your workspace.');
+    if (state.poll) clearInterval(state.poll);
+    state.poll = setInterval(async () => {
+      await refresh(true);
+      const sync = state.data.sync;
+      if (sync.running) return;
+      clearInterval(state.poll);
+      state.poll = null;
+      if (syncCoolingDown(sync.retry_at)) toast('Sync paused until ' + formatTime(sync.retry_at) + '.');
+      else if (sync.error) toast(sync.error, true);
+      else toast(sync.warnings?.length ? 'GitHub sync complete · limited contribution coverage' : 'GitHub sync complete');
+    }, 2500);
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
 async function saveSettings(e){e.preventDefault();const payload={github_username:$('settings-username').value.trim(),focus_orgs:$('settings-orgs').value.split(',').map(x=>x.trim()).filter(Boolean),lookback_days:Number($('settings-lookback').value)};try{await request('/api/settings',{method:'POST',body:JSON.stringify(payload)});await refresh(true);toast('Settings saved. Sync again to apply GitHub history settings.')}catch(err){toast(err.message,true)}}
 async function reminder(action){try{await request('/api/reminder',{method:'POST',body:JSON.stringify({action,time:$('reminder-time').value})});await refresh(true);toast(action==='install'?'Daily GitHub sync and notification enabled':'Daily reminder disabled')}catch(e){toast(e.message,true)}}
 const notificationReasons = {contribution:'Update on a PR you follow',mention:'You were mentioned',team_mention:'Your team was mentioned',assign:'Assigned to you',review_requested:'Review requested',author:'Update on your work',comment:'Reply in a conversation',manual:'Subscribed conversation',state_change:'Status changed'};
@@ -257,6 +283,9 @@ function notificationHealth(data, fetchError, desktopError, at = Date.now()) {
   if (fetchError) return describe('Notification status unavailable', fetchError);
   if (!data) return null;
   if (!data.enabled) return describe('GitHub notification checks paused', 'Turn on automatic checks in Settings to receive new alerts.');
+  if (Date.parse(data.github_retry_at || '') > at) {
+    return describe('GitHub notification checks rate-limited', 'Checks resume after ' + formatTime(data.github_retry_at) + '.');
+  }
   const {status} = data;
   if (status.error) {
     const titles = {login:'GitHub sign-in needed', partial:'Some GitHub notifications could not be checked'};
@@ -328,7 +357,7 @@ function renderNotificationHealth() {
   bell.setAttribute('aria-label', `${notificationData?.unread || 0} unread notifications${warning ? ', ' + warning.title : ''}`);
   const button = $('check-github-notifications');
   button.classList.toggle('hidden', !local);
-  button.disabled = manualNotificationCheck || !notificationData?.enabled;
+  button.disabled = manualNotificationCheck || !notificationData?.enabled || syncCoolingDown(notificationData.github_retry_at);
   button.textContent = manualNotificationCheck ? 'Checking GitHub notifications…' : 'Check GitHub notifications';
   return warning;
 }

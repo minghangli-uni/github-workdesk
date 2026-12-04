@@ -36,6 +36,7 @@ from . import voice_dictation
 from . import notifications
 from . import mac_alerts
 from . import contributions
+from . import github_rate
 from . import pr_dependencies
 from . import pr_readiness
 from . import sync_diagnostics
@@ -188,6 +189,7 @@ def init_db():
             if not any(row['name'] == 'url' for row in con.execute('PRAGMA table_info(daily_work_entries)')):
                 con.execute("ALTER TABLE daily_work_entries ADD COLUMN url TEXT NOT NULL DEFAULT ''")
         sync_diagnostics.migrate(con, 'sync_runs')
+        github_rate.init_db(con)
         notifications.init_db(con)
         contributions.init_db(con)
         pr_dependencies.init_db(con)
@@ -245,17 +247,19 @@ class GitHubClient:
         self.token = token
         self.timeout = timeout
         self.accept = 'application/vnd.github.text-match+json' if text_matches else 'application/vnd.github+json'
+        self.cooldown = github_rate.Cooldown(db_conn) if token else None
         self._detail_cache = {}
 
     def get(self, route, params=None):
-        if params is None and route in self._detail_cache:
-            return self._detail_cache[route]
+        key = (route, urlencode(sorted(params.items())) if params else '')
+        if key in self._detail_cache:
+            return self._detail_cache[key]
         url = 'https://api.github.com' + route
         if params:
             url += '?' + urlencode(params)
         data = self._request(url)
-        if params is None:
-            self._detail_cache[route] = data
+        if params is None or route == '/search/issues':
+            self._detail_cache[key] = data
         return data
 
     def graphql(self, query):
@@ -265,6 +269,8 @@ class GitHubClient:
         return data
 
     def _request(self, url, body=None):
+        if self.cooldown:
+            self.cooldown.check()
         req = Request(url, data=body, headers={
             **({'Authorization': f'Bearer {self.token}'} if self.token else {}),
             'Accept': self.accept,
@@ -274,12 +280,20 @@ class GitHubClient:
         })
         try:
             with urlopen(req, timeout=self.timeout) as response:
-                return json.load(response)
+                data = json.load(response)
+                if self.cooldown and body is not None and isinstance(data, dict) and any(
+                    error.get('type') == 'RATE_LIMITED' or 'secondary rate limit' in str(error.get('message', '')).lower()
+                    for error in data.get('errors') or [] if isinstance(error, dict)
+                ):
+                    raise self.cooldown.record(response.headers)
+                return data
         except HTTPError as exc:
             try:
                 msg = json.loads(exc.read().decode()).get('message', '')
             except (ValueError, UnicodeDecodeError):
                 msg = exc.reason
+            if self.cooldown and github_rate.is_rate_limit(exc.code, exc.headers, msg):
+                raise self.cooldown.record(exc.headers) from None
             if exc.code in (401, 403):
                 raise GitHubAPIError(exc.code, f'GitHub API {exc.code}: {msg}. Check your token/SSO/permissions.') from exc
             raise GitHubAPIError(exc.code, f'GitHub API {exc.code}: {msg}') from exc
@@ -346,6 +360,8 @@ def normalize_gh(item, role, client=None):
             detail = client.get(f'/repos/{full_repo}/pulls/{item["number"]}')
             merged_at = detail.get('merged_at') or merged_at
             is_draft = detail.get('draft', is_draft)
+        except github_rate.RateLimited:
+            raise
         except Exception:
             if state == 'closed' and not merged_at:
                 # We know it is closed, but cannot tell merged vs closed.
@@ -427,6 +443,7 @@ def sync_github(client=None):
     if not SYNC_LOCK.acquire(blocking=False):
         raise RuntimeError('A sync is already in progress.')
     lock_handle = None
+    run_id = None
     try:
         # Cross-process lock protects web sync vs. launchd sync.
         if os.name != 'nt':
@@ -436,9 +453,12 @@ def sync_github(client=None):
                 fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise RuntimeError('Another Workdesk process is already syncing.')
-        started = utcnow()
-        SYNC_STATE.update(running=True, started_at=started, error=None, warnings=[], message='Syncing with GitHub')
         with db_conn() as con:
+            retry_at = github_rate.active(con)
+            if retry_at:
+                return {'status': 'waiting', 'retry_at': retry_at}
+            started = utcnow()
+            SYNC_STATE.update(running=True, started_at=started, error=None, warnings=[], message='Syncing with GitHub')
             opts = get_settings(con)
             cur = con.execute('INSERT INTO sync_runs(started_at,status) VALUES (?,?)', (started, 'running'))
             run_id = cur.lastrowid
@@ -456,29 +476,24 @@ def sync_github(client=None):
             raise RuntimeError(f'Authenticated as {actual_user!r}, but Workdesk is configured for {username!r}. Change settings or gh account.')
         searches = [
             ('author', f'is:pr author:{username} is:open'),
-            ('author', f'is:pr author:{username} is:closed updated:>={since}'),
             ('review', f'is:pr review-requested:{username} is:open'),
             ('assigned', f'is:issue assignee:{username} is:open'),
             ('author', f'is:issue author:{username} is:open'),
+            ('author', f'is:pr author:{username} is:closed updated:>={since}'),
             ('author', f'is:issue author:{username} is:closed updated:>={since}'),
         ]
         counts = {'new': 0, 'updated': 0}
         errors = []
         review_ids = set()
         assigned_ids = set()
-        review_complete = True
-        assigned_complete = True
+        review_complete = assigned_complete = False
         now = utcnow()
         for role, query in searches:
             try:
-                results, complete = client.search(query)
-                if role == 'review':
-                    review_complete = complete
-                if role == 'assigned':
-                    assigned_complete = complete
+                results, complete = client.search(query.lower())
+                items = [normalize_gh(raw, role, client) for raw in results]
                 with db_conn() as con:
-                    for raw in results:
-                        item = normalize_gh(raw, role, client)
+                    for item in items:
                         outcome = merge_gh_task(con, item, role, now)
                         if outcome in counts:
                             counts[outcome] += 1
@@ -486,30 +501,42 @@ def sync_github(client=None):
                             review_ids.add(item['id'])
                         if role == 'assigned':
                             assigned_ids.add(item['id'])
+                if role == 'review':
+                    review_complete = complete
+                if role == 'assigned':
+                    assigned_complete = complete
                 if not complete:
                     errors.append(f'Search incomplete or >1,000 results; preserved prior {role} assignments: {query}')
+            except github_rate.RateLimited as exc:
+                retry_at = exc.retry_at
+                break
             except Exception as exc:
                 errors.append(f'{query}: {exc}')
-                if role == 'review':
-                    review_complete = False
-                if role == 'assigned':
-                    assigned_complete = False
-        with db_conn() as con:
-            open_prs = [dict(row) for row in con.execute(
-                """SELECT id,repo,role_author,role_review,is_draft FROM tasks
-                   WHERE source='github' AND kind='pr' AND github_state='open'
-                   AND (role_author=1 OR role_review=1) ORDER BY updated_at DESC"""
-            ) if row['role_author'] or row['id'] in review_ids or not review_complete]
-        daily_warnings = sync_daily_review_requests(client, username, [
-            pr for pr in open_prs if not pr['is_draft'] and (pr['role_author'] or pr['id'] in review_ids)])
-        SYNC_STATE['message'] = 'Checking PR tests, reviews and merge readiness'
-        pr_errors, pr_warnings = pr_readiness.sync(db_conn, client, username, (pr['id'] for pr in open_prs), utcnow)
-        errors.extend(pr_errors)
-        errors.extend(pr_dependencies.sync(db_conn, client, username, (pr['id'] for pr in open_prs), utcnow))
-        SYNC_STATE['message'] = 'Finding your contributions and checking commit evidence'
-        contribution_report = contributions.sync(db_conn, client, profile, opts, since)
-        errors.extend('Contributions: ' + error for error in contribution_report['errors'])
-        warnings = [*contribution_report['warnings'], *daily_warnings, *pr_warnings]
+        warnings = []
+        if not retry_at:
+            try:
+                with db_conn() as con:
+                    open_prs = [dict(row) for row in con.execute(
+                        """SELECT id,repo,role_author,role_review,is_draft FROM tasks
+                           WHERE source='github' AND kind='pr' AND github_state='open'
+                           AND (role_author=1 OR role_review=1) ORDER BY updated_at DESC"""
+                    ) if row['role_author'] or row['id'] in review_ids or not review_complete]
+                warnings.extend(sync_daily_review_requests(client, username, [
+                    pr for pr in open_prs if not pr['is_draft'] and (pr['role_author'] or pr['id'] in review_ids)]))
+                SYNC_STATE['message'] = 'Checking PR tests, reviews and merge readiness'
+                pr_errors, pr_warnings = pr_readiness.sync(db_conn, client, username, (pr['id'] for pr in open_prs), utcnow)
+                errors.extend(pr_errors)
+                warnings.extend(pr_warnings)
+                errors.extend(pr_dependencies.sync(db_conn, client, username, (pr['id'] for pr in open_prs), utcnow))
+                SYNC_STATE['message'] = 'Finding your contributions and checking commit evidence'
+                contribution_report = contributions.sync(db_conn, client, profile, opts, since)
+                retry_at = contribution_report.get('retry_at')
+                errors.extend('Contributions: ' + error for error in contribution_report['errors'] if error != github_rate.MESSAGE)
+                warnings.extend(contribution_report['warnings'])
+            except github_rate.RateLimited as exc:
+                retry_at = exc.retry_at
+        if retry_at:
+            errors.append(github_rate.MESSAGE)
         with db_conn() as con:
             old = con.execute("SELECT * FROM tasks WHERE source='github' AND (role_review=1 OR role_assigned=1)").fetchall()
             for task in old:
@@ -527,15 +554,19 @@ def sync_github(client=None):
             con.execute('''UPDATE sync_runs SET finished_at=?,status=?,added=?,changed=?,errors=?,warnings=? WHERE id=?''',
                         (utcnow(), status, counts['new'], counts['updated'], json.dumps(errors), json.dumps(warnings), run_id))
         result = {'status': status, 'added': counts['new'], 'changed': counts['updated'],
-                  'errors': errors, 'warnings': warnings, 'counts': counts_now}
+                  'errors': errors, 'warnings': warnings, 'counts': counts_now, 'retry_at': retry_at}
         SYNC_STATE.update(running=False, finished_at=utcnow(), error='; '.join(errors) if errors else None,
                           warnings=warnings, message=f'{counts["new"]} new · {counts["updated"]} updated')
         return result
     except Exception as exc:
-        SYNC_STATE.update(running=False, finished_at=utcnow(), error=str(exc), message='Sync failed')
-        with db_conn() as con:
-            con.execute("UPDATE sync_runs SET finished_at=?,status='failed',errors=? WHERE status='running'",
-                        (utcnow(), json.dumps([str(exc)])))
+        paused = isinstance(exc, github_rate.RateLimited)
+        if run_id is not None:
+            SYNC_STATE.update(running=False, finished_at=utcnow(), error=str(exc), message='Sync paused' if paused else 'Sync failed')
+            with db_conn() as con:
+                con.execute('UPDATE sync_runs SET finished_at=?,status=?,errors=? WHERE id=?',
+                            (utcnow(), 'partial' if paused else 'failed', json.dumps([str(exc)]), run_id))
+        if paused:
+            return {'status': 'partial', 'retry_at': exc.retry_at, 'errors': [str(exc)]}
         raise
     finally:
         if lock_handle:
@@ -785,7 +816,8 @@ def dashboard(filters):
         snapshots = [dict(x) for x in con.execute('SELECT * FROM snapshots ORDER BY id DESC LIMIT 90')][::-1]
         account = contributions.account(con)
         return {'tasks': data, 'events': events, 'runs': runs, 'snapshots': snapshots,
-                'repositories': repo_values, 'settings': settings, 'sync': SYNC_STATE.copy(),
+                'repositories': repo_values, 'settings': settings,
+                'sync': {**SYNC_STATE, 'retry_at': github_rate.active(con)},
                 'summary': summary_counts(con), 'reminder': reminder_info(),
                 'data_dir': str(default_data_dir()), 'platform': sys.platform,
                 'notification_watcher': watcher_path().exists(),
@@ -847,6 +879,8 @@ def sync_daily_review_requests(client, username, tasks):
                     teams = set()
                     try:
                         teams = {review_request_identity(None, team) for team in github_pages(client, '/user/teams')}
+                    except github_rate.RateLimited:
+                        raise
                     except (ValueError, RuntimeError):
                         unavailable += 1
                 requested_teams = [team for team in requested_teams if review_request_identity(None, team) in teams]
@@ -864,6 +898,8 @@ def sync_daily_review_requests(client, username, tasks):
                             target not in requests or timestamp >= requests[target]['timestamp']
                         ):
                             requests[target] = {'timestamp': timestamp, 'active': event['event'] == 'review_requested'}
+                except github_rate.RateLimited:
+                    raise
                 except (ValueError, RuntimeError):
                     # An incomplete timeline may omit a later removal or re-request.
                     requests = {}
@@ -875,6 +911,8 @@ def sync_daily_review_requests(client, username, tasks):
                     unavailable += 1
                 active.append({'name': name, 'timestamp': timestamp})
             saved.append((username.lower(), task['id'], json.dumps(active)))
+        except github_rate.RateLimited:
+            raise
         except (ValueError, RuntimeError):
             unavailable += 1
     if saved:
@@ -1202,6 +1240,10 @@ class WorkdeskAPI:
             if uri.path == '/api/sync':
                 if SYNC_STATE['running']:
                     return self.send_json({'error': 'Sync already in progress'}, 409)
+                with closing(db_conn()) as con:
+                    retry_at = github_rate.active(con)
+                if retry_at:
+                    return self.send_json({'started': False, 'retry_at': retry_at})
                 def work():
                     try:
                         sync_github()
@@ -1538,7 +1580,7 @@ def main():
         try:
             result = sync_github()
             print(json.dumps(result, ensure_ascii=False, indent=2))
-            if args.notify:
+            if args.notify and not result.get('retry_at'):
                 scheduled_notification(result=result)
             return 0 if result['status'] in ('success', 'limited') else 2
         except Exception as exc:

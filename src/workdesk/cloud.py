@@ -366,9 +366,10 @@ def run_background(web, stop):
                 push.flush()
                 with core.db_conn() as con:
                     run = con.execute('SELECT started_at FROM sync_runs ORDER BY id DESC LIMIT 1').fetchone()
+                    paused = core.github_rate.active(con)
                 # Leave a fresh workspace empty so an existing local export can be imported first.
                 started = core.to_dt(run['started_at']) if run else None
-                if started and time.time() - max(started.timestamp(), last_attempt) >= sync_interval and not core.SYNC_STATE['running']:
+                if not paused and started and time.time() - max(started.timestamp(), last_attempt) >= sync_interval and not core.SYNC_STATE['running']:
                     last_attempt = time.time()
                     def sync():
                         try:

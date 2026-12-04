@@ -1,6 +1,7 @@
 """Read-only snapshots of GitHub's PR checks, review threads and merge state."""
 import json
 import re
+from . import github_rate
 
 
 BATCH_SIZE = 8
@@ -162,6 +163,8 @@ def sync(db_conn, client, username, task_ids, utcnow):
             source_errors = response.get('errors') or []
             if source_errors and not data:
                 raise ValueError(source_errors[0].get('message') or 'GitHub returned a GraphQL error.')
+        except github_rate.RateLimited:
+            raise
         except (ValueError, RuntimeError) as error:
             errors.append(f'PR readiness: could not refresh a batch. {error}')
             data, source_errors = {}, []

@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 from . import sync_diagnostics
+from . import github_rate
 
 REPO = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/(?!\.{1,2}\Z)[A-Za-z0-9_.-]+\Z')
 EMAIL = re.compile(r'[^\s<>"\\]+@[^\s<>"\\]+\.[^\s<>"\\]+\Z')
@@ -93,12 +94,14 @@ def followed_updates(db_conn, client, username):
     """Fetch followed PR changes; caller commits checkpoints with its notification inbox."""
     with db_conn() as con:
         rows = con.execute('SELECT * FROM contributions WHERE username=? AND followed=1', (username,)).fetchall()
-    updates, errors, delay, routes = [], [], 0, {}
-    for row in rows:
-        old = json.loads(row['data'])
-        routes[old['url']] = 'workdesk:' + row['id']
+    updates, errors, delay = [], [], 0
+    tracked = [(row, json.loads(row['data'])) for row in rows]
+    routes = {old['url']: 'workdesk:' + row['id'] for row, old in tracked}
+    for row, old in tracked:
         try:
             pr, _ = client.get(f'/repos/{row["repo"]}/pulls/{old["number"]}')
+        except github_rate.RateLimited:
+            break
         except Exception as exc:
             errors.append(f'Followed PR {row["repo"]}#{old["number"]}: {exc}')
             delay = max(delay, getattr(exc, 'delay', 0))
@@ -171,6 +174,7 @@ class Scanner:
         self.candidates = {}
         self.commits = {}
         self.cache = {}
+        self.retry_at = None
 
     def get(self, route, params=None):
         key = (route, json.dumps(params, sort_keys=True))
@@ -181,6 +185,9 @@ class Scanner:
         self.requests += 1
         try:
             data = self.client.get(route, params)
+        except github_rate.RateLimited as exc:
+            self.retry_at = exc.retry_at
+            raise ScanLimit(str(exc), warning=False) from exc
         except RuntimeError as exc:
             if 'rate limit' in str(exc).lower():
                 raise ScanLimit('GitHub rate-limited contribution discovery. Saved results are retained; sync again later.', warning=False) from exc
@@ -438,7 +445,7 @@ class Scanner:
         with self.db_conn() as con:
             con.execute('INSERT OR REPLACE INTO contribution_sync (username,checked_at,errors,requests,repositories,warnings) VALUES (?,?,?,?,?,?)',
                         (self.username, utcnow(), json.dumps(errors), self.requests, len(self.repos), json.dumps(warnings)))
-        return {'errors': errors, 'warnings': warnings}
+        return {'errors': errors, 'warnings': warnings, 'retry_at': self.retry_at}
 
 
 def sync(db_conn, client, profile, settings, since):
