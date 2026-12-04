@@ -3,6 +3,8 @@ import Darwin
 import SQLite3
 
 private let workdeskLinks = ["http://127.0.0.1:8765/", "http://127.0.0.1:8765/?view=notifications"]
+private let alertOpacityRange = 70...100
+private let defaultAlertOpacity = 92
 
 private enum Browser: String, CaseIterable {
     case chrome = "com.google.Chrome"
@@ -422,7 +424,7 @@ final class AlertStore {
 
     deinit { sqlite3_close(db) }
 
-    func opacity() -> CGFloat? {
+    func opacity() -> Int? {
         var statement: OpaquePointer?
         let sql = "SELECT value FROM settings WHERE key='desktop_alert_opacity'"
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return nil }
@@ -430,13 +432,26 @@ final class AlertStore {
         switch sqlite3_step(statement) {
         case SQLITE_ROW:
             if let value = sqlite3_column_text(statement, 0),
-               let percent = Int(String(cString: value)), (70...100).contains(percent) {
-                return CGFloat(percent) / 100
+               let percent = Int(String(cString: value)), alertOpacityRange.contains(percent) {
+                return percent
             }
-            return 0.92
-        case SQLITE_DONE: return 0.92
+            return defaultAlertOpacity
+        case SQLITE_DONE: return defaultAlertOpacity
         default: return nil
         }
+    }
+
+    func setOpacity(_ percent: Int) -> Bool {
+        guard alertOpacityRange.contains(percent) else { return false }
+        let sql = """
+        INSERT INTO settings(key, value) VALUES ('desktop_alert_opacity', ?)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value
+        """
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return false }
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_bind_int(statement, 1, Int32(percent)) == SQLITE_OK else { return false }
+        return sqlite3_step(statement) == SQLITE_DONE
     }
 
     func alerts() -> [Alert]? {
@@ -517,6 +532,23 @@ final class AlertButton: NSButton {
     }
 }
 
+private final class AlertOpacitySlider: NSSlider {
+    private(set) var isTrackingMouse = false
+    var onMouseUp: (() -> Void)?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func mouseDown(with event: NSEvent) {
+        isTrackingMouse = true
+        defer {
+            isTrackingMouse = false
+            onMouseUp?()
+        }
+        super.mouseDown(with: event)
+    }
+}
+
 final class AlertPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
@@ -581,6 +613,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                    backing: .buffered, defer: false)
     private let scroll = NSScrollView()
     private let stack = NSStackView()
+    private let opacitySlider = AlertOpacitySlider(frame: .zero)
+    private let opacityValue = NSTextField(labelWithString: "")
+    private var savedOpacity = defaultAlertOpacity
     private var cards: [Alert] = []
     private var expiry: [Int64: TimeInterval] = [:]
     private var nextReplayAt: TimeInterval = 0
@@ -649,6 +684,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             stack.bottomAnchor.constraint(equalTo: document.bottomAnchor)
         ])
         panel.contentView = surface
+        displayOpacity(savedOpacity)
         refresh()
         let timer = Timer(timeInterval: 0.75, repeats: true) { [weak self] _ in self?.refresh() }
         self.timer = timer
@@ -666,7 +702,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         clear.contentTintColor = metadataColor
         clear.font = .systemFont(ofSize: 11, weight: .medium)
         clear.toolTip = "Dismiss all displayed notification cards"
-        for view in [icon, title, clear] {
+        let opacity = makeOpacityControl()
+        for view in [icon, title, opacity, clear] {
             view.translatesAutoresizingMaskIntoConstraints = false
             header.addSubview(view)
         }
@@ -677,11 +714,72 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             icon.heightAnchor.constraint(equalToConstant: 17),
             title.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
             title.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
+            opacity.leadingAnchor.constraint(greaterThanOrEqualTo: title.trailingAnchor, constant: 10),
+            opacity.trailingAnchor.constraint(equalTo: clear.leadingAnchor, constant: -14),
+            opacity.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             clear.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -19),
             clear.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
             clear.heightAnchor.constraint(equalToConstant: 26)
         ])
         return header
+    }
+
+    private func makeOpacityControl() -> NSView {
+        let icon = symbol("circle.lefthalf.filled", tint: metadataColor)
+        opacitySlider.minValue = Double(alertOpacityRange.lowerBound)
+        opacitySlider.maxValue = Double(alertOpacityRange.upperBound)
+        opacitySlider.controlSize = .small
+        opacitySlider.isContinuous = true
+        opacitySlider.setAccessibilityLabel("Notification opacity")
+        opacitySlider.toolTip = "Notification opacity. Lower values show more of the background."
+        opacitySlider.target = self
+        opacitySlider.action = #selector(opacityChanged(_:))
+        opacitySlider.onMouseUp = { [weak self] in self?.saveOpacity() }
+
+        opacityValue.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        opacityValue.textColor = metadataColor
+        opacityValue.alignment = .right
+        opacityValue.setAccessibilityElement(false)
+        let controls = NSStackView(views: [icon, opacitySlider, opacityValue])
+        controls.orientation = .horizontal
+        controls.alignment = .centerY
+        controls.spacing = 5
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: 13),
+            icon.heightAnchor.constraint(equalToConstant: 13),
+            opacitySlider.widthAnchor.constraint(equalToConstant: 76),
+            opacityValue.widthAnchor.constraint(equalToConstant: 35)
+        ])
+        return controls
+    }
+
+    private func previewOpacity(_ percent: Int) {
+        panel.alphaValue = CGFloat(percent) / 100
+        opacityValue.stringValue = "\(percent)%"
+    }
+
+    private func displayOpacity(_ percent: Int) {
+        opacitySlider.integerValue = percent
+        previewOpacity(percent)
+    }
+
+    @objc private func opacityChanged(_ slider: NSSlider) {
+        previewOpacity(slider.integerValue)
+        if !opacitySlider.isTrackingMouse { saveOpacity() }
+    }
+
+    private func saveOpacity() {
+        let percent = opacitySlider.integerValue
+        guard percent != savedOpacity else { return }
+        if store.setOpacity(percent) {
+            savedOpacity = percent
+            opacityValue.toolTip = nil
+        } else {
+            savedOpacity = store.opacity() ?? savedOpacity
+            displayOpacity(savedOpacity)
+            opacityValue.toolTip = "Couldn’t save opacity. Try again."
+            NSSound.beep()
+        }
     }
 
     private func symbol(_ name: String, tint: NSColor) -> NSImageView {
@@ -693,8 +791,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func refresh() {
-        if let opacity = store.opacity(), abs(panel.alphaValue - opacity) > 0.001 {
-            panel.alphaValue = opacity
+        if !opacitySlider.isTrackingMouse, let opacity = store.opacity(), opacity != savedOpacity {
+            savedOpacity = opacity
+            displayOpacity(opacity)
         }
         guard var next = store.alerts() else { return }
         let now = ProcessInfo.processInfo.systemUptime

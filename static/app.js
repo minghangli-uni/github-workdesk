@@ -207,7 +207,9 @@ function renderSettings(){const data=state.data;
     $('notifications-desktop').checked=data.settings.desktop_notifications;
     $('notification-interval').value=String(data.settings.notification_interval);
     $('desktop-alert-mode').value=data.settings.desktop_alert_mode || 'persistent';
-    $('desktop-alert-opacity').value=String(data.settings.desktop_alert_opacity ?? 92);
+    const opacity = $('desktop-alert-opacity');
+    opacity.value = String(data.settings.desktop_alert_opacity ?? 92);
+    opacity.defaultValue = opacity.value;
     updateAlertOpacityLabel();
   }
   const mac=data.platform==='darwin';
@@ -419,7 +421,8 @@ async function saveNotificationSettings(event){
   };
   if (!$('notification-display-mode').classList.contains('hidden')) {
     payload.desktop_alert_mode = $('desktop-alert-mode').value;
-    payload.desktop_alert_opacity = Number($('desktop-alert-opacity').value);
+    const opacity = $('desktop-alert-opacity');
+    if (opacity.value !== opacity.defaultValue) payload.desktop_alert_opacity = Number(opacity.value);
   }
   try{await request('/api/settings',{method:'POST',body:JSON.stringify(payload)});await refresh(true);await refreshNotifications();toast('Notification settings saved')}
   catch(e){toast(e.message,true)}
