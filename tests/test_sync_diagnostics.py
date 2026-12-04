@@ -1,12 +1,16 @@
 import json
+import io
 import os
 import sqlite3
 import sys
 import tempfile
 import unittest
+from email.message import Message
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 from src.workdesk import app
 from src.workdesk import contributions as c
+from src.workdesk import github_rate
 from src.workdesk import sync_diagnostics as d
 from test_contributions import Client, PROFILE
 
@@ -112,6 +116,62 @@ class TestSyncOutcomes(unittest.TestCase):
                 self.assertTrue(report['errors'])
                 self.assertFalse(report['warnings'])
         self.assertEqual(self.client.get.call_count,1)
+
+    def test_secondary_rate_limit_pauses_sync_and_notification_checks_before_more_requests(self):
+        client = app.GitHubClient('fixture-token')
+        task = app.normalize_gh({'number': 123, 'title': 'Pending review', 'state': 'open', 'pull_request': {},
+                                 'html_url': 'https://github.com/example/repo/pull/123'}, 'review')
+        with app.db_conn() as con:
+            app.merge_gh_task(con, task, 'review', app.utcnow())
+        headers = Message()
+        headers['Retry-After'] = '90'
+        denied = HTTPError('https://api.github.com/search/issues', 403, 'Forbidden', headers,
+                           io.BytesIO(b'{"message": "You have exceeded a secondary rate limit."}'))
+        with patch.object(app, 'urlopen', side_effect=[io.BytesIO(json.dumps(PROFILE).encode()), denied]) as request:
+            report = app.sync_github(client)
+            self.assertEqual(report['status'], 'partial')
+            self.assertEqual(report['errors'], [github_rate.MESSAGE])
+            retry_at = report['retry_at']
+            self.assertEqual(app.sync_github(app.GitHubClient('fixture-token')),
+                             {'status': 'waiting', 'retry_at': retry_at})
+            self.assertEqual(app.NOTIFICATIONS.poll(self.client, retry=True),
+                             {'status': 'waiting', 'next_check': retry_at})
+            self.assertEqual(request.call_count, 2)
+        dashboard = app.dashboard({})
+        self.assertEqual(len(dashboard['runs']), 1)
+        self.assertTrue(dashboard['tasks'][0]['role_review'])
+        self.assertEqual(dashboard['sync']['retry_at'], retry_at)
+
+    def test_github_cooldown_uses_retry_headers_and_backs_off_after_repeated_limits(self):
+        cool = github_rate.Cooldown(app.db_conn)
+        with patch.object(github_rate.time, 'time', return_value=100_000):
+            retry_at = cool.record({'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '100090'}).retry_at
+            self.assertEqual(retry_at, github_rate.deadline(100091))
+            with self.assertRaises(github_rate.RateLimited):
+                cool.check()
+        with patch.object(github_rate.time, 'time', return_value=100_091):
+            cool.check()
+            self.assertEqual(cool.record({}).retry_at, github_rate.deadline(100211))
+
+    def test_graphql_rate_limit_pauses_authenticated_clients(self):
+        response = io.BytesIO(b'{"data": null, "errors": [{"type": "RATE_LIMITED", "message": "Limit"}]}')
+        response.headers = {'Retry-After': '75'}
+        client = app.GitHubClient('fixture-token')
+        with patch.object(app, 'urlopen', return_value=response) as request:
+            with self.assertRaises(github_rate.RateLimited):
+                client.graphql('query { viewer { login } }')
+            with self.assertRaises(github_rate.RateLimited):
+                client.get('/user')
+        request.assert_called_once()
+
+    def test_task_and_contribution_searches_reuse_identical_api_pages(self):
+        client = app.GitHubClient('fixture-token')
+        scanner = c.Scanner(app.db_conn, client, PROFILE, self.settings, '2026-01-01')
+        query = 'is:pr author:sample-user is:open'
+        with patch.object(client, '_request', return_value={'total_count': 0, 'items': []}) as request:
+            self.assertEqual(client.search(query), ([], True))
+            self.assertEqual(scanner.search('issues', query), [])
+        request.assert_called_once()
 
     def test_request_budget_is_a_note_and_stops_api_requests(self):
         with patch.object(c,'MAX_REQUESTS',0):report=self.scan()

@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 import re
 from . import contributions
+from . import github_rate
 from . import mac_alerts
 
 LOGIN_MESSAGE = 'GitHub authentication is missing. Run: gh auth login'
@@ -80,11 +81,14 @@ class APIError(RuntimeError):
 
 
 class Client:
-    def __init__(self, token):
+    def __init__(self, token, cooldown=None):
         self.token = token
+        self.cooldown = cooldown
         self.interval = 60
 
     def get(self, route, params=None, modified=None):
+        if self.cooldown:
+            self.cooldown.check()
         headers = {'Authorization': 'Bearer ' + self.token,
                    'Accept': 'application/vnd.github+json',
                    'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'github-workdesk/1.0'}
@@ -99,18 +103,12 @@ class Client:
             self.interval = max(self.interval, int(exc.headers.get('X-Poll-Interval', 60)))
             if exc.code == 304:
                 return None, exc.headers
-            delay = self.interval
-            retry = exc.headers.get('Retry-After', '')
-            if retry:
-                try:
-                    delay = max(delay, int(retry))
-                except ValueError:
-                    try:
-                        delay = max(delay, int((parsedate_to_datetime(retry) - now()).total_seconds()))
-                    except (ValueError, TypeError):
-                        pass
-            if exc.headers.get('X-RateLimit-Remaining') == '0':
-                delay = max(delay, int(exc.headers.get('X-RateLimit-Reset', 0)) - int(now().timestamp()) + 1)
+            if self.cooldown and exc.code in (403, 429):
+                with exc:
+                    message = exc.read(8192).decode(errors='replace')
+                if github_rate.is_rate_limit(exc.code, exc.headers, message):
+                    raise self.cooldown.record(exc.headers) from None
+            delay = max(self.interval, github_rate.delay_from_headers(exc.headers, int(now().timestamp())))
             hint = (' Check gh auth login, token scopes and organization SSO. Notifications require '
                     'notifications or repo scope; fine-grained tokens are not supported.' if exc.code in (401, 403, 404) else '')
             raise APIError(f'GitHub notifications API {exc.code}.{hint}', max(300, delay)) from exc
@@ -222,6 +220,7 @@ def refine_saved_item(con, item, username):
 class Monitor:
     def __init__(self, db_conn, token_provider, mac_delivery=lambda: False):
         self.db_conn = db_conn
+        self.cooldown = github_rate.Cooldown(db_conn)
         self.token_provider = token_provider
         self.mac_delivery = mac_delivery
         self.lock = threading.Lock()
@@ -258,6 +257,9 @@ class Monitor:
                 status = dict(con.execute('SELECT * FROM notification_monitor WHERE id=1').fetchone())
                 if not opts['notifications_enabled']:
                     return {'status': 'disabled'}
+                retry_at = github_rate.active(con)
+                if retry_at:
+                    return {'status': 'waiting', 'next_check': retry_at}
                 checked = now()
                 due = status['next_check']
                 if retry:
@@ -272,7 +274,7 @@ class Monitor:
                             (stamp(checked + timedelta(seconds=opts['notification_interval'])),
                              stamp(checked + timedelta(seconds=60))))
                 claimed = True
-            client = client or Client(self.token_provider())
+            client = client or Client(self.token_provider(), self.cooldown)
             user, _ = client.get('/user')
             username = str(user.get('login', '')).lower()
             if not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?', username):
@@ -355,6 +357,8 @@ class Monitor:
                         refine_saved_item(con, item, username)
                     con.execute('DELETE FROM notification_link_backfills WHERE username=?', (username,))
             return {'status': 'success', 'new': len(alerts), 'partial': bool(follow_errors)}
+        except github_rate.RateLimited as exc:
+            return {'status': 'waiting', 'next_check': exc.retry_at}
         except Exception as exc:
             if not claimed:
                 raise
@@ -389,9 +393,11 @@ class Monitor:
             unread = con.execute('SELECT count(*) FROM notifications WHERE username=? AND unread=1', (username,)).fetchone()[0]
             latest = con.execute('SELECT COALESCE(MAX(alert_seq),0) FROM notifications WHERE username=?', (username,)).fetchone()[0]
             focus = mac_alerts.focus_status(con)
+            retry_at = github_rate.active(con)
         return {'items': items, 'focus': focus, 'unread': unread, 'latest': latest, 'username': username,
                 'status': status, 'enabled': opts['notifications_enabled'],
-                'desktop': opts['desktop_notifications'], 'interval': opts['notification_interval']}
+                'desktop': opts['desktop_notifications'], 'interval': opts['notification_interval'],
+                'github_retry_at': retry_at}
 
     def mark_read(self, payload):
         # The caller sends the versions it saw, so a racing new reply stays unread.
