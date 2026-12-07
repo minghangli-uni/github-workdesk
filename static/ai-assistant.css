@@ -1,18 +1,43 @@
-#ai-dock { position:fixed; right:max(24px,env(safe-area-inset-right)); bottom:max(22px,env(safe-area-inset-bottom)); z-index:9 }
+:root {
+  --floating-right:max(24px,env(safe-area-inset-right));
+  --floating-bottom:max(22px,env(safe-area-inset-bottom));
+  --floating-gap:12px;
+  --ai-launch-height:44px;
+  --toast-top:max(12px,env(safe-area-inset-top));
+  --toast-stack-height:min(132px,25dvh);
+}
+.toast-stack {
+  right:var(--floating-right); bottom:var(--floating-bottom);
+  max-width:calc(100vw - var(--floating-right) - max(12px,env(safe-area-inset-left)));
+  max-height:var(--toast-stack-height); overflow:auto;
+}
+.toast { overflow-wrap:anywhere }
+body:has(#ai-dock:not([hidden])) .toast-stack {
+  bottom:calc(var(--floating-bottom) + var(--ai-launch-height) + var(--floating-gap));
+}
+body:has(#ai-dock:not([hidden]) > #ai-panel:not([hidden])) .toast-stack {
+  top:var(--toast-top); bottom:auto;
+}
+/* Keep even a maximized chat below the toast stack while notices are visible. */
+body:has(.toast-stack:not(:empty)) #ai-panel {
+  --ai-top-clearance:calc(var(--toast-top) + var(--toast-stack-height) + var(--floating-gap));
+}
+#ai-dock { position:fixed; right:var(--floating-right); bottom:var(--floating-bottom); z-index:9 }
 #ai-dock [hidden], #ai-dock[hidden] { display:none }
 .ai-launch {
-  display:flex; align-items:center; gap:9px; min-height:44px; padding:0 17px; margin-left:auto;
+  display:flex; align-items:center; gap:9px; height:var(--ai-launch-height); padding:0 17px; margin-left:auto;
   border:1px solid transparent; border-radius:7px; background:var(--accent); color:var(--accent-ink,#fff);
   box-shadow:0 4px 12px #0002; font:inherit; font-weight:700; cursor:pointer;
 }
 .ai-launch:hover, .ai-oauth-button:hover { filter:brightness(.92) }
 .ai-panel {
   --ai-max-width:calc(100vw - max(48px, env(safe-area-inset-right) + 24px));
-  --ai-max-height:calc(100dvh - max(100px, env(safe-area-inset-bottom) + 78px));
+  --ai-top-clearance:max(22px,env(safe-area-inset-top));
+  --ai-max-height:max(0px,calc(100dvh - var(--floating-bottom) - var(--ai-launch-height) - var(--floating-gap) - var(--ai-top-clearance)));
   display:flex; flex-direction:column; position:relative;
   width:clamp(min(300px,var(--ai-max-width)),var(--ai-panel-width,var(--ai-default-width,438px)),var(--ai-max-width));
   height:clamp(min(340px,var(--ai-max-height)),var(--ai-panel-height,var(--ai-default-height,660px)),var(--ai-max-height));
-  margin-bottom:12px; overflow:hidden; border:1px solid var(--border); border-radius:20px;
+  margin-bottom:var(--floating-gap); overflow:hidden; border:1px solid var(--border); border-radius:20px;
   background:var(--surface); color:var(--text); box-shadow:0 18px 60px #0004;
 }
 .ai-resize {
@@ -137,10 +162,13 @@
 }
 .ai-panel button:disabled { opacity:.6; cursor:default }
 @media (max-width:720px) {
-  #ai-dock { right:max(12px,env(safe-area-inset-right)); bottom:max(12px,env(safe-area-inset-bottom)) }
+  :root {
+    --floating-right:max(12px,env(safe-area-inset-right));
+    --floating-bottom:max(12px,env(safe-area-inset-bottom));
+  }
   .ai-panel {
     --ai-max-width:calc(100vw - max(24px, env(safe-area-inset-right) + 12px));
-    --ai-max-height:calc(100dvh - max(76px, env(safe-area-inset-bottom) + 64px));
+    --ai-top-clearance:max(8px,env(safe-area-inset-top));
     --ai-default-width:var(--ai-max-width); --ai-default-height:680px; border-radius:15px;
   }
 }
