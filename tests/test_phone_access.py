@@ -65,6 +65,8 @@ class TestPhoneHTTP(unittest.TestCase):
         self.assertEqual(headers['X-Frame-Options'], 'DENY')
         for path in ['/', '/manifest.webmanifest', '/sw.js', '/static/offline.html', '/static/phone-access.js']:
             self.assertEqual(self.request('GET', path)[0], 200, path)
+        self.assertEqual(self.request('GET', '/api/zulip/settings')[0], 404)
+        self.assertEqual(self.request('POST', '/api/zulip/messages', {})[0], 404)
 
     def test_missing_or_wrong_identity_cannot_read_any_private_endpoint(self):
         for identity in (None, '', 'someone@example.com'):

@@ -73,6 +73,14 @@ Allow the Workdesk page to use your microphone the first time you dictate. Live 
 
 API keys, ChatGPT credentials and saved chats live in a separate owner-only SQLite file on this computer, outside Workdesk exports and backups. Use **History** to reopen chats and **New chat** to start with a blank conversation. Successful chat messages and replies are saved automatically. Work-item extraction previews are temporary. Sending a message shares recent conversation turns and selected context with the connected provider. ChatGPT usage is managed in [ChatGPT settings](https://chatgpt.com/settings/usage).
 
+## Zulip
+
+1. In Zulip, open **Personal settings → Account & privacy → Manage your API key** and copy your [personal API key](https://zulip.com/api/api-keys).
+2. In local Workdesk, open **Settings & backup → Zulip**. Enter your organization's HTTPS address, your Zulip account email and the key, then select **Connect Zulip**.
+3. Open **Zulip** in the sidebar. Browse or search your direct messages and channel history. Use **Public channel history** to search public channels beyond your personal feed, **Load older messages** to page back, or **Open in Zulip** to open the original message.
+
+Workdesk reads one organization at a time using your existing account permissions. Zulip controls which messages and how much history are available. Workdesk loads messages on demand, and viewing them leaves their read status in Zulip as it was. **Disconnect** removes the saved key from this Workdesk.
+
 ## My contributions
 
 Open **My contributions** after **Sync GitHub**. **Active** shows open PRs you helped with; **History** contains merged/closed PRs and standalone commits. Filter by repository, role, PR status or your contribution date; sort by the latest PR activity or your own latest contribution. Discussion-only participation is optional. A review request alone does not count as a submitted review. Verified roles also appear on matching PR rows in the main work table. Contribution-only PRs remain in My contributions. Choosing Merged or Closed without merge switches the contributions view to History; choosing Open or Draft switches to Active.

@@ -26,6 +26,7 @@ and vulnerability details out of public issues.
   Local dictation sends audio to TypeWhisper on the same Mac. AI credentials
   and chat history are stored in a separate database excluded from workspace
   backups and exports.
+- The optional Zulip reader sends authenticated GET requests to the HTTPS organization you configure. A personal API key acts as your Zulip account. Workdesk's integration reads messages and keeps the key in a separate local credentials file, outside workspace exports and backups. It fetches messages on demand, keeps them out of the workspace database and Ask AI, and removes the saved key when you disconnect. The connection is available in local Workdesk.
 
 ## Automated checks
 
