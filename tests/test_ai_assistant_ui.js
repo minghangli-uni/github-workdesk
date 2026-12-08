@@ -166,3 +166,28 @@ test('the Markdown view recognizes formatted text and keeps other formats out of
   assert.match(markdown.html, /Alt text/);
   assert.doesNotMatch(markdown.html, /href="javascript:|<script\b|<img\b/i);
 });
+
+test('Ctrl+A and Command+A select only the draft or the current chat transcript', () => {
+  let selected;
+  const prompt = {select() { selected = this; }};
+  const messages = {};
+  const message = {matches:() => false};
+  const context = vm.createContext({
+    $: id => ({'ai-prompt':prompt, 'ai-messages':messages})[id],
+    window: {getSelection:() => ({selectAllChildren(node) { selected = node; }})},
+  });
+  vm.runInContext(assistant, context);
+  const press = (target, modifiers) => {
+    selected = undefined;
+    let prevented = false;
+    context.selectAIChatText({target, key:'a', ctrlKey:false, metaKey:false, ...modifiers,
+      preventDefault() { prevented = true; }});
+    return {selected, prevented};
+  };
+  for (const modifiers of [{ctrlKey:true}, {metaKey:true}]) {
+    assert.deepEqual(press(prompt, modifiers), {selected:prompt, prevented:true});
+    assert.deepEqual(press(message, modifiers), {selected:messages, prevented:true});
+    assert.deepEqual(press({matches:() => true}, modifiers), {selected:undefined, prevented:false});
+    assert.deepEqual(press(message, {...modifiers, shiftKey:true}), {selected:undefined, prevented:false});
+  }
+});
