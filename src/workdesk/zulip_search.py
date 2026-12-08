@@ -47,10 +47,13 @@ ANSWER_INSTRUCTIONS = (
     'when explaining meaning. Nearby messages can have different authors. If wording is requested verbatim, select the IDs in quote_ids. '
     'Workdesk will display the exact source text. Do not retype or translate that text as a quotation in the answer. '
     'If a Chinese translation is helpful, label it as a translation. '
-    'For each Markdown bullet or paragraph grounded in a Zulip message, append a citation like [[zulip:123]] '
-    'using the exact message ID that supports that point. Use multiple citations if the point combines messages. '
-    'Workdesk supplies the sender, conversation and verified message link. '
-    'Return only JSON with the shape {"answer":"your response","source_ids":[123],"quote_ids":[123]}.'
+    'Put each list item in points with its own source_ids, using the exact IDs that support that item. '
+    'Include multiple IDs if a point combines messages. Use an empty source_ids list for an unsourced suggestion. '
+    'Put optional introductory or closing prose in answer and do not repeat the points there. '
+    'Workdesk formats bullets and supplies the sender, conversation and verified message links. '
+    'Return only JSON, for example {"answer":"Brief overview","points":[{"text":"One finding",'
+    '"source_ids":[123]}],"source_ids":[123],"quote_ids":[123]}. The top-level source_ids are for prose citations. '
+    'In prose, place a citation like [[zulip:123]] next to the claim it supports.'
 )
 
 MAX_CONTEXT = 40_000
@@ -284,29 +287,38 @@ def answer_and_sources(answer, result):
     reply = parsed.get('answer') if parsed else answer
     hits = {item['id']: item for item in result.get('context', []) + result['matches']}
 
-    def selected(field):
-        values = parsed.get(field, []) if parsed else []
+    def selected(values):
         if not isinstance(values, list):
             return []
         return list(dict.fromkeys(id_ for id_ in values if zulip.message_id(id_) and id_ in hits))[:6]
 
     inline_ids = {}
 
-    def cite(match):
-        id_ = int(match[1])
+    def cite(id_):
         if id_ not in hits:
             return ''
         inline_ids[id_] = None
         return f'[Zulip message](<{hits[id_]["url"]}>)'
 
-    if isinstance(reply, str):
-        reply = re.sub(r'\[\[zulip:([0-9]{1,16})\]\]', cite, reply)
-    if not isinstance(reply, str) or not reply.strip():
+    parts = []
+    if isinstance(reply, str) and reply.strip():
+        parts.append(re.sub(r'\[\[zulip:([0-9]{1,16})\]\]', lambda match: cite(int(match[1])), reply).strip())
+    points = parsed.get('points') if parsed else None
+    if isinstance(points, list):
+        for point in points:
+            text = point.get('text') if isinstance(point, dict) else None
+            if not isinstance(text, str) or not text.strip():
+                continue
+            bullet = '- ' + '\n  '.join(text.strip().splitlines())
+            links = ' · '.join(cite(id_) for id_ in selected(point.get('source_ids')))
+            parts.append(f'{bullet}\n\n  {links}' if links else bullet)
+    reply = '\n\n'.join(filter(None, parts))
+    if not reply:
         reply = ('See the matching messages below.' if result['matches'] else
                  result.get('detail') or 'No matching Zulip messages were returned.')
 
-    quote_ids = selected('quote_ids')
-    sources = list(dict.fromkeys([*inline_ids, *selected('source_ids')]))
+    quote_ids = selected(parsed.get('quote_ids')) if parsed else []
+    sources = list(dict.fromkeys([*inline_ids, *selected(parsed.get('source_ids') if parsed else None)]))
     sources = sources or [item['id'] for item in result['matches'][:4]]
     references = []
     for id_ in dict.fromkeys([*quote_ids, *sources]):

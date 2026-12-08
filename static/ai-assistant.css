@@ -95,6 +95,7 @@ body:has(.toast-stack:not(:empty)) #ai-panel {
 .ai-zulip-author { color:var(--accent2); font-weight:650 }
 .ai-zulip-location { color:var(--accent) }
 .ai-zulip-link, .ai-markdown .ai-zulip-link { color:var(--sub); text-decoration:underline; text-underline-offset:2px }
+.ai-zulip-point-sources { display:flex; flex-wrap:wrap; gap:2px 10px; margin-top:3px; font-size:12px; color:var(--sub) }
 .ai-zulip-source-body { margin:5px 0; padding:8px; border:1px solid var(--border); border-radius:6px;
   background:var(--surface2); color:var(--text); white-space:pre-wrap }
 .ai-zulip-source-body:empty { display:none }

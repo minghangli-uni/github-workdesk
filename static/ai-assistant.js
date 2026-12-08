@@ -430,22 +430,60 @@ function labelAIZulipLink(link, source, url) {
   link.replaceChildren(author, ' · ', location);
 }
 
+function createAIZulipLink(source, url) {
+  const link = document.createElement('a');
+  link.href = url.href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  labelAIZulipLink(link, source, url);
+  return link;
+}
+
+function aiZulipWords(text) {
+  return ' ' + ((text || '').normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) || []).join(' ') + ' ';
+}
+
 function labelAIInlineZulipLinks(content, sources) {
   const trustedLinks = new Map();
   for (const source of sources) {
     const url = aiZulipSourceURL(source.url);
     if (url) trustedLinks.set(url.href, {source, url});
   }
+  const linkedPoints = new Set();
   for (const link of content.querySelectorAll('a')) {
     const match = trustedLinks.get(link.href);
-    if (match && link.textContent === 'Zulip message') labelAIZulipLink(link, match.source, match.url);
+    if (match) {
+      labelAIZulipLink(link, match.source, match.url);
+      linkedPoints.add(link.closest('li'));
+    }
+  }
+  // Older replies can contain the sender and topic but have no inline source links.
+  for (const point of content.querySelectorAll('li')) {
+    if (linkedPoints.has(point)) continue;
+    const ownText = [...point.childNodes].filter(node => !['UL', 'OL'].includes(node.nodeName))
+      .map(node => node.textContent).join(' ');
+    const words = aiZulipWords(ownText);
+    const mentions = value => {
+      const label = aiZulipWords(value);
+      return label.trim() && words.includes(label);
+    };
+    const authors = [...trustedLinks.values()].filter(({source}) => mentions(source.sender));
+    if (!authors.length) continue;
+    const byTopic = authors.filter(({source}) => mentions(source.topic));
+    const byChannel = authors.filter(({source}) => mentions(source.conversation));
+    const matches = byTopic.length ? byTopic : byChannel.length ? byChannel : authors;
+    const citations = document.createElement('span');
+    citations.className = 'ai-zulip-point-sources';
+    if (matches.length > 1) citations.append('Related Zulip messages ');
+    for (const {source, url} of matches) citations.append(createAIZulipLink(source, url));
+    point.insertBefore(citations, point.querySelector(':scope > ul, :scope > ol'));
   }
 }
 
-function aiZulipReferences(sources) {
+function aiZulipReferences(sources, expand = false) {
   const details = document.createElement('details');
   details.className = 'ai-zulip-references';
-  details.open = sources.some(source => typeof source.quote === 'string');
+  details.open = expand || sources.some(source => typeof source.quote === 'string');
   const summary = document.createElement('summary');
   summary.textContent = 'Zulip sources';
   details.append(summary);
@@ -456,12 +494,7 @@ function aiZulipReferences(sources) {
     item.className = 'ai-zulip-reference';
     const meta = document.createElement('div');
     meta.className = 'ai-zulip-reference-meta';
-    const link = document.createElement('a');
-    link.href = url.href;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    labelAIZulipLink(link, source, url);
-    meta.append(link);
+    meta.append(createAIZulipLink(source, url));
     const sent = new Date(source.timestamp * 1000);
     if (source.timestamp && Number.isFinite(sent.getTime())) {
       const time = document.createElement('time');
@@ -499,7 +532,7 @@ function appendAIMessage(role, text, scroll = true, zulipSources = []) {
   actions.append(copy);
   if (toggle) actions.append(toggle);
   message.append(label, content, actions);
-  if (zulipSources.length) message.append(aiZulipReferences(zulipSources));
+  if (zulipSources.length) message.append(aiZulipReferences(zulipSources, !content.querySelector('.ai-zulip-link')));
   $('ai-welcome').hidden = true;
   $('ai-messages').append(message);
   if (scroll) {

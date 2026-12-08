@@ -130,6 +130,22 @@ class TestZulipSearch(unittest.TestCase):
                                  f'- Second point. [Zulip message](<{second["url"]}>)')
         self.assertEqual([item['id'] for item in sources], [17, 18])
 
+    def test_structured_points_receive_only_their_verified_message_links(self):
+        first = zulip_reader.message_for_display(message(17), CONNECTION)
+        second = zulip_reader.message_for_display({**message(18), 'subject': 'Follow-up'}, CONNECTION)
+        report = {'matches': [first, second]}
+        answer, sources = zulip_search.answer_and_sources(json.dumps({
+            'answer': 'Summary',
+            'points': [{'text': 'First point.', 'source_ids': [17, 999, 17]},
+                       {'text': 'Second point.', 'source_ids': [18]},
+                       {'text': 'An unsourced suggestion.', 'source_ids': [999]}],
+        }), report)
+        self.assertEqual(answer.split('\n\n'), [
+            'Summary', '- First point.', f'  [Zulip message](<{first["url"]}>)',
+            '- Second point.', f'  [Zulip message](<{second["url"]}>)', '- An unsourced suggestion.',
+        ])
+        self.assertEqual([item['id'] for item in sources], [17, 18])
+
     def test_disconnected_or_blank_search_has_no_upstream_reads(self):
         self.reader.check_connection.side_effect = zulip_reader.ZulipError('Connection changed.', 409)
         with patch.object(zulip_reader, 'get_json') as upstream:
