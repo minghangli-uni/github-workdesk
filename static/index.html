@@ -23,6 +23,7 @@
         <button class="nav-item active" data-view="overview"><span class="nav-icon">▦</span> Overview <span class="nav-count" id="nav-overview"></span></button>
         <button class="nav-item" data-view="daily-work"><span class="nav-icon" aria-hidden="true">◷</span> Daily Work</button>
         <button class="nav-item" data-view="notifications"><span class="nav-icon">🔔</span> Notifications <span class="nav-count highlight" id="nav-notifications">0</span></button>
+        <button class="nav-item hidden" id="nav-zulip" data-view="zulip"><span class="nav-icon" aria-hidden="true">☷</span> Zulip</button>
         <button class="nav-item" data-view="reviews"><span class="nav-icon">◎</span> My reviews <span class="nav-count highlight" id="nav-reviews">0</span></button>
         <button class="nav-item" data-view="prs"><span class="nav-icon">⑂</span> My pull requests <span class="nav-count" id="nav-prs"></span></button>
         <button class="nav-item" data-view="contributions"><span class="nav-icon">⑂</span> My contributions <span class="nav-count" id="nav-contributions">0</span></button>
@@ -166,8 +167,41 @@
           <p class="settings-note">Mentions, replies, assignments, and review requests from GitHub. Read status here is saved only in Workdesk. Showing up to 200 threads, unread first.</p>
           <div id="notifications-list"></div>
         </section>
+        <section id="zulip-panel" class="panel hidden" aria-labelledby="zulip-title">
+          <div class="panel-title-row"><h2 id="zulip-title">Message history</h2><button id="zulip-open-settings" type="button" class="button button-quiet">Zulip settings</button></div>
+          <form id="zulip-search-form" class="contribution-filters zulip-controls hidden">
+            <label>Search messages<input id="zulip-search" type="search" maxlength="250" placeholder="Keywords" autocomplete="off"></label>
+            <label>Messages<select id="zulip-scope">
+              <option value="personal">All my messages</option>
+              <option value="direct">Direct messages</option>
+              <option value="channels">My channel messages</option>
+              <option value="public">Public channel history</option>
+            </select></label>
+            <button class="button button-outline" type="submit">Search</button>
+          </form>
+          <p class="settings-note" id="zulip-message-status" role="status"></p>
+          <div id="zulip-messages"></div>
+          <button type="button" class="button button-outline hidden" id="zulip-older">Load older messages</button>
+        </section>
         <section id="history-panel" class="panel hidden"><div class="panel-title-row"><div><div class="eyebrow">AUDIT TRAIL</div><h2>Activity history</h2></div><span class="muted-small">New work, changes, and completions are timestamped</span></div><div id="events-list"></div></section>
         <section id="settings-panel" class="settings-layout hidden">
+          <div class="panel settings-card hidden" id="zulip-settings">
+            <h2>Zulip</h2>
+            <p>Read your Zulip message history from this Workdesk computer. Your API key is stored here, and messages load when you browse.</p>
+            <form id="zulip-connect" class="hidden" autocomplete="off">
+              <label>Organization URL<input id="zulip-site" type="url" maxlength="255" placeholder="https://example.zulipchat.com" required></label>
+              <label>Account email<input id="zulip-email" type="email" maxlength="254" required></label>
+              <label>Personal API key<input id="zulip-key" type="password" maxlength="256" required></label>
+              <p>Find your key in Zulip under Personal settings → Account &amp; privacy.</p>
+              <button type="submit" class="button button-primary" id="zulip-connect-button">Connect Zulip</button>
+            </form>
+            <div id="zulip-connected" class="button-row hidden">
+              <button type="button" class="button button-outline" id="zulip-open">Open messages</button>
+              <button type="button" class="button button-quiet" id="zulip-disconnect">Disconnect</button>
+            </div>
+            <p class="settings-note" id="zulip-settings-status" role="status"></p>
+            <button type="button" class="button button-outline hidden" id="zulip-settings-retry">Retry</button>
+          </div>
           <div class="panel settings-card"><div class="eyebrow">GITHUB CONNECTION</div><h2>Sync preferences</h2><p id="auth-description">Sync reads your GitHub activity and never writes back to GitHub. Authentication is handled locally through <code>gh auth login</code> or a token in your environment.</p><form id="settings-form"><label>GitHub username (optional — detected automatically)<input type="text" id="settings-username" placeholder="Use authenticated GitHub account" /></label><label>Optional focus organizations (comma-separated)<input type="text" id="settings-orgs" /></label><label>Closed-item history window<select id="settings-lookback"><option value="90">90 days</option><option value="180">180 days</option><option value="365">1 year</option><option value="730">2 years</option><option value="1825">5 years</option></select></label><button type="submit" class="button button-primary">Save settings</button></form><div class="settings-note" id="auth-hint"></div></div>
           <div class="settings-side"><div id="private-phone-settings" class="panel settings-card hidden"><div class="eyebrow">YOUR IPHONE</div><h2>Connect to your Mac</h2>
 <p id="private-phone-description">Open the same Workdesk on your iPhone. Tasks, notes and settings stay saved on your Mac. Keep the Mac awake, connected and running Workdesk.</p>
@@ -375,6 +409,7 @@
   <script src="/static/vendor/markdown-it.min.js" defer></script>
   <script src="/static/ai-markdown.js" defer></script>
   <script src="/static/ai-assistant.js" defer></script>
+  <script src="/static/zulip.js" defer></script>
   <script src="/static/app.js" defer></script>
 </body>
 </html>

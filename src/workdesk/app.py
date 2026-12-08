@@ -45,6 +45,7 @@ from . import local_backups
 from . import phone_access
 from . import view_filters
 from . import work_item_links
+from . import zulip_reader
 
 APP_NAME = 'GitHub Workdesk'
 ROOT = Path(__file__).resolve().parents[2]
@@ -75,6 +76,7 @@ def default_data_dir() -> Path:
 
 
 AI = ai_assistant.Assistant(default_data_dir, APP_NAME)
+ZULIP = zulip_reader.Reader(default_data_dir)
 
 
 def utcnow():
@@ -1220,6 +1222,7 @@ class WorkdeskAPI:
                              'ai-assistant.js': 'text/javascript', 'ai-context.js': 'text/javascript', 'ai-assistant.css': 'text/css',
                              'ai-voice.js': 'text/javascript', 'ai-voice-worklet.js': 'text/javascript',
                              'ai-markdown.js': 'text/javascript', 'vendor/markdown-it.min.js': 'text/javascript',
+                             'zulip.js': 'text/javascript',
                              'icon-192.png': 'image/png', 'icon-512.png': 'image/png'}
             name = uri.path.removeprefix('/static/')
             if uri.path.startswith('/static/') and name in mobile_assets:
@@ -1477,8 +1480,30 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
         super().end_headers()
 
     def log_message(self, fmt, *args):
-        if not self.path.startswith(('/auth/callback', '/api/ai/')):
+        if not self.path.startswith(('/auth/callback', '/api/ai/', '/api/zulip/')):
             super().log_message(fmt, *args)
+
+    def zulip_api(self, path, post=False):
+        if (not self.allowed_host() or self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin'
+                or (post and self.headers.get_all('Origin') != [f'http://{self.headers.get("Host")}'])):
+            return self.send_json({'error': 'Open local Workdesk to use Zulip.'}, 403)
+        try:
+            if not post and path == '/api/zulip/settings':
+                return self.send_json(ZULIP.settings())
+            if post:
+                action = {'/api/zulip/connect': ZULIP.connect, '/api/zulip/disconnect': ZULIP.disconnect,
+                          '/api/zulip/messages': ZULIP.messages}.get(path)
+                if action:
+                    try:
+                        payload = self.read_payload()
+                    except ValueError:
+                        raise zulip_reader.ZulipError('A valid JSON request is required.') from None
+                    return self.send_json(action(payload))
+            return self.send_json({'error': 'Not found'}, 404)
+        except zulip_reader.ZulipError as error:
+            return self.send_json({'error': str(error)}, error.status)
+        except (OSError, KeyError, TypeError, ValueError):
+            return self.send_json({'error': 'Workdesk could not read or save the local Zulip connection.'}, 500)
 
     def handle_ai_error(self, error):
         if isinstance(error, ai_assistant.AIError):
@@ -1556,6 +1581,8 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
 
     def do_GET(self):
         uri = urlparse(self.path)
+        if uri.path.startswith('/api/zulip/'):
+            return self.zulip_api(uri.path)
         if uri.path.startswith('/api/ai/') or uri.path in (ai_assistant.CALLBACK_PATH, '/auth/chatgpt/result'):
             try:
                 return self.ai_get(uri)
@@ -1569,6 +1596,8 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if path.startswith('/api/zulip/'):
+            return self.zulip_api(path, post=True)
         if path.startswith('/api/ai/'):
             try:
                 return self.ai_post(path)

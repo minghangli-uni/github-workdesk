@@ -38,7 +38,7 @@ const priorityText = v => ({1:'High',2:'Medium',3:'Low'})[v] || 'Medium';
 const inScope = t => t.source==='manual' || state.filter.repo==='all' || (state.filter.repo==='focus' ? (!(state.data.settings.focus_orgs||[]).length || (state.data.settings.focus_orgs||[]).some(o=>t.repo.split('/')[0].toLowerCase()===o.toLowerCase())) : t.repo===state.filter.repo);
 const mainItems = () => state.data.tasks.filter(inScope);
 function counts(){const ts=mainItems();return {reviews:ts.filter(t=>t.role_review&&!isFinished(t)).length,prs:ts.filter(t=>t.kind==='pr'&&t.role_author&&!isFinished(t)).length,issues:ts.filter(t=>t.kind==='issue'&&t.role_assigned&&!isFinished(t)).length,manual:ts.filter(t=>t.source==='manual'&&!isFinished(t)).length,completed:ts.filter(isFinished).length}}
-const navNames = {'daily-work':'Daily Work',contributions:'My contributions',notifications:'Notifications',overview:'Overview',reviews:'My reviews',prs:'My pull requests',issues:'GitHub issues',tasks:'Personal tasks',completed:'Completed',history:'Activity history',settings:'Settings & backup'};
+const navNames = {'daily-work':'Daily Work',contributions:'My contributions',notifications:'Notifications',overview:'Overview',reviews:'My reviews',prs:'My pull requests',issues:'GitHub issues',tasks:'Personal tasks',completed:'Completed',history:'Activity history',settings:'Settings & backup',zulip:'Zulip'};
 
 function updatePageTitle() {
   const unread = notificationData?.unread || 0;
@@ -64,7 +64,7 @@ function render(){if(!state.data)return;const data=state.data, c=counts();
   const title = navNames[state.view];
   $('page-title').textContent = title;
   updatePageTitle();
-  $('normal-panel').classList.toggle('hidden',['history','settings','notifications','contributions','daily-work'].includes(state.view));
+  $('normal-panel').classList.toggle('hidden',['history','settings','notifications','contributions','daily-work','zulip'].includes(state.view));
   $('daily-work-panel').classList.toggle('hidden',state.view!=='daily-work');
   $('stats-grid').classList.toggle('hidden',state.view!=='overview');
   $('contributions-panel').classList.toggle('hidden',state.view!=='contributions');
@@ -78,13 +78,14 @@ function render(){if(!state.data)return;const data=state.data, c=counts();
   $('connection-text').textContent=syncView.connection;
   $('sync-small').textContent=last?'Synced '+relativeDate(last.finished_at):'Not synced yet';
   $('last-updated').textContent=last?`Last sync: ${formatTime(last.finished_at||last.started_at)}`:'No GitHub sync recorded';
+  $('last-updated').classList.toggle('hidden',state.view==='zulip');
   const syncing=!!data.sync.running;$('sync-btn').disabled=syncing||cooling;$('sync-button-label').textContent=syncing?'Syncing…':cooling?'Sync paused':'Sync GitHub';$('sync-icon').textContent=syncing?'◌':'↻';
   if(cooling)renderSyncNotice(last,retryAt);
   else if(!last&&data.hosted)banner('<strong>Welcome to your shared Workdesk.</strong> Import your saved work in Settings, or select “Sync GitHub” to get started.','info');
   else if(!last)banner('<strong>Welcome to your local workdesk.</strong> Sign in with <code>gh auth login</code> on your computer, then select “Sync GitHub” to import your PRs, review requests, and issues. You can add personal tasks immediately.');
   else if(!renderSyncNotice(last))clearBanner();
   $('banner').querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>switchView(b.dataset.go));
-  renderRepositories();renderTable();renderAttention();renderChart();renderHistory();renderSettings();renderNotifications();renderContributions();renderDailyWork();
+  renderRepositories();renderTable();renderAttention();renderChart();renderHistory();renderSettings();renderNotifications();renderContributions();renderDailyWork();renderZulip(data);
 }
 
 function renderRepositories(){const sel=$('repo-select'),current=state.filter.repo;const fixed=[['all','All repositories'],['focus','Focus organizations']];sel.innerHTML=fixed.map(([v,t])=>`<option value="${esc(v)}">${esc(t)}</option>`).join('')+state.data.repositories.map(v=>`<option value="${esc(v)}">${esc(v)}</option>`).join('');sel.value=current;if(sel.value!==current){state.filter.repo='all';sel.value='all'}}
@@ -172,7 +173,7 @@ function taskRow(t){const main=esc(short(t.title,135));const url=t.url&&/^https?
   const reference = taskNumber(t);
   const note=t.notes?' <span title="Has private notes">✎</span>':'';
   return `<tr data-id="${esc(t.id)}"><td>${title}<div class="task-repo"><span class="repo-box">${t.source==='manual'?'TASK':t.kind==='pr'?'PR':'ISSUE'}</span><span>${esc(t.repo||'Personal workspace')}</span>${reference ? `<span class="task-ref">${esc(reference)}</span>` : ''}${note}</div>${due}</td><td>${taskRole(t)}</td><td><div class="status-badges">${taskBadge(t)}${isSnoozed(t)?attentionBadge('Snoozed'):''}</div></td><td>${taskPriority(t)}</td><td title="${esc(formatTime(t.updated_at))}">${relativeDate(t.updated_at)}</td>${prNextCell(t)}<td><div class="row-actions"><button class="row-action" data-edit="${esc(t.id)}">Details</button>${t.source==='manual'&&!isFinished(t)?`<button class="row-action" data-complete="${esc(t.id)}">Done ✓</button>`:''}${t.role_review&&!isFinished(t)?`<button class="row-action" data-snooze="${esc(t.id)}">${isSnoozed(t)?'Unsnooze':'Snooze'}</button>`:''}</div></td></tr>${prDetailRow(t)}`}
-function renderTable(){if(['history','settings','notifications','contributions','daily-work'].includes(state.view))return;renderTableFilters();const t=filteredTasks(),count=t.length;
+function renderTable(){if(['history','settings','notifications','contributions','daily-work','zulip'].includes(state.view))return;renderTableFilters();const t=filteredTasks(),count=t.length;
   $('table-heading').firstChild.textContent = (state.view === 'overview' && state.filter.status === 'outstanding' ? 'Outstanding work' : 'Work queue') + ' ';
   $('result-count').textContent=count;
   $('tasks-body').innerHTML=t.slice(0,state.limit).map(taskRow).join('');$('empty-state').classList.toggle('hidden',count!==0);$('table-footer').textContent=`Showing ${Math.min(count,state.limit)} of ${count} matching items`;
@@ -532,7 +533,7 @@ function bind(){bindViewFilters();bindPhoneAccess();bindLocalData();bindMobile()
 
 const initialView=new URLSearchParams(window.location.search).get('view');
 if(Object.hasOwn(navNames,initialView))state.view=initialView;
-bind();bindAIAssistant();refresh(true);refreshNotifications();
+bind();bindAIAssistant();bindZulip();refresh(true);refreshNotifications();
 setInterval(refreshNotifications,5000);
 // Refresh background sync progress too, including a sync that was already running on page load.
 setInterval(()=>{if($('modal-backdrop').classList.contains('hidden')&&!state.poll)refresh(true)},60000);

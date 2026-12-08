@@ -52,3 +52,5 @@ local.github-workdesk.daily-sync.plist
 phone-access.json
 .phone-access-*
 ai-credentials.sqlite3*
+zulip-connection.json
+.zulip-*
