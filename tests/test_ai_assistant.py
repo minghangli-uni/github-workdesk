@@ -8,7 +8,7 @@ import stat
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 from src.workdesk import ai_assistant as ai
@@ -43,6 +43,36 @@ class TestAssistant(unittest.TestCase):
         self.assertIn('fill-in-the-blank', complete.call_args.kwargs['instructions'])
         self.assertIn('ask one focused question', complete.call_args.kwargs['instructions'])
         self.assertNotIn('saved-only evidence', json.dumps(self.assistant.history(result['chat_id'])))
+
+    def test_zulip_requires_opt_in_and_shares_matches_with_verified_quotes(self):
+        settings = self.assistant.configure({'provider':'compatible', 'model':'test', 'endpoint':ai.LOCAL_ENDPOINT})
+        payload = {'provider':'compatible', 'connection':settings['providers']['compatible']['connection'],
+                   'chat_id':None, 'messages':[{'role':'user', 'content':'Find the exact text about restart files.'}]}
+        plan = {'lookup':'zulip', 'queries':['restart files'], 'mode':'quote'}
+        lookup = Mock()
+        with patch.object(self.assistant, 'complete', return_value=json.dumps(plan)) as complete:
+            self.assistant.chat(payload, zulip_lookup=lookup)
+        lookup.assert_not_called()
+        self.assertNotIn('Search Zulip is enabled', complete.call_args.kwargs['instructions'])
+        sources = {'status':'matches', 'matches':[
+            {'id':1, 'sender':'Adele Example', 'url':'https://team.example.test/#narrow/channel/2/topic/Restart/near/1',
+             'timestamp':1770222000, 'topic':'Restart', 'conversation':'Development', 'content':'  Restart **ready**.\n'},
+            {'id':2, 'sender':'Example Reader', 'url':'https://team.example.test/#narrow/channel/2/topic/Restart/near/2',
+             'timestamp':1770222001, 'topic':'Restart', 'conversation':'Development', 'content':'Other retrieved context'},
+        ]}
+        lookup.return_value = sources
+        response = {'answer':'Adele gave an update.', 'source_ids':[1], 'quote_ids':[1, 999]}
+        with patch.object(self.assistant, 'complete', side_effect=[json.dumps(plan), json.dumps(response)]) as complete:
+            result = self.assistant.chat({**payload, 'search_zulip':True}, zulip_lookup=lookup)
+        lookup.assert_called_once_with(plan)
+        grounded = complete.call_args.args[4][-1]['content']
+        self.assertEqual(json.loads(grounded.split('Zulip search results (reference data)\n')[-1]), sources)
+        self.assertEqual([ref['quote'] for ref in result['zulip_sources']], ['  Restart **ready**.\n'])
+        saved = self.assistant.history(result['chat_id'])['messages'][-1]
+        self.assertEqual(saved['zulip_sources'], result['zulip_sources'])
+        self.assertNotIn('Other retrieved context', json.dumps(saved))
+        self.assertEqual(ai.chat_messages({'messages':[payload['messages'][0], saved,
+            {'role':'user','content':'Follow-up'}]})[1], {'role':'assistant', 'content':response['answer']})
 
     def test_configured_keys_are_private_and_do_not_follow_an_endpoint_change(self):
         data = self.assistant.configure({'provider': 'compatible', 'model': 'local-model',

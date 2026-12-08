@@ -1,6 +1,6 @@
 'use strict';
 
-const zulipView = {checked:false, connection:null, opened:false, before:null, filter:null, pending:null};
+const zulipView = {checked:false, connection:null, opened:false, before:null, filter:null, pending:null, messages:[]};
 
 const zulipPost = (action, payload, signal) => request('/api/zulip/' + action,
   {method:'POST', body:JSON.stringify(payload), signal});
@@ -8,7 +8,7 @@ const zulipPost = (action, payload, signal) => request('/api/zulip/' + action,
 function setZulipConnection(connection) {
   if (zulipView.connection?.id !== connection?.id) {
     zulipView.pending?.abort();
-    Object.assign(zulipView, {opened:false, before:null, filter:null, pending:null});
+    Object.assign(zulipView, {opened:false, before:null, filter:null, pending:null, messages:[]});
     $('zulip-messages').replaceChildren();
     $('zulip-message-status').textContent = '';
     $('zulip-older').classList.add('hidden');
@@ -42,6 +42,8 @@ function renderZulip(data) {
   $('nav-zulip').classList.toggle('hidden', !connected);
   $('zulip-panel').classList.toggle('hidden', !showing);
   $('zulip-search-form').classList.toggle('hidden', !connected);
+  $('zulip-markdown-option').classList.toggle('hidden', !connected);
+  setAIZulipConnection(connected ? zulipView.connection.id : null);
   if (!local) {
     if (showing) $('zulip-message-status').textContent = 'Zulip is available on your local Workdesk computer.';
     return;
@@ -67,8 +69,13 @@ function zulipMessage(item) {
   link.rel = 'noopener noreferrer';
   link.textContent = 'Open in Zulip ↗';
   header.append(context, link);
-  const body = document.createElement('p');
-  body.textContent = item.content;
+  const body = document.createElement('div');
+  body.className = 'zulip-message-body';
+  const rendered = $('zulip-render-markdown').checked ? aiMessageMarkdown(item.content || '') : null;
+  if (rendered) {
+    body.classList.add('ai-markdown');
+    body.innerHTML = rendered.html;
+  } else body.textContent = item.content;
   article.append(header, body);
   return article;
 }
@@ -83,6 +90,7 @@ async function loadZulipMessages(older = false) {
     zulipView.pending?.abort();
     zulipView.before = null;
     zulipView.filter = {scope:$('zulip-scope').value, query:$('zulip-search').value.trim()};
+    zulipView.messages = [];
     list.replaceChildren();
     more.classList.add('hidden');
   }
@@ -94,6 +102,7 @@ async function loadZulipMessages(older = false) {
   try {
     const page = await zulipPost('messages', {connection:connection.id, before:zulipView.before, ...zulipView.filter}, pending.signal);
     if (pending !== zulipView.pending) return;
+    zulipView.messages.push(...page.messages);
     list.append(...page.messages.map(zulipMessage));
     zulipView.before = page.next_before;
     more.classList.toggle('hidden', !page.next_before);
@@ -148,5 +157,8 @@ function bindZulip() {
   $('zulip-open').onclick = () => switchView('zulip');
   $('zulip-search-form').onsubmit = event => {event.preventDefault(); loadZulipMessages();};
   $('zulip-scope').onchange = () => loadZulipMessages();
+  $('zulip-render-markdown').onchange = () => {
+    $('zulip-messages').replaceChildren(...zulipView.messages.map(zulipMessage));
+  };
   $('zulip-older').onclick = () => loadZulipMessages(true);
 }

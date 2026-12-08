@@ -5,7 +5,7 @@ const aiProviders = {
 };
 const aiPanel = {
   settings:null, messages:[], chat:null, historyOpen:false, historyLoad:0, models:[], sending:false, configuring:false,
-  loading:false, setup:false, initializedRange:false, extractWorkItems:false, dictatedDraft:false, poll:null,
+  loading:false, setup:false, initializedRange:false, extractWorkItems:false, dictatedDraft:false, zulipConnection:null, poll:null,
 };
 const aiStarters = {
   daily: {sources:['daily'], prompt:'Summarize my Daily Work in this date range. Group completed work, work in progress, and reviews, with links.'},
@@ -303,7 +303,61 @@ async function disconnectAI() {
   }
 }
 
-function appendAIMessage(role, text, scroll = true) {
+function showAIZulipNote() {
+  $('ai-zulip-note').hidden = !$('ai-zulip-search').checked;
+}
+
+function setAIZulipConnection(connection) {
+  if (aiPanel.zulipConnection !== connection) {
+    $('ai-zulip-search').checked = false;
+    showAIZulipNote();
+  }
+  aiPanel.zulipConnection = connection;
+  $('ai-zulip-option').hidden = !connection || aiPanel.extractWorkItems;
+}
+
+function aiZulipReferences(sources) {
+  const details = document.createElement('details');
+  details.className = 'ai-zulip-references';
+  details.open = sources.some(source => typeof source.quote === 'string');
+  const summary = document.createElement('summary');
+  summary.textContent = 'Zulip sources';
+  details.append(summary);
+  for (const source of sources) {
+    let url;
+    try { url = new URL(source.url); } catch (_) { continue; }
+    if (url.protocol !== 'https:' || url.username || url.password || !url.hash.startsWith('#narrow/')) continue;
+    const item = document.createElement('div');
+    const link = document.createElement('a');
+    link.href = url.href;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = [source.sender, source.topic || source.conversation,
+      source.timestamp ? formatTime(source.timestamp * 1000) : ''].filter(Boolean).join(' · ') || 'Open in Zulip';
+    item.append(link);
+    if (typeof source.quote === 'string') {
+      const quote = document.createElement('pre');
+      quote.textContent = source.quote;
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.className = 'ai-text-button';
+      copy.textContent = 'Copy original';
+      copy.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(source.quote);
+          copy.textContent = 'Copied';
+        } catch (_) {
+          aiStatus('ai-chat-status', 'Clipboard unavailable. You can select and copy the original.', true);
+        }
+      };
+      item.append(quote, copy);
+    }
+    details.append(item);
+  }
+  return details;
+}
+
+function appendAIMessage(role, text, scroll = true, zulipSources = []) {
   const message = document.createElement('article');
   message.className = 'ai-message ai-' + role;
   const label = document.createElement('span');
@@ -347,6 +401,7 @@ function appendAIMessage(role, text, scroll = true) {
     actions.append(toggle);
   }
   message.append(label, content, actions);
+  if (zulipSources.length) message.append(aiZulipReferences(zulipSources));
   $('ai-welcome').hidden = true;
   $('ai-messages').append(message);
   if (scroll) {
@@ -358,8 +413,9 @@ function appendAIMessage(role, text, scroll = true) {
 
 function aiRecentMessages(prompt) {
   const current = {role:'user', content:prompt};
-  const history = aiPanel.messages.slice(-20).map(item => item.role === 'assistant'
-    ? {...item, content:item.content.slice(0, 12_000)} : item);
+  const history = aiPanel.messages.slice(-20).map(({role, content}) => ({
+    role, content:role === 'assistant' ? content.slice(0, 12_000) : content,
+  }));
   while (history.length && history.reduce((length, item) => length + item.content.length, prompt.length) > 18_000) {
     history.splice(0, 2);
   }
@@ -386,7 +442,9 @@ function showAIChat(chat) {
   aiPanel.messages = chat?.messages || [];
   $('ai-messages').replaceChildren();
   $('ai-welcome').hidden = !!aiPanel.messages.length;
-  for (const {role, content} of aiPanel.messages) appendAIMessage(role, content, false);
+  $('ai-zulip-search').checked = false;
+  showAIZulipNote();
+  for (const {role, content, zulip_sources} of aiPanel.messages) appendAIMessage(role, content, false, zulip_sources);
   const transcript = $('ai-transcript');
   transcript.scrollTop = transcript.scrollHeight;
   aiStatus('ai-chat-status', canContinueAIChat() ? '' : 'This chat uses another AI connection. Start a new chat to use the active connection.');
@@ -459,6 +517,7 @@ async function openAIChat(id) {
 
 function setAIWorkItemMode(active) {
   aiPanel.extractWorkItems = active;
+  setAIZulipConnection(aiPanel.zulipConnection);
   const owner = $('ai-work-item-owner');
   if (active && !owner.value) owner.value = state.data.contributions?.username || '';
   $('ai-work-item-options').hidden = !active;
@@ -621,7 +680,8 @@ async function sendAIMessage(event) {
   }
   const extracting = aiPanel.extractWorkItems;
   const dictated = aiPanel.dictatedDraft;
-  const workAction = extracting ? null : aiDailyWorkIntent(prompt);
+  const searchZulip = !extracting && aiPanel.zulipConnection && $('ai-zulip-search').checked;
+  const workAction = extracting || searchZulip ? null : aiDailyWorkIntent(prompt);
   if (!aiPanel.settings || (!workAction && !aiReady())) {
     showAISetup(true);
     return;
@@ -638,7 +698,7 @@ async function sendAIMessage(event) {
   const messages = extracting ? [aiWorkItemRequest(owner)] : aiRecentMessages(prompt);
   aiPanel.sending = true;
   showAIVoice('');
-  const controls = ['ai-send','ai-prompt','ai-new','ai-connections','ai-work-item-toggle','ai-work-item-owner'];
+  const controls = ['ai-send','ai-prompt','ai-new','ai-connections','ai-work-item-toggle','ai-work-item-owner','ai-zulip-search'];
   for (const id of controls) $(id).disabled = true;
   $('ai-context').open = false;
   aiStatus('ai-chat-status', 'Preparing your message…');
@@ -648,6 +708,10 @@ async function sendAIMessage(event) {
     const savedChat = extracting ? {} : {chat_id: aiPanel.chat?.id ?? null, revision:aiPanel.messages.length};
     const payload = {provider, connection, messages, ...savedChat};
     if (dictated) payload.dictated = true;
+    if (searchZulip) {
+      payload.search_zulip = true;
+      payload.zulip_connection = aiPanel.zulipConnection;
+    }
     if (workAction) {
       payload.work_item = aiDailyWorkEntry(workAction);
       aiStatus('ai-chat-status', 'Checking GitHub and saving to Daily Work…');
@@ -660,9 +724,9 @@ async function sendAIMessage(event) {
       appendAIWorkItems(parseAIWorkItems(reply.reply, prompt, owner), owner);
       setAIWorkItemMode(false);
     } else {
-      appendAIMessage('assistant', reply.reply);
+      appendAIMessage('assistant', reply.reply, true, reply.zulip_sources);
       aiPanel.chat = {id:reply.chat_id, provider, connection};
-      aiPanel.messages.push({role:'user', content:prompt}, {role:'assistant', content:reply.reply});
+      aiPanel.messages.push({role:'user', content:prompt}, {role:'assistant', content:reply.reply, zulip_sources:reply.zulip_sources});
       if (workAction) {
         dailyView.key = '';
         renderDailyWork();
@@ -797,6 +861,7 @@ function bindAIAssistant() {
     (aiPanel.extractWorkItems ? $('ai-work-item-owner') : $('ai-prompt')).focus();
   };
   $('ai-context-options').onchange = renderAISources;
+  $('ai-zulip-search').onchange = showAIZulipNote;
   $('ai-new').onclick = startAIChat;
   $('ai-chat').addEventListener('keydown', selectAIChatText);
   $('ai-panel').querySelectorAll('[data-ai-starter]').forEach(button => {

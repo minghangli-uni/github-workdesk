@@ -1,0 +1,97 @@
+import json
+import unittest
+from unittest.mock import Mock, patch
+
+from src.workdesk import zulip_reader, zulip_search
+
+
+CONNECTION = {'id':'fixture-connection', 'site':'https://team.example.test',
+              'email':'reader@example.test', 'key':'fixture-private-key', 'user_id':7, 'name':'Example Reader'}
+EXACT = '  The restart files will be ready **tomorrow**.\nSecond line.  '
+
+
+def message(id_, sender=8, text=EXACT):
+    return {'id':id_, 'type':'stream', 'stream_id':33, 'subject':'Model v1.2 / Restarts',
+            'display_recipient':'Development', 'sender_full_name':'Example Author', 'sender_id':sender,
+            'content':text, 'timestamp':1770222000}
+
+
+class TestZulipSearch(unittest.TestCase):
+    def setUp(self):
+        self.reader = Mock()
+        self.reader.check_connection.return_value = CONNECTION
+
+    def test_multilingual_variants_search_without_a_sender_and_deduplicate(self):
+        chinese = '\u91cd\u542f\u6587\u4ef6'
+        plan = {'queries':[chinese, 'restart files', 'restart checkpoint']}
+
+        def get(_connection, route, params):
+            self.assertEqual(route, 'messages')
+            narrow = json.loads(params['narrow'])
+            self.assertEqual([term['operator'] for term in narrow], ['search'])
+            term = narrow[0]['operand']
+            rows = [message(14), message(18)] if term == 'restart files' else [message(18)]
+            return {'messages':rows, 'found_oldest':True}
+
+        with patch.object(zulip_reader, 'get_json', side_effect=get) as request:
+            result = zulip_search.search(self.reader, CONNECTION['id'], plan)
+        self.assertEqual(request.call_count, 3)
+        self.assertEqual({json.loads(call.args[2]['narrow'])[0]['operand'] for call in request.call_args_list}, set(plan['queries']))
+        self.assertEqual([row['id'] for row in result['matches']], [18, 14])
+        self.assertEqual(result['matches'][0]['content'], EXACT)
+        self.assertEqual(result['matches'][0]['url'],
+                         'https://team.example.test/#narrow/channel/33/topic/Model.20v1.2E2.20.2F.20Restarts/near/18')
+        self.assertNotIn(CONNECTION['key'], json.dumps(result))
+        self.assertNotIn(CONNECTION['email'], json.dumps(result))
+
+    def test_sender_typo_resolves_to_a_verified_id_and_self_uses_connected_account(self):
+        directory = [{'user_id':8, 'full_name':'Adele Example', 'email':'other@example.test'},
+                     {'user_id':9, 'full_name':'Alan Example'}]
+        for sender, expected in [({'name':'Adel'}, 8), ('self', 7),
+                                 ({'name':'\u963f\u9edb\u5c14', 'aliases':['Adele']}, 8)]:
+            with self.subTest(sender=sender):
+                def get(_connection, route, params):
+                    if route == 'users':
+                        return {'members':directory}
+                    self.assertEqual(json.loads(params['narrow'])[0], {'operator':'sender', 'operand':str(expected)})
+                    return {'messages':[message(12, expected), message(14, 10)]}
+
+                with patch.object(zulip_reader, 'get_json', side_effect=get) as call:
+                    report = zulip_search.search(self.reader, CONNECTION['id'],
+                                                 {'sender':sender, 'queries':['restart']})
+                self.assertEqual([row['id'] for row in report['matches']], [12])
+                self.assertEqual(report['sender']['id'], expected)
+                self.assertEqual(call.call_count, 1 if sender == 'self' else 2)
+
+    def test_an_ambiguous_or_unrelated_name_does_not_broaden_the_search(self):
+        directory = [{'user_id':8, 'full_name':'Adele Example'}, {'user_id':9, 'full_name':'Adele Sample'}]
+        with patch.object(zulip_reader, 'get_json', return_value={'members':directory}) as upstream:
+            for name, status in [('Adele', 'ambiguous sender'), ('Purple Slipper', 'sender not found')]:
+                report = zulip_search.search(self.reader, CONNECTION['id'], {'sender':{'name':name}, 'queries':['restart']})
+                self.assertEqual(report['status'], status)
+                self.assertEqual(report['matches'], [])
+            self.assertEqual([call.args[1] for call in upstream.call_args_list], ['users', 'users'])
+
+    def test_interpretation_gets_nearby_messages_and_quotes_are_original(self):
+        with patch.object(zulip_reader, 'get_json', side_effect=[
+            {'messages':[message(18)]},
+            {'messages':[message(17, 9, 'When can I start?'), message(18), message(19, 9, 'Thanks.')]},
+        ]) as call:
+            report = zulip_search.search(self.reader, CONNECTION['id'], {'queries':['restart'], 'mode':'explain'})
+        self.assertEqual(json.loads(call.call_args.args[2]['narrow']), [{'operator':'with', 'operand':'18'}])
+        self.assertEqual(report['context_for'], 18)
+        self.assertEqual([row['id'] for row in report['context']], [17, 19])
+        answer, sources = zulip_search.answer_and_sources(
+            json.dumps({'answer':'An explanation', 'source_ids':[17, 18, 900], 'quote_ids':[18, 999]}), report)
+        self.assertEqual(answer, 'An explanation')
+        self.assertEqual([item['id'] for item in sources], [18, 17])
+        self.assertEqual(sources[0]['quote'], EXACT)
+        self.assertNotIn('quote', sources[1])
+
+    def test_disconnected_or_blank_search_has_no_upstream_reads(self):
+        self.reader.check_connection.side_effect = zulip_reader.ZulipError('Connection changed.', 409)
+        with patch.object(zulip_reader, 'get_json') as upstream:
+            self.assertEqual(zulip_search.search(self.reader, CONNECTION['id'], {})['status'], 'invalid search')
+            result = zulip_search.search(self.reader, CONNECTION['id'], {'queries':['restart']})
+            self.assertEqual(result['status'], 'unavailable')
+            upstream.assert_not_called()

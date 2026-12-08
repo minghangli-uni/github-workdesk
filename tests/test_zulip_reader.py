@@ -64,7 +64,7 @@ class TestZulipReader(unittest.TestCase):
         self.assertEqual([m['id'] for m in first['messages']], [21, 17])
         self.assertEqual(first['messages'][0]['conversation'], 'Example Peer')
         self.assertEqual(first['messages'][0]['content'], '<b>literal</b>')
-        self.assertEqual(first['messages'][0]['url'], 'https://team.example.test/#narrow/id/21')
+        self.assertEqual(first['messages'][0]['url'], 'https://team.example.test/#narrow/dm/8/near/21')
         self.assertEqual([m['id'] for m in next_page['messages']], [8])
         self.assertIsNone(next_page['next_before'])
         self.assertTrue(next_page['history_limited'])

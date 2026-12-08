@@ -10,11 +10,11 @@ import tempfile
 import threading
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, build_opener
 from uuid import uuid4
 
-from .ai_assistant import NoRedirects
+from .http_safety import NoRedirects
 
 
 PAGE_SIZE = 40
@@ -91,6 +91,32 @@ def message_id(value):
     return type(value) is int and 0 < value <= 2**53 - 1
 
 
+def message_url(item, connection):
+    message = item['id']
+    destination = f'id/{message}'
+    if item.get('type') == 'private' and isinstance(item.get('display_recipient'), list):
+        ids = {r['id'] for r in item['display_recipient'] if isinstance(r, dict) and message_id(r.get('id'))}
+        if ids:
+            others = ','.join(map(str, sorted((ids - {connection['user_id']}) or ids)))
+            destination = f'dm/{others}/near/{message}'
+    elif message_id(item.get('stream_id')) and isinstance(item.get('subject'), str):
+        topic = quote(item['subject'], safe='').replace('.', '%2E').replace('%', '.')
+        destination = f'channel/{item["stream_id"]}/topic/{topic}/near/{message}'
+    return f'{connection["site"]}/#narrow/{destination}'
+
+
+def fetch_messages(connection, narrow, *, anchor='newest', before=PAGE_SIZE, after=0, include=False, anchor_date=None):
+    params = {'anchor': anchor, 'num_before': before, 'num_after': after,
+              'narrow': json.dumps(narrow), 'apply_markdown': 'false', 'include_anchor': 'true' if include else 'false'}
+    if anchor_date:
+        params['anchor_date'] = anchor_date
+    data = get_json(connection, 'messages', params)
+    items = data.get('messages')
+    if not isinstance(items, list):
+        raise ZulipError('Zulip did not return a message list.', 502)
+    return [row for row in items if isinstance(row, dict) and message_id(row.get('id'))], data
+
+
 def message_for_display(item, connection):
     direct = item.get('type') == 'private'
     recipients = item.get('display_recipient')
@@ -103,7 +129,7 @@ def message_for_display(item, connection):
     return {'id': item['id'], 'direct': direct, 'conversation': conversation,
             'topic': '' if direct else item.get('subject', ''), 'sender': item.get('sender_full_name', ''),
             'timestamp': item.get('timestamp'), 'content': item.get('content', ''),
-            'url': f"{connection['site']}/#narrow/id/{item['id']}"}
+            'url': message_url(item, connection)}
 
 
 class Reader:
@@ -185,16 +211,9 @@ class Reader:
         narrow = list(SCOPES[scope])
         if query.strip():
             narrow.append({'operator': 'search', 'operand': query.strip()})
-        data = get_json(connection, 'messages', {
-            'anchor': before if before is not None else 'newest', 'num_before': PAGE_SIZE, 'num_after': 0,
-            'narrow': json.dumps(narrow), 'apply_markdown': 'false', 'include_anchor': 'false',
-        })
-        items = data.get('messages')
-        if not isinstance(items, list):
-            raise ZulipError('Zulip did not return a message list.', 502)
+        items, data = fetch_messages(connection, narrow, anchor=before or 'newest')
         # Older Zulip servers can still return the anchor. Exclude it locally too.
-        by_id = {m['id']: m for m in items if isinstance(m, dict) and message_id(m.get('id'))
-                 and (before is None or m['id'] < before)}
+        by_id = {m['id']: m for m in items if before is None or m['id'] < before}
         ids = sorted(by_id, reverse=True)
         self.check_connection(connection['id'])
         return {'messages': [message_for_display(by_id[id_], connection) for id_ in ids],
