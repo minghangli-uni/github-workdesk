@@ -472,12 +472,19 @@ class Assistant:
             if work_report:
                 instructions += ai_work_report.TOOL_INSTRUCTIONS
                 routes['workdesk'] = (work_report, 'Public Workdesk activity', ai_work_report.ANSWER_INSTRUCTIONS)
-            if zulip_lookup and payload.get('search_zulip') is True:
-                instructions += zulip_search.PLAN_INSTRUCTIONS
-                routes['zulip'] = (zulip_lookup, 'Zulip search results', zulip_search.ANSWER_INSTRUCTIONS)
+            offer_zulip = False
+            if zulip_lookup:
+                if payload.get('search_zulip') is True:
+                    instructions += zulip_search.PLAN_INSTRUCTIONS
+                    routes['zulip'] = (zulip_lookup, 'Zulip search results', zulip_search.ANSWER_INSTRUCTIONS)
+                elif payload.get('zulip_connection'):
+                    instructions += zulip_search.OPT_IN_INSTRUCTIONS
+                    offer_zulip = True
             answer = self.complete(provider, model, key, saved, messages, instructions=instructions)
             zulip_sources = []
-            plan = chat_lookup.read_request(answer) if routes else None
+            plan = chat_lookup.read_request(answer) if routes or offer_zulip else None
+            if offer_zulip and plan and plan['lookup'] == 'zulip':
+                return {'zulip_required': True}
             if plan and plan['lookup'] in routes:
                 callback, label, guide = routes[plan['lookup']]
                 sources = callback(plan)

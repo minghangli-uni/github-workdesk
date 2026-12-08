@@ -13,6 +13,14 @@ from . import chat_lookup
 from . import zulip_reader as zulip
 
 
+OPT_IN_INSTRUCTIONS = (
+    '\nThis user has connected Zulip, but Search Zulip is off for this turn. '
+    'If the user asks to find, quote, or summarize past chat messages that Workdesk would search in Zulip, '
+    'return only {"lookup":"zulip"} so Workdesk can ask for permission and retry the original request. '
+    'They may refer to messages or conversations without naming Zulip. Answer other questions normally, and use '
+    'the appropriate tools for requests about GitHub or other explicitly named sources.'
+)
+
 PLAN_INSTRUCTIONS = (
     '\nSearch Zulip is enabled for this turn. For questions about what someone said in chat, '
     'previous discussions, or follow-ups about Zulip messages, use the Zulip search tool when you need sources. '

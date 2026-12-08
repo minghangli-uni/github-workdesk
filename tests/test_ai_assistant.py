@@ -44,6 +44,26 @@ class TestAssistant(unittest.TestCase):
         self.assertIn('ask one focused question', complete.call_args.kwargs['instructions'])
         self.assertNotIn('saved-only evidence', json.dumps(self.assistant.history(result['chat_id'])))
 
+    def test_zulip_intent_offers_a_retry_without_reading_or_saving_a_turn(self):
+        settings = self.assistant.configure({'provider': 'compatible', 'model': 'test', 'endpoint': ai.LOCAL_ENDPOINT})
+        payload = {'provider': 'compatible', 'connection': settings['providers']['compatible']['connection'],
+                   'zulip_connection': 'fixture-connection', 'chat_id': None,
+                   'messages': [{'role': 'user', 'content': 'Find the most recent chat about restart files.'}]}
+        lookup = Mock()
+        with patch.object(self.assistant, 'complete', return_value='{"lookup":"zulip"}') as complete:
+            result = self.assistant.chat(payload, zulip_lookup=lookup)
+        self.assertEqual(result, {'zulip_required': True})
+        lookup.assert_not_called()
+        self.assertIn('Search Zulip is off', complete.call_args.kwargs['instructions'])
+        self.assertNotIn('fixture-connection', str(complete.call_args))
+        self.assertEqual(self.assistant.history()['chats'], [])
+
+        with patch.object(self.assistant, 'complete', return_value='Ordinary answer.'):
+            regular = self.assistant.chat(payload, zulip_lookup=lookup)
+        self.assertEqual(regular['reply'], 'Ordinary answer.')
+        self.assertEqual(len(self.assistant.history(regular['chat_id'])['messages']), 2)
+        lookup.assert_not_called()
+
     def test_zulip_requires_opt_in_and_shares_matches_with_verified_quotes(self):
         settings = self.assistant.configure({'provider':'compatible', 'model':'test', 'endpoint':ai.LOCAL_ENDPOINT})
         payload = {'provider':'compatible', 'connection':settings['providers']['compatible']['connection'],

@@ -796,6 +796,18 @@ function aiDailyWorkEntry(action) {
   return {title:action.title, date, timestamp:dateTimeInWorkspace(date + 'T' + from, zone)};
 }
 
+function offerAIZulipSearch() {
+  aiStatus('ai-chat-status', 'Search Zulip is off. Searching sends matching messages to your selected model.');
+  const search = aiTextButton('Search Zulip and retry');
+  search.onclick = () => {
+    if (!aiPanel.zulipConnection || aiPanel.extractWorkItems) return;
+    $('ai-zulip-search').checked = true;
+    showAIZulipNote();
+    $('ai-compose').requestSubmit($('ai-send'));
+  };
+  $('ai-chat-status').append(' ', search);
+}
+
 async function sendAIMessage(event) {
   event.preventDefault();
   const draft = $('ai-prompt').value;
@@ -839,10 +851,8 @@ async function sendAIMessage(event) {
     const savedChat = extracting ? {} : {chat_id: aiPanel.chat?.id ?? null, revision:aiPanel.messages.length};
     const payload = {provider, connection, messages, ...savedChat};
     if (dictated) payload.dictated = true;
-    if (searchZulip) {
-      payload.search_zulip = true;
-      payload.zulip_connection = aiPanel.zulipConnection;
-    }
+    if (!extracting && aiPanel.zulipConnection) payload.zulip_connection = aiPanel.zulipConnection;
+    if (searchZulip) payload.search_zulip = true;
     if (workAction) {
       payload.work_item = aiDailyWorkEntry(workAction);
       aiStatus('ai-chat-status', 'Checking GitHub and saving to Daily Work…');
@@ -851,6 +861,13 @@ async function sendAIMessage(event) {
       aiStatus('ai-chat-status', 'Waiting for ' + aiProviders[provider] + '…');
     }
     const reply = await aiPost('chat', payload);
+    if (reply.zulip_required) {
+      sent.remove();
+      $('ai-welcome').hidden = !!$('ai-messages').childElementCount;
+      setAIPrompt(draft, dictated);
+      offerAIZulipSearch();
+      return;
+    }
     if (extracting) {
       appendAIWorkItems(parseAIWorkItems(reply.reply, prompt, owner), owner);
       setAIWorkItemMode(false);
