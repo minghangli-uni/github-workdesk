@@ -26,7 +26,8 @@ function chatHarness(request) {
     messages.push(message);
     return {remove:() => messages.splice(messages.indexOf(message), 1)};
   };
-  return {prompt:get('ai-prompt'), send:() => context.sendAIMessage({preventDefault() {}}), messages};
+  return {prompt:get('ai-prompt'), setDraft:context.setAIPrompt,
+    send:() => context.sendAIMessage({preventDefault() {}}), messages};
 }
 
 test('the AI composer clears on Send before the provider replies', async () => {
@@ -54,6 +55,22 @@ test('a failed AI send restores the original draft for retry', async () => {
   assert.equal(chat.prompt.value, draft);
   assert.equal(chat.prompt.disabled, false);
   assert.deepEqual(chat.messages, []);
+});
+
+test('dictation context stays with a retried draft and clears before the next message', async () => {
+  const sent = [];
+  const chat = chatHarness(async (_path, options) => {
+    sent.push(JSON.parse(options.body).dictated);
+    if (sent.length === 1) throw Error('Model unavailable');
+    return {reply:'Reply'};
+  });
+  chat.setDraft('Report on the project I dictated.', true);
+  await chat.send();
+  assert.equal(chat.prompt.value, 'Report on the project I dictated.');
+  await chat.send();
+  chat.prompt.value = 'Typed follow-up.';
+  await chat.send();
+  assert.deepEqual(sent, [true, true, undefined]);
 });
 
 test('clear work-log requests in Chinese and English preserve the task title', () => {

@@ -5,13 +5,13 @@ const aiProviders = {
 };
 const aiPanel = {
   settings:null, messages:[], chat:null, historyOpen:false, historyLoad:0, models:[], sending:false, configuring:false,
-  loading:false, setup:false, initializedRange:false, extractWorkItems:false, poll:null,
+  loading:false, setup:false, initializedRange:false, extractWorkItems:false, dictatedDraft:false, poll:null,
 };
 const aiStarters = {
   daily: {sources:['daily'], prompt:'Summarize my Daily Work in this date range. Group completed work, work in progress, and reviews, with links.'},
   prs: {sources:['prs'], prompt:'Give me an overview of my open pull requests and requested reviews. Highlight blockers and next steps.'},
   notifications: {sources:['notifications'], prompt:'Summarize my notifications in this date range. Tell me what I should look at first and why.'},
-  annual: {sources:['contributions','completed'], prompt:'Draft my annual work report using this year’s records. Group related work, link evidence, and flag where I should add impact or results.'},
+  annual: {sources:[], prompt:'Draft my annual work report using this year’s saved GitHub activity. Group related work by project and cite representative contributions.'},
 };
 
 const aiPost = (path, payload = {}) => request('/api/ai/' + path, {method:'POST', body:JSON.stringify(payload)});
@@ -53,8 +53,8 @@ function setAIRange(range) {
 function renderAISources() {
   const sources = aiSources();
   const zone = workspaceTimeZone(state.data.settings);
-  $('ai-context-summary').textContent = sources.length ? 'Workdesk context · ' + sources.map(key => AI_SOURCES[key]).join(', ')
-    : 'Workdesk context · Off';
+  $('ai-context-summary').textContent = sources.length ? 'Extra context · ' + sources.map(key => AI_SOURCES[key]).join(', ')
+    : 'Extra context · Off';
   $('ai-hours').hidden = !sources.includes('daily');
   const provider = aiPanel.settings?.provider;
   const destination = provider === 'compatible' ? new URL(aiPanel.settings.providers.compatible.endpoint).host
@@ -128,7 +128,8 @@ function resizeAIPrompt() {
   prompt.scrollTop = atEnd ? prompt.scrollHeight : scrollTop;
 }
 
-function setAIPrompt(value) {
+function setAIPrompt(value, dictated = false) {
+  aiPanel.dictatedDraft = dictated;
   $('ai-prompt').value = value;
   resizeAIPrompt();
 }
@@ -619,6 +620,7 @@ async function sendAIMessage(event) {
     return;
   }
   const extracting = aiPanel.extractWorkItems;
+  const dictated = aiPanel.dictatedDraft;
   const workAction = extracting ? null : aiDailyWorkIntent(prompt);
   if (!aiPanel.settings || (!workAction && !aiReady())) {
     showAISetup(true);
@@ -645,6 +647,7 @@ async function sendAIMessage(event) {
   try {
     const savedChat = extracting ? {} : {chat_id: aiPanel.chat?.id ?? null, revision:aiPanel.messages.length};
     const payload = {provider, connection, messages, ...savedChat};
+    if (dictated) payload.dictated = true;
     if (workAction) {
       payload.work_item = aiDailyWorkEntry(workAction);
       aiStatus('ai-chat-status', 'Checking GitHub and saving to Daily Work…');
@@ -669,7 +672,7 @@ async function sendAIMessage(event) {
   } catch (error) {
     sent.remove();
     $('ai-welcome').hidden = !!$('ai-messages').childElementCount;
-    if (!$('ai-prompt').value) setAIPrompt(draft);
+    if (!$('ai-prompt').value) setAIPrompt(draft, dictated);
     aiStatus('ai-chat-status', error.message, true);
   } finally {
     aiPanel.sending = false;
@@ -745,7 +748,10 @@ function bindAIAssistant() {
   bindAIVoice();
   bindAIPanelResize();
   const prompt = $('ai-prompt');
-  prompt.addEventListener('input', resizeAIPrompt);
+  prompt.addEventListener('input', () => {
+    if (!prompt.value.trim()) aiPanel.dictatedDraft = false;
+    resizeAIPrompt();
+  });
   let promptWidth;
   new ResizeObserver(([entry]) => {
     if (entry.contentRect.width === promptWidth) return;

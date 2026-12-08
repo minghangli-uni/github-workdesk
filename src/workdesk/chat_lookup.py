@@ -13,7 +13,7 @@ LOOKUP_INSTRUCTIONS = (
     'request the lookup before answering. Interpret follow-ups using the conversation. For example, '
     'if the user supplies a repo after asking to find an issue, search that repo for the original clues. '
     'For questions about the signed-in user, use a personal lookup instead of looking for generic mentions of review. '
-    'For example, “这个 repo 有没有 PR 是艾特我来 review 的？” requires '
+    'For example, “Has anyone asked me to review a PR in this repository?” requires '
     '{"lookup":"github","repo":"owner/repo","personal":"review_and_mentions"}. '
     'Use personal "review" for direct pending review requests, "mentions" for direct @mentions, '
     '"review_and_mentions" when the question could mean both, or "identity" to identify the signed-in account. '
@@ -62,7 +62,7 @@ def read_request(answer):
         plan = json.loads(raw)
     except ValueError:
         return None
-    return plan if isinstance(plan, dict) and plan.get('lookup') == 'github' else None
+    return plan if isinstance(plan, dict) and plan.get('lookup') in ('github', 'workdesk') else None
 
 
 def valid(value, pattern):

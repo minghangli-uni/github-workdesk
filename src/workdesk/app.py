@@ -31,6 +31,7 @@ import uuid
 import webbrowser
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import ai_assistant
+from . import ai_work_report
 from . import chat_lookup
 from . import voice_dictation
 from . import notifications
@@ -342,6 +343,73 @@ def lookup_public_github(plan):
         client = GitHubClient(token, timeout=6, text_matches=True) if token else None
         return chat_lookup.personal_lookup(client, plan, chat_github_scopes)
     return chat_lookup.github_lookup(GitHubClient('', timeout=6, text_matches=True), plan, chat_github_scopes)
+
+
+def build_ai_work_report(plan):
+    client = None
+
+    def verified_client(account):
+        nonlocal client
+        if not account or not chat_lookup.valid(account, chat_lookup.ORG):
+            return None
+        try:
+            client = client or GitHubClient(github_token(), timeout=8)
+            profile = client.get('/user')
+            return client if str(profile.get('login', '')).lower() == account else None
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            return None
+
+    def public_repositories(account, repos):
+        github = verified_client(account)
+        if not github:
+            return set()
+        found = set()
+        for offset in range(0, min(80, len(repos)), 20):
+            batch = repos[offset:offset + 20]
+            fields = []
+            for index, repo in enumerate(batch):
+                owner, name = repo.split('/')
+                fields.append(f'r{index}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ visibility }}')
+            try:
+                data = github.graphql('query WorkdeskReportVisibility { ' + ' '.join(fields) + ' }').get('data') or {}
+            except (OSError, RuntimeError, ValueError):
+                break
+            found.update(repo for index, repo in enumerate(batch)
+                         if (data.get(f'r{index}') or {}).get('visibility') == 'PUBLIC')
+        return found
+
+    def public_issues(account, orgs, repos, start, end):
+        github = verified_client(account)
+        if not github:
+            return [], 'GitHub account could not be verified.'
+        qualifiers = [f'org:{org}' for org in sorted(orgs)] + [f'repo:{repo}' for repo in sorted(repos)]
+        selected = {}
+        partial = False
+        days = f'{start - timedelta(days=1)}..{end + timedelta(days=1)}'
+        for activity in ('created', 'closed'):
+            query = ' '.join(['is:issue', 'is:public', f'author:{account}', f'{activity}:{days}', *qualifiers])
+            for page in range(1, 4):
+                try:
+                    response = github.get('/search/issues', {'q': query, 'per_page': 100, 'page': page})
+                except (OSError, RuntimeError, ValueError):
+                    return list(selected.values()), 'Partial public issue search.'
+                items = response.get('items', [])
+                for item in items:
+                    url = work_item_links.github_url(item)
+                    match = work_item_links.WORK_LINK.fullmatch(url) if url else None
+                    if match and match[2] == 'issues' and (item.get('user') or {}).get('login', '').lower() == account:
+                        selected[url] = {'url': url, 'repo': match[1],
+                                         'title': item['title'], 'state': item.get('state'),
+                                         'created_at': item.get('created_at'), 'closed_at': item.get('closed_at')}
+                partial |= bool(response.get('incomplete_results'))
+                if response.get('total_count', 0) <= (page - 1) * 100 + len(items):
+                    break
+            else:
+                partial = True
+        return list(selected.values()), 'Partial public issue search.' if partial else 'Public issue search completed.'
+
+    with closing(db_conn()) as con:
+        return ai_work_report.build(con, get_settings(con), plan, public_repositories, public_issues)
 
 
 def normalize_gh(item, role, client=None):
@@ -1481,8 +1549,9 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
         if path == '/api/ai/chat':
             if 'work_item' in payload:
                 return self.send_json(AI.chat(payload, save_daily_work_from_chat))
-            lookup = lookup_public_github if 'chat_id' in payload else None
-            return self.send_json(AI.chat(payload, lookup=lookup))
+            if 'chat_id' in payload:
+                return self.send_json(AI.chat(payload, lookup=lookup_public_github, work_report=build_ai_work_report))
+            return self.send_json(AI.chat(payload))
         return self.send_json({'error': 'Not found'}, 404)
 
     def do_GET(self):
