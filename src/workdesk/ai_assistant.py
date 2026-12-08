@@ -461,7 +461,11 @@ class Assistant:
         if not self.chat_slots.acquire(blocking=False):
             raise AIError('Other AI replies are in progress. Try again shortly.', 429)
         try:
-            instructions = INSTRUCTIONS
+            chat_instructions = INSTRUCTIONS
+            if payload.get('dictated') is True:
+                chat_instructions += (' The latest request may contain speech-to-text errors. Treat an unfamiliar project '
+                                      'name as uncertain until it is supported by workspace evidence or clarified by the user.')
+            instructions = chat_instructions
             if lookup:
                 instructions += chat_lookup.LOOKUP_INSTRUCTIONS
             if work_report:
@@ -476,7 +480,7 @@ class Assistant:
                     messages[-1]['content'] + '\n\n' + label + ' (reference data)\n' +
                     json.dumps(sources, ensure_ascii=False)}]
                 answer = self.complete(provider, model, key, saved, grounded_messages,
-                                       instructions=INSTRUCTIONS + (ai_work_report.ANSWER_INSTRUCTIONS if is_report else chat_lookup.ANSWER_INSTRUCTIONS))
+                                       instructions=chat_instructions + (ai_work_report.ANSWER_INSTRUCTIONS if is_report else chat_lookup.ANSWER_INSTRUCTIONS))
                 if not is_report and isinstance(answer, str) and answer.strip():
                     answer = answer.strip() + chat_lookup.source_note(sources)
         finally:

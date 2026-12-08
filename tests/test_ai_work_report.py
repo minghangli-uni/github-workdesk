@@ -50,6 +50,42 @@ class TestWorkReport(unittest.TestCase):
         self.assertEqual(ai_work_report.repo_scope({'organizations':['first-org'], 'projects':['project']}, repos),
                          ({'first-org'}, {'first-org/project'}, []))
 
+    def test_spoken_project_names_match_only_when_the_name_is_distinctive(self):
+        repos = {'example-org/example-om3', 'example-org/example-om3-configs', 'example-org/example-om4-configs'}
+        self.assertEqual(ai_work_report.repo_scope({'projects':['Example OM Three Configs']}, repos),
+                         (set(), {'example-org/example-om3-configs'}, []))
+        self.assertEqual(ai_work_report.repo_scope({'projects':['Example Own Three Configs']}, repos),
+                         (set(), {'example-org/example-om3-configs'}, []))
+        self.assertEqual(ai_work_report.repo_scope({'projects':['Example Entry', 'Purple Teacup']}, repos),
+                         (set(), set(), ['Example Entry', 'Purple Teacup']))
+        self.assertEqual(ai_work_report.repo_scope({'projects':['Example OM Five Configs']},
+                                                  {'example-org/example-om3-configs'}),
+                         (set(), set(), ['Example OM Five Configs']))
+
+    def test_unresolved_name_gets_public_focus_candidates_without_expanding_report(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'WORKDESK_DATA_DIR': folder}):
+            app.init_db()
+            with app.db_conn() as con:
+                repos = {'example-org/example-om3', 'example-org/example-om3-configs',
+                         'example-org/example-om3-private', 'unrelated-org/example-om3'}
+                for repo in repos:
+                    url = f'https://github.com/{repo}/pull/1'
+                    item = {'repo':repo, 'url':url, 'title':'Add configuration tests', 'kind':'pr', 'evidence':[
+                        {'type':'author', 'roles':['author'], 'date':'2026-04-29T00:00:00Z', 'url':url}]}
+                    con.execute('INSERT INTO contributions (username,id,repo,kind,data) VALUES (?,?,?,?,?)',
+                                ('example-user', repo, repo, 'pr', json.dumps(item)))
+                settings = {'github_username':'example-user', 'focus_orgs':['example-org']}
+                plan = {'period':'year_to_date', 'scope':{'projects':['Example Entry']}}
+                visible = lambda _, candidates: {repo for repo in candidates if not repo.endswith('-private')}
+                report = ai_work_report.build(con, settings, plan, visible,
+                    lambda *_: self.fail('An unresolved project cannot trigger a broader issue search.'), date(2026, 12, 8))
+            self.assertEqual(report['unmatched_project_names'], ['Example Entry'])
+            self.assertEqual(report['projects'], [])
+            self.assertEqual(report['project_catalog'], {
+                'repositories':['example-org/example-om3', 'example-org/example-om3-configs'],
+                'repository_families':[['example-org/example-om3', 'example-org/example-om3-configs']],
+            })
+
     def test_report_never_broadens_scope_or_includes_unverified_repositories_or_old_account_tasks(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'WORKDESK_DATA_DIR': folder}):
             app.init_db()

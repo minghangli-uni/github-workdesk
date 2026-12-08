@@ -30,16 +30,18 @@ class TestAssistant(unittest.TestCase):
         settings = self.assistant.configure({'provider':'compatible', 'model':'test', 'endpoint':ai.LOCAL_ENDPOINT})
         prompt = 'What did I ship for example-org? Use only public sources.'
         payload = {'provider':'compatible', 'connection':settings['providers']['compatible']['connection'],
-                   'chat_id':None, 'messages':[{'role':'user', 'content':prompt}]}
+                   'chat_id':None, 'dictated':True, 'messages':[{'role':'user', 'content':prompt}]}
         evidence = {'projects':[{'repository':'example/fixture', 'records':['saved-only evidence']}]}
         plan = {'lookup':'workdesk', 'period':'last_30_days', 'scope':{'organizations':['example-org']}}
         with patch.object(self.assistant, 'complete', side_effect=[json.dumps(plan), 'Grounded activity report.']) as complete:
             result = self.assistant.chat(payload, work_report=lambda supplied: evidence if supplied == plan else None)
         self.assertIn('meaning of the conversation', complete.call_args_list[0].kwargs['instructions'])
+        self.assertIn('speech-to-text errors', complete.call_args_list[0].kwargs['instructions'])
         supplied = complete.call_args.args[4][-1]['content']
         self.assertIn(prompt, supplied)
         self.assertIn('saved-only evidence', supplied)
         self.assertIn('fill-in-the-blank', complete.call_args.kwargs['instructions'])
+        self.assertIn('ask one focused question', complete.call_args.kwargs['instructions'])
         self.assertNotIn('saved-only evidence', json.dumps(self.assistant.history(result['chat_id'])))
 
     def test_configured_keys_are_private_and_do_not_follow_an_endpoint_change(self):

@@ -58,10 +58,12 @@ test('dictation keeps text beyond the send limit in the editable draft', () => {
     setRangeText(text, start, end) { this.value = this.value.slice(0, start) + text + this.value.slice(end); },
   };
   voice.$ = () => prompt;
+  voice.aiPanel = {dictatedDraft:false};
   voice.resizeAIPrompt = () => {};
   let status;
   voice.aiStatus = (_id, message) => {status = message;};
   voice.insertAIVoice('full transcription');
+  assert.equal(voice.aiPanel.dictatedDraft, true);
   assert.equal(prompt.value, 'Start full transcription');
   assert.match(status, /Shorten the draft before sending/);
 });

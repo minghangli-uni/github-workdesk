@@ -155,6 +155,7 @@ function insertAIVoice(text, notice = '') {
     && !/\p{Script=Han}$/u.test(first) && !/^\p{Script=Han}/u.test(second) ? ' ' : '';
   const insertion = separator(left, text) + text + separator(text, right);
   prompt.setRangeText(insertion, selectionStart, selectionEnd, 'end');
+  aiPanel.dictatedDraft = true;
   prompt.focus();
   resizeAIPrompt();
   const tooLong = prompt.value.length > maxLength;
