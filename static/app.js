@@ -379,7 +379,7 @@ function renderNotifications(){
   $('notification-status').textContent=status;
   $('notification-settings-status').textContent=status;
   $('notifications-read-all').disabled=!data.items.some(n=>n.unread);
-  $('notifications-list').innerHTML=data.items.length?data.items.map(n=>`<article class="notification-item ${n.unread?'unread':''}"><div class="notification-content"><div class="notification-reason">${esc(notificationReasons[n.reason]||n.reason.replaceAll('_',' '))} · ${esc(n.kind)}</div><a href="${esc(n.comment_url||n.url)}" target="_blank" rel="noopener noreferrer" title="${n.comment_url?'Open comment on GitHub':'Open on GitHub'}">${esc(n.title)}</a><div class="event-meta">${esc(n.repo)} · ${esc(formatTime(n.updated_at))}</div></div>${n.unread?`<button class="button button-quiet" data-notification-read="${esc(n.thread_id)}">Mark read</button>`:'<span class="muted-small">Read</span>'}</article>`).join(''):'<div class="no-attention">No notifications yet. New activity involving you will appear here.</div>';
+  $('notifications-list').innerHTML=data.items.length?data.items.map(n=>`<article class="notification-item ${n.unread?'unread':''}"><div class="notification-content"><div class="notification-reason">${esc(notificationReasons[n.reason]||n.reason.replaceAll('_',' '))} · ${esc(n.kind)}</div><a href="${esc(n.comment_url||n.url)}" target="_blank" rel="noopener noreferrer" title="${n.comment_url?'Open comment on GitHub':'Open on GitHub'}">${esc(n.title)}</a>${n.activity?`<div class="event-meta">${esc(n.activity)}</div>`:''}<div class="event-meta">${esc(n.repo)} · ${esc(formatTime(n.updated_at))}</div></div>${n.unread?`<button class="button button-quiet" data-notification-read="${esc(n.thread_id)}">Mark read</button>`:'<span class="muted-small">Read</span>'}</article>`).join(''):'<div class="no-attention">No notifications yet. New activity involving you will appear here.</div>';
   $('notifications-list').querySelectorAll('[data-notification-read]').forEach(button=>button.onclick=()=>markNotificationsRead(data.items.filter(n=>n.thread_id===button.dataset.notificationRead)));
 }
 async function refreshNotifications(){
@@ -392,10 +392,12 @@ async function refreshNotifications(){
     const fresh=notificationData&&next.username===notificationData.username?next.items.filter(n=>n.alert_seq>notificationData.latest):[];
     notificationFetchError='';notificationData=next;renderNotifications();
     if(next.enabled&&fresh.length&&!(supportsMacFocus()&&next.focus?.enabled)){
-      toast(`${fresh.length} new GitHub update${fresh.length===1?'':'s'}: ${short(fresh[0].title,100)}`);
+      const [first]=fresh;
+      const description = [first.activity, short(first.title,100)].filter(Boolean).join(' · ');
+      toast(fresh.length===1 ? description : `${fresh.length} new GitHub updates · ${description}`);
       if(!state.data?.hosted&&!state.data?.phone_access?.remote&&next.desktop&&state.data?.platform!=='darwin'&&'Notification' in window&&Notification.permission==='granted'){
         try {
-          const alert=new Notification('GitHub Workdesk',{body:fresh.length===1?`${fresh[0].repo}: ${fresh[0].title}`:`${fresh.length} new updates in your notification inbox.`,tag:'workdesk-'+next.latest});
+          const alert=new Notification('GitHub Workdesk',{body:fresh.length===1?[first.activity || first.repo, first.title].filter(Boolean).join(' · '):`${fresh.length} new updates in your notification inbox.`,tag:'workdesk-'+next.latest});
           alert.onclick=()=>{
             if(fresh.length===1) window.open(fresh[0].comment_url||fresh[0].url,'_blank','noopener,noreferrer');
             else {window.focus();switchView('notifications')}

@@ -242,19 +242,25 @@ class TestContributions(unittest.TestCase):
                 c.update(con,{'username':'sample-user','id':data['items'][0]['id'],'followed':True})
             con.execute('INSERT INTO notification_accounts VALUES (?,?,?)',('sample-user','2026-11-09T00:00:00Z',None))
         client=Mock(interval=60)
-        client.get.side_effect=lambda route:(PROFILE,{}) if route=='/user' else (pr(),{})
+        link = f'https://github.com/{REPO}/pull/1#issuecomment-42'
+        def get(route, params=None, *, timeout=35):
+            if route == '/user':
+                return PROFILE, {}
+            if route.endswith('/issues/comments/42'):
+                return {'html_url': link, 'user': {'login': 'comment-author'}}, {}
+            return pr(), {}
+        client.get.side_effect=get
         client.fetch.return_value=([],{})
         monitor=n.Monitor(app.db_conn,lambda:'test-token',mac_delivery=lambda: True)
         self.assertEqual(monitor.poll(client)['new'],1)
         with app.db_conn() as con:con.execute('UPDATE notification_monitor SET next_check=NULL')
         client.fetch.return_value=([{'id':'42','updated_at':DATE,'unread':True,'reason':'team_mention','repository':{'full_name':REPO},'subject':{'title':'Shared feature','type':'PullRequest','url':f'https://api.github.com/repos/{REPO}/pulls/1','latest_comment_url':f'https://api.github.com/repos/{REPO}/issues/comments/42'}}],{})
         self.assertEqual(monitor.poll(client)['new'],0)
-        link = f'https://github.com/{REPO}/pull/1#issuecomment-42'
         self.assertEqual([(item['reason'], item['comment_url']) for item in monitor.snapshot()['items']],
                          [('team_mention', link)])
         with app.db_conn() as con:
-            self.assertEqual([tuple(row) for row in con.execute('SELECT reason,comment_url FROM visible_mac_alerts')],
-                             [('team_mention', link)])
+            self.assertEqual([tuple(row) for row in con.execute('SELECT reason,comment_url,activity FROM visible_mac_alerts')],
+                             [('team_mention', link, 'Comment by @comment-author')])
 
     def test_settings_validation(self):
         self.assertEqual(c.validate_settings({'contribution_repos':['Example/Repo','example/repo']})['contribution_repos'],['example/repo'])

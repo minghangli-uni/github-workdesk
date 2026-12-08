@@ -34,11 +34,11 @@ def init_db(con):
         title TEXT NOT NULL, detail TEXT NOT NULL, url TEXT NOT NULL,
         mode TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
         kind TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
-        comment_url TEXT NOT NULL DEFAULT ''
+        comment_url TEXT NOT NULL DEFAULT '', activity TEXT NOT NULL DEFAULT ''
     )""")
     # Existing cards have no revision metadata. Keep the cards and leave those fields empty.
     columns = {column[1] for column in con.execute('PRAGMA table_info(mac_alerts)')}
-    for column in ('reason', 'kind', 'updated_at', 'comment_url'):
+    for column in ('reason', 'kind', 'updated_at', 'comment_url', 'activity'):
         if column not in columns:
             con.execute(f"ALTER TABLE mac_alerts ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
     if 'focus_number' not in columns:
@@ -72,19 +72,20 @@ def set_focus(con, enabled):
 
 def enqueue(con, items, username, mode):
     con.executemany(f"""INSERT INTO mac_alerts
-                       (username,title,detail,url,mode,reason,kind,updated_at,comment_url,focus_number)
-                       VALUES (?,?,?,?,?,?,?,?,?,CASE WHEN {FOCUS_ENABLED} OR EXISTS (
+                       (username,title,detail,url,mode,reason,kind,updated_at,comment_url,activity,focus_number)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,CASE WHEN {FOCUS_ENABLED} OR EXISTS (
                            SELECT 1 FROM mac_alerts WHERE focus_number=0 AND {ACTIVE_ACCOUNT}
                        ) THEN 0 END)""",
                     [(username, item['title'][:1000], item['repo'][:260], item['url'], mode,
-                      item.get('reason', ''), item.get('kind', ''), item['updated_at'], item.get('comment_url', ''))
+                      item.get('reason', ''), item.get('kind', ''), item['updated_at'], item.get('comment_url', ''),
+                      item.get('activity', ''))
                      for item in sorted(items, key=lambda item: item['updated_at'])])
 
 
-def refine_notification(con, item, username, old_reason, reason, comment_url):
-    con.execute("""UPDATE mac_alerts SET reason=?,comment_url=? WHERE username=? AND
+def refine_notification(con, item, username, old_reason, reason, comment_url, activity):
+    con.execute("""UPDATE mac_alerts SET reason=?,comment_url=?,activity=? WHERE username=? AND
                    url=? AND updated_at=? AND title=? AND reason=?""",
-                (reason, comment_url, username, item['url'], item['updated_at'], item['title'][:1000], old_reason))
+                (reason, comment_url, activity, username, item['url'], item['updated_at'], item['title'][:1000], old_reason))
 
 
 def clear_check_warning(con):
