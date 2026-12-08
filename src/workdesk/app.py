@@ -1493,7 +1493,7 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
                 return self.send_json(ZULIP.settings())
             if post:
                 action = {'/api/zulip/connect': ZULIP.connect, '/api/zulip/disconnect': ZULIP.disconnect,
-                          '/api/zulip/messages': ZULIP.messages}.get(path)
+                          '/api/zulip/messages': ZULIP.messages, '/api/zulip/message': ZULIP.message}.get(path)
                 if action:
                     try:
                         payload = self.read_payload()

@@ -83,7 +83,7 @@ Workdesk reads one organization at a time using your existing account permission
 
 **Render Markdown** in the Zulip message list is on by default. Clear it to see the original message text.
 
-Once connected, turn on **Search Zulip** in Ask AI when you want to search your organization's chats. The switch starts off in new and reopened chats. Ask in English or Chinese, name a sender or describe the discussion without one, and ask for a summary, interpretation or exact quote. Workdesk checks a named sender against the directory and asks when the identity is unclear. Each source opens at the message in Zulip, and **Copy original** copies the exact quoted text.
+Once connected, turn on **Search Zulip** in Ask AI when you want to search your organization's chats. The switch starts off in new and reopened chats. Ask in English or Chinese, name a sender or describe the discussion without one, and ask for a summary, interpretation or exact quote. Workdesk checks a named sender against the directory and asks when the identity is unclear. Each source opens at the message in Zulip. Use **View Raw Markdown** below any request or source to see the exact text, and **Copy Zulip message** to copy the source text, including Markdown syntax.
 
 With **Search Zulip** enabled, all results from that bounded lookup go to the selected model, including private messages that match. Quotes displayed in a reply are saved in the local chat history. The Zulip API key stays in Workdesk.
 

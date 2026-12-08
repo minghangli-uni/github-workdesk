@@ -201,6 +201,24 @@ class Reader:
                 self.path.unlink(missing_ok=True)
         return self.public_settings(None)
 
+    def message(self, payload):
+        id_ = payload.get('id')
+        if not message_id(id_):
+            raise ZulipError('Choose a valid Zulip message.')
+        connection = self.check_connection(payload.get('connection'))
+        if payload.get('site') != connection['site']:
+            raise ZulipError('This source belongs to a different Zulip organization.', 409)
+        result = get_json(connection, f'messages/{id_}', {'apply_markdown': 'false'})
+        item = result.get('message')
+        # Zulip versions before 5.0 return only raw_content.
+        content = result.get('raw_content') if 'message' not in result else None
+        if isinstance(item, dict) and item.get('id') == id_:
+            content = item.get('content')
+        if not isinstance(content, str):
+            raise ZulipError('Zulip did not return the original message.', 502)
+        self.check_connection(connection['id'])
+        return {'content': content}
+
     def messages(self, payload):
         before, scope, query = payload.get('before'), payload.get('scope', 'personal'), payload.get('query', '')
         if (before is not None and not message_id(before)) or not isinstance(scope, str) or scope not in SCOPES:

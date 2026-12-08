@@ -90,10 +90,12 @@ body:has(.toast-stack:not(:empty)) #ai-panel {
 .ai-zulip-option input { width:auto; margin:0; accent-color:var(--accent) }
 .ai-zulip-references { margin:3px 0 0; font-size:12px; color:var(--sub) }
 .ai-zulip-references summary { cursor:pointer; font-weight:650 }
-.ai-zulip-references div { margin-top:7px; overflow-wrap:anywhere }
-.ai-zulip-references a { color:var(--accent) }
-.ai-zulip-references pre { margin:5px 0; padding:8px; border:1px solid var(--border); border-radius:6px;
-  background:var(--surface2); color:var(--text); white-space:pre-wrap; overflow-wrap:anywhere }
+.ai-zulip-reference { margin-top:7px; overflow-wrap:anywhere }
+.ai-zulip-reference a { color:var(--accent) }
+.ai-zulip-source-body { margin:5px 0; padding:8px; border:1px solid var(--border); border-radius:6px;
+  background:var(--surface2); color:var(--text); white-space:pre-wrap }
+.ai-zulip-source-body:empty { display:none }
+.ai-raw-markdown { font-family:ui-monospace, monospace }
 .ai-markdown { white-space:normal; overflow-x:auto }
 .ai-markdown > :first-child { margin-top:0 }
 .ai-markdown > :last-child { margin-bottom:0 }

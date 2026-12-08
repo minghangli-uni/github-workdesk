@@ -316,6 +316,97 @@ function setAIZulipConnection(connection) {
   $('ai-zulip-option').hidden = !connection || aiPanel.extractWorkItems;
 }
 
+function aiTextButton(label) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'ai-text-button';
+  button.textContent = label;
+  return button;
+}
+
+function aiMarkdownView(content, text, {always = false, raw = false, button} = {}) {
+  const markdown = aiMessageMarkdown(text);
+  const render = () => {
+    content.classList.toggle('ai-markdown', !!markdown && !raw);
+    content.classList.toggle('ai-raw-markdown', raw);
+    if (markdown && !raw) content.innerHTML = markdown.html;
+    else content.textContent = text;
+  };
+  render();
+  if (!always && !markdown?.switchable) return null;
+
+  const toggle = button || aiTextButton('');
+  const updateLabel = () => toggle.textContent = raw ? 'View Rendered Markdown' : 'View Raw Markdown';
+  updateLabel();
+  toggle.onclick = () => {
+    raw = !raw;
+    render();
+    updateLabel();
+  };
+  return toggle;
+}
+
+function aiZulipSourceBody(item, source, site) {
+  const body = document.createElement('div');
+  body.className = 'ai-zulip-source-body';
+  const actions = document.createElement('div');
+  actions.className = 'ai-message-actions';
+  const status = document.createElement('div');
+  status.setAttribute('role', 'status');
+  let original = source.quote;
+  let pending;
+
+  async function readSource() {
+    if (typeof original === 'string') return original;
+    if (!aiPanel.zulipConnection) throw new Error('Connect Zulip in Settings to view this message.');
+    pending ??= zulipPost('message', {connection:aiPanel.zulipConnection, site, id:source.id})
+      .then(({content}) => (original = content))
+      .finally(() => { pending = null; });
+    return pending;
+  }
+
+  const toggle = aiTextButton('View Raw Markdown');
+  if (typeof original === 'string') {
+    aiMarkdownView(body, original, {always:true, button:toggle});
+  } else {
+    toggle.onclick = async () => {
+      toggle.disabled = true;
+      status.textContent = 'Loading Zulip message…';
+      try {
+        const text = await readSource();
+        aiMarkdownView(body, text, {always:true, raw:true, button:toggle});
+        status.textContent = '';
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        toggle.disabled = false;
+      }
+    };
+  }
+
+  const copy = aiTextButton('Copy Zulip message');
+  copy.onclick = async () => {
+    copy.disabled = true;
+    status.textContent = '';
+    try {
+      const text = await readSource();
+      try {
+        await navigator.clipboard.writeText(text);
+        status.textContent = 'Zulip message copied.';
+      } catch (_) {
+        aiMarkdownView(body, text, {always:true, raw:true, button:toggle});
+        status.textContent = 'Clipboard unavailable. You can select and copy the message.';
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      copy.disabled = false;
+    }
+  };
+  actions.append(toggle, copy);
+  item.append(body, actions, status);
+}
+
 function aiZulipReferences(sources) {
   const details = document.createElement('details');
   details.className = 'ai-zulip-references';
@@ -328,6 +419,7 @@ function aiZulipReferences(sources) {
     try { url = new URL(source.url); } catch (_) { continue; }
     if (url.protocol !== 'https:' || url.username || url.password || !url.hash.startsWith('#narrow/')) continue;
     const item = document.createElement('div');
+    item.className = 'ai-zulip-reference';
     const link = document.createElement('a');
     link.href = url.href;
     link.target = '_blank';
@@ -335,23 +427,7 @@ function aiZulipReferences(sources) {
     link.textContent = [source.sender, source.topic || source.conversation,
       source.timestamp ? formatTime(source.timestamp * 1000) : ''].filter(Boolean).join(' · ') || 'Open in Zulip';
     item.append(link);
-    if (typeof source.quote === 'string') {
-      const quote = document.createElement('pre');
-      quote.textContent = source.quote;
-      const copy = document.createElement('button');
-      copy.type = 'button';
-      copy.className = 'ai-text-button';
-      copy.textContent = 'Copy original';
-      copy.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(source.quote);
-          copy.textContent = 'Copied';
-        } catch (_) {
-          aiStatus('ai-chat-status', 'Clipboard unavailable. You can select and copy the original.', true);
-        }
-      };
-      item.append(quote, copy);
-    }
+    aiZulipSourceBody(item, source, url.origin);
     details.append(item);
   }
   return details;
@@ -363,21 +439,12 @@ function appendAIMessage(role, text, scroll = true, zulipSources = []) {
   const label = document.createElement('span');
   label.className = 'ai-message-label';
   label.textContent = role === 'user' ? 'You' : 'Assistant';
-  const markdown = aiMessageMarkdown(text);
   const content = document.createElement('div');
   content.className = 'ai-message-content';
-  const showContent = raw => {
-    content.classList.toggle('ai-markdown', !!markdown && !raw);
-    if (markdown && !raw) content.innerHTML = markdown.html;
-    else content.textContent = text;
-  };
-  showContent(false);
+  const toggle = aiMarkdownView(content, text, {always:role === 'user'});
   const actions = document.createElement('div');
   actions.className = 'ai-message-actions';
-  const copy = document.createElement('button');
-  copy.type = 'button';
-  copy.textContent = role === 'user' ? 'Copy request' : 'Copy response';
-  copy.className = 'ai-text-button';
+  const copy = aiTextButton(role === 'user' ? 'Copy request' : 'Copy response');
   copy.onclick = async () => {
     try {
       await navigator.clipboard.writeText(text);
@@ -387,19 +454,7 @@ function appendAIMessage(role, text, scroll = true, zulipSources = []) {
     }
   };
   actions.append(copy);
-  if (markdown?.switchable) {
-    let raw = false;
-    const toggle = document.createElement('button');
-    toggle.type = 'button';
-    toggle.className = 'ai-text-button';
-    toggle.textContent = 'View raw Markdown';
-    toggle.onclick = () => {
-      raw = !raw;
-      showContent(raw);
-      toggle.textContent = raw ? 'View rendered Markdown' : 'View raw Markdown';
-    };
-    actions.append(toggle);
-  }
+  if (toggle) actions.append(toggle);
   message.append(label, content, actions);
   if (zulipSources.length) message.append(aiZulipReferences(zulipSources));
   $('ai-welcome').hidden = true;

@@ -124,6 +124,19 @@ class TestZulipReader(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertNotIn(LOGIN['key'].encode(), connected)
             self.assertEqual(request('GET', '/api/zulip/settings', {'Sec-Fetch-Site': 'cross-site'})[0], 403)
+            source = {'connection': json.loads(connected)['connection']['id'],
+                      'site': LOGIN['site'].rstrip('/'), 'id': 21}
+            upstream.reset_mock()
+            self.assertEqual(request('POST', '/api/zulip/message', {'Origin': 'https://elsewhere.example'}, source)[0], 403)
+            self.assertEqual(request('POST', '/api/zulip/message', origin, {**source, 'site': 'https://other.example.test'})[0], 409)
+            upstream.assert_not_called()
+            original = ' **Unchanged**\nSecond line  '
+            upstream.return_value = {'message': {'id': 21, 'content': original}}
+            status, body = request('POST', '/api/zulip/message', origin, source)
+            self.assertEqual((status, json.loads(body)), (200, {'content': original}))
+            self.assertEqual(upstream.call_args.args[1:], ('messages/21', {'apply_markdown': 'false'}))
+            upstream.return_value = {'message': {'id': 22, 'content': 'Unrelated'}}
+            self.assertEqual(request('POST', '/api/zulip/message', origin, source)[0], 502)
             for path in ('/api/dashboard', '/api/export', '/api/backup'):
                 response_status, data = request('GET', path)
                 self.assertEqual(response_status, 200)
