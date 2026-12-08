@@ -194,8 +194,9 @@ def normalize(raw):
     return {'thread_id': str(raw['id']), 'title': str(subject.get('title') or 'GitHub update')[:1000],
             'repo': str((raw.get('repository') or {}).get('full_name') or ''),
             'kind': str(subject.get('type') or 'Thread'), 'reason': reason,
-            'url': url, 'comment_url': latest_comment_link if reason != 'review_requested' else '',
+            'url': url, 'comment_url': latest_comment_link if reason not in ('review_requested', 'state_change') else '',
             'latest_comment_link': latest_comment_link, 'updated_at': updated, 'activity': '',
+            'followed_closed_at': raw.get('closed_at') if reason == 'contribution' else None,
             'revision': revision, 'unread': int(bool(raw.get('unread')))}
 
 

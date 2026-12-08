@@ -79,16 +79,19 @@ class Lookup:
         name = self.teams.get(team['id'])
         return f'review from @{name}' if name else ''
 
-    def review_request(self, repo, number, updated):
+    def issue_events(self, repo, number):
         route = f'/repos/{repo}/issues/{number}/events'
         events, headers = self.get(route, {'per_page': 100})
         if not isinstance(events, list):
-            return ''
+            return []
         if last := re.search(r'[?&]page=([1-9][0-9]{0,7})[^>]*>;\s*rel="last"', headers.get('Link', '')):
             latest, _ = self.get(route, {'per_page': 100, 'page': int(last[1])})
             if not isinstance(latest, list):
-                return ''
+                return []
             events = [*events, *latest]
+        return events
+
+    def review_request(self, events, updated):
         candidates = set()
         exact = set()
         for event in events:
@@ -107,7 +110,33 @@ class Lookup:
         matches = exact or candidates
         return next(iter(matches)) if len(matches) == 1 else ''
 
-    def comment_activity(self, repo, number, link, updated=None):
+    def closing_activity(self, events, kind, updated, comment_distance):
+        actions = ('closed', 'reopened', 'merged') if kind == 'pull' else ('closed', 'reopened')
+        nearest = []
+        best = float('inf')
+        for event in events:
+            if not isinstance(event, dict) or event.get('event') not in actions:
+                continue
+            distance = time_distance(event.get('created_at'), updated)
+            if distance > EVENT_SKEW_SECONDS or distance >= comment_distance:
+                continue
+            if distance < best:
+                best, nearest = distance, []
+            if distance == best:
+                nearest.append(event)
+        if not nearest or any(event['event'] == 'reopened' for event in nearest):
+            return ''
+        merged = any(event['event'] == 'merged' for event in nearest)
+        action = 'merged' if merged else 'closed'
+        actors = {login(event.get('actor')) for event in nearest if event['event'] == action}
+        actor = next(iter(actors)) if len(actors) == 1 else ''
+        if merged:
+            return f'@{actor} merged this PR' if actor else 'PR merged'
+        if kind == 'pull':
+            return f'@{actor} closed this PR without merging' if actor else 'PR closed without merging'
+        return f'@{actor} closed this issue' if actor else 'Issue closed'
+
+    def comment_activity(self, repo, number, link, updated):
         anchor = link.partition('#')[2]
         for prefix, route, label in (
             ('issuecomment-', 'issues/comments', 'Comment by'),
@@ -118,14 +147,13 @@ class Lookup:
                 continue
             comment, _ = self.get(f'/repos/{repo}/{route}/{anchor[len(prefix):]}')
             if not isinstance(comment, dict) or str(comment.get('html_url', '')).casefold() != link.casefold():
-                return ''
-            if updated is not None and time_distance(comment.get('created_at') or comment.get('submitted_at'), updated) > EVENT_SKEW_SECONDS:
-                return ''
+                break
+            distance = time_distance(comment.get('submitted_at') or comment.get('created_at'), updated)
             actor = login(comment.get('user'))
             if actor:
-                return f'{"Reply by" if comment.get("in_reply_to_id") else label} @{actor}'
-            return ''
-        return ''
+                return f'{"Reply by" if comment.get("in_reply_to_id") else label} @{actor}', distance
+            break
+        return '', float('inf')
 
     def activity(self, item):
         match = WORK_LINK.fullmatch(item['url'])
@@ -133,19 +161,34 @@ class Lookup:
             return ''
         repo, kind, number = match.groups()
         updated = datetime.fromisoformat(item['updated_at'].replace('Z', '+00:00'))
-        if kind == 'pull' and item['reason'] == 'review_requested':
-            request = self.review_request(repo, number, updated)
+        reason = item['reason']
+        if reason == 'contribution' and time_distance(item.get('followed_closed_at'), updated) > EVENT_SKEW_SECONDS:
+            return ''
+        link = item['comment_url']
+        comment, distance = self.comment_activity(repo, number, link, updated) if link else ('', float('inf'))
+        if distance == 0:
+            return comment
+        events = self.issue_events(repo, number)
+        closure = self.closing_activity(events, kind, updated, distance)
+        if closure:
+            item['comment_url'] = ''
+            return closure
+        if reason == 'state_change':
+            return ''
+        if kind == 'pull' and reason == 'review_requested':
+            request = self.review_request(events, updated)
             if request:
                 return request
             # GitHub can retain a review-request reason on a later reply.
             link = item['latest_comment_link']
-            activity = self.comment_activity(repo, number, link, updated) if link else ''
-            if activity:
+            comment, distance = self.comment_activity(repo, number, link, updated) if link else ('', float('inf'))
+            if comment and distance <= EVENT_SKEW_SECONDS:
                 item['comment_url'] = link
-            return activity
-        if item['comment_url']:
-            return self.comment_activity(repo, number, item['comment_url'])
-        if kind == 'pull' and item['reason'] != 'contribution':
+                return comment
+            return ''
+        if link:
+            return comment
+        if kind == 'pull' and reason != 'contribution':
             pr, _ = self.get(f'/repos/{repo}/pulls/{number}')
             if isinstance(pr, dict) and str(pr.get('html_url', '')).casefold() == item['url'].casefold():
                 author = login(pr.get('user'))
