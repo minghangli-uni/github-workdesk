@@ -1,6 +1,6 @@
 """Hosted GitHub Workdesk launcher."""
 
-from src.workdesk.cloud import main
+from src.workdesk.hosting.cloud import main
 
 
 if __name__ == "__main__":

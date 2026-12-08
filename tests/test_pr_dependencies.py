@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from src.workdesk import app
-from src.workdesk import pr_dependencies
+from src.workdesk.github import pr_dependencies
 
 
 class TestPRDependencies(unittest.TestCase):

@@ -12,7 +12,8 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
-from src.workdesk import app, zulip_reader
+from src.workdesk import app
+from src.workdesk.zulip import reader as zulip_reader
 
 
 LOGIN = {'site': 'https://team.example.test/', 'email': 'owner@example.test', 'key': 'fixture-key'}

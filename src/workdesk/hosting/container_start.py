@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 import sys
 
+from .. import PROJECT_ROOT
+
 
 def main():
     if os.getuid() == 0:
@@ -15,7 +17,7 @@ def main():
         os.setgroups([])
         os.setgid(10001)
         os.setuid(10001)
-    launcher = Path(__file__).resolve().parents[2] / 'cloud.py'
+    launcher = PROJECT_ROOT / 'cloud.py'
     os.execv(sys.executable, [sys.executable, str(launcher)])
 
 

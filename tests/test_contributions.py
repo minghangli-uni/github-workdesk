@@ -4,8 +4,8 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 from src.workdesk import app
-from src.workdesk import contributions as c
-from src.workdesk import notifications as n
+from src.workdesk.github import contributions as c
+from src.workdesk.notifications import service as n
 
 PROFILE={'login':'sample-user','id':123,'email':'sample@example.com'}
 DATE='2026-11-10T00:00:00Z'

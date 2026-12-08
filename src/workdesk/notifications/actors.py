@@ -5,8 +5,8 @@ from http.client import HTTPException
 import re
 import time
 
-from . import github_rate
-from .work_item_links import WORK_LINK
+from ..github import rate_limit as github_rate
+from ..workspace.work_item_links import WORK_LINK
 
 
 MAX_REQUESTS = 8

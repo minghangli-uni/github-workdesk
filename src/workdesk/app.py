@@ -30,26 +30,21 @@ from urllib.error import HTTPError, URLError
 import uuid
 import webbrowser
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from . import ai_assistant
-from . import ai_work_report
-from . import chat_lookup
-from . import voice_dictation
-from . import notifications
-from . import mac_alerts
-from . import contributions
-from . import github_rate
-from . import pr_dependencies
-from . import pr_readiness
-from . import sync_diagnostics
-from . import local_backups
-from . import phone_access
-from . import view_filters
-from . import work_item_links
-from . import zulip_reader
-from . import zulip_search
+
+from . import PROJECT_ROOT as ROOT
+from .ai import assistant as ai_assistant
+from .ai import chat_lookup, voice_dictation
+from .ai import work_report as ai_work_report
+from .github import contributions, pr_dependencies, pr_readiness, sync_diagnostics
+from .github import rate_limit as github_rate
+from .hosting import phone_access
+from .notifications import mac_alerts
+from .notifications import service as notifications
+from .workspace import local_backups, view_filters, work_item_links
+from .zulip import reader as zulip_reader
+from .zulip import search as zulip_search
 
 APP_NAME = 'GitHub Workdesk'
-ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_USERNAME = ''  # Empty: use authenticated GitHub account automatically
 DEFAULT_ORGS = []  # Optional filter; empty means include all repositories
 AGENT_LABEL = 'local.github-workdesk.daily-sync'

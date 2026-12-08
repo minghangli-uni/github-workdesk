@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from flask import Flask, Response, abort, g, jsonify, redirect, request, send_file, send_from_directory
 from werkzeug.exceptions import HTTPException
 
-from . import app as core
+from .. import app as core
 from .cloud_identity import Identity
 from .cloud_push import Push
 

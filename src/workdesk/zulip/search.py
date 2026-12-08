@@ -9,8 +9,8 @@ import re
 import unicodedata
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import chat_lookup
-from . import zulip_reader as zulip
+from ..ai import chat_lookup
+from . import reader as zulip
 
 
 OPT_IN_INSTRUCTIONS = (

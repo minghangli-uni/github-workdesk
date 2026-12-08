@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from src.workdesk import app
-from src.workdesk.local_backups import Backups
+from src.workdesk.workspace.local_backups import Backups
 
 
 class LocalAPI(app.WorkdeskAPI):

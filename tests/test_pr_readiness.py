@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from src.workdesk import pr_readiness
+from src.workdesk.github import pr_readiness
 
 
 def commit(sha, checks, state='SUCCESS'):

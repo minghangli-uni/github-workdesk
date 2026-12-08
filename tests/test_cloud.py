@@ -15,9 +15,9 @@ from src.workdesk import app as core
 
 HAS_CLOUD = all(importlib.util.find_spec(name) for name in ('flask', 'cryptography', 'pywebpush'))
 if HAS_CLOUD:
-    from src.workdesk import cloud
-    from src.workdesk.cloud_identity import digest, Identity
-    from src.workdesk.cloud_push import validate_subscription, NoRedirectSession
+    from src.workdesk.hosting import cloud
+    from src.workdesk.hosting.cloud_identity import digest, Identity
+    from src.workdesk.hosting.cloud_push import validate_subscription, NoRedirectSession
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -54,7 +54,7 @@ class CloudTests(unittest.TestCase):
         client = client or self.client
         begin = self.get('/auth/login', client)
         state = parse_qs(urlsplit(begin.location).query)['state'][0]
-        with patch('src.workdesk.cloud_identity.github_json', side_effect=[{'access_token': TOKEN}, {'id': user_id, 'login': 'test-user'}]):
+        with patch('src.workdesk.hosting.cloud_identity.github_json', side_effect=[{'access_token': TOKEN}, {'id': user_id, 'login': 'test-user'}]):
             return self.get('/auth/callback?state=' + state + '&code=fake-code', client)
 
     def csrf(self, client=None):
@@ -119,13 +119,13 @@ class CloudTests(unittest.TestCase):
 
     def test_state_mismatch_and_replay_cannot_exchange_code(self):
         state, _ = self.identity.begin()
-        with patch('src.workdesk.cloud_identity.github_json') as network:
+        with patch('src.workdesk.hosting.cloud_identity.github_json') as network:
             with self.assertRaises(ValueError):
                 self.identity.finish(state, 'wrong-cookie', 'code')
             network.assert_not_called()
-        with patch('src.workdesk.cloud_identity.github_json', side_effect=[{'access_token': TOKEN}, {'id': 42, 'login': 'test-user'}]):
+        with patch('src.workdesk.hosting.cloud_identity.github_json', side_effect=[{'access_token': TOKEN}, {'id': 42, 'login': 'test-user'}]):
             self.identity.finish(state, state, 'code')
-        with patch('src.workdesk.cloud_identity.github_json') as network:
+        with patch('src.workdesk.hosting.cloud_identity.github_json') as network:
             with self.assertRaises(ValueError):
                 self.identity.finish(state, state, 'code')
             network.assert_not_called()
@@ -199,7 +199,7 @@ class CloudTests(unittest.TestCase):
 
     def test_expiring_oauth_tokens_refresh(self):
         self.identity.store_token({'access_token': 'expired', 'refresh_token': 'refresh', 'expires_at': 0})
-        with patch('src.workdesk.cloud_identity.github_json', return_value={'access_token': 'new-token', 'refresh_token': 'new-refresh', 'expires_in': 3600}) as network:
+        with patch('src.workdesk.hosting.cloud_identity.github_json', return_value={'access_token': 'new-token', 'refresh_token': 'new-refresh', 'expires_in': 3600}) as network:
             self.assertEqual(self.identity.token(), 'new-token')
             self.assertEqual(self.identity.token(), 'new-token')
             network.assert_called_once()
@@ -269,7 +269,7 @@ class CloudTests(unittest.TestCase):
         self.login()
         self.add_notification(1)
         self.assertEqual(self.post('/api/push/subscribe', self.subscription()).status_code, 200)
-        with patch('src.workdesk.cloud_push.webpush', return_value=Mock(status_code=201)) as send:
+        with patch('src.workdesk.hosting.cloud_push.webpush', return_value=Mock(status_code=201)) as send:
             self.push.flush(); send.assert_not_called()
             self.add_notification(2)
             self.push.flush(); self.push.flush()
@@ -282,7 +282,7 @@ class CloudTests(unittest.TestCase):
         self.login()
         self.post('/api/push/subscribe', self.subscription())
         self.add_notification()
-        with patch('src.workdesk.cloud_push.webpush', side_effect=RuntimeError('private endpoint')) as send:
+        with patch('src.workdesk.hosting.cloud_push.webpush', side_effect=RuntimeError('private endpoint')) as send:
             self.push.flush(); self.push.flush()
             send.assert_called_once()
         with self.identity.db() as con:
@@ -290,7 +290,7 @@ class CloudTests(unittest.TestCase):
             self.assertEqual(device['last_seq'], 0)
             self.assertNotIn('private endpoint', device['error'])
             con.execute('UPDATE subscriptions SET retry_at=0')
-        with patch('src.workdesk.cloud_push.webpush', return_value=Mock(status_code=201)) as send:
+        with patch('src.workdesk.hosting.cloud_push.webpush', return_value=Mock(status_code=201)) as send:
             self.push.flush(); send.assert_called_once()
 
     def test_expired_push_endpoint_is_removed(self):
@@ -299,7 +299,7 @@ class CloudTests(unittest.TestCase):
         self.add_notification()
         error = RuntimeError('expired')
         error.status_code = 410
-        with patch('src.workdesk.cloud_push.webpush', side_effect=error):
+        with patch('src.workdesk.hosting.cloud_push.webpush', side_effect=error):
             self.push.flush()
         self.assertEqual(self.push.status()['devices'], 0)
 
@@ -308,7 +308,7 @@ class CloudTests(unittest.TestCase):
         self.post('/api/push/subscribe', self.subscription())
         self.add_notification()
         self.post('/api/settings', {'desktop_notifications': False})
-        with patch('src.workdesk.cloud_push.webpush') as send:
+        with patch('src.workdesk.hosting.cloud_push.webpush') as send:
             self.push.flush()
             self.post('/api/settings', {'desktop_notifications': True})
             self.push.flush()
@@ -341,7 +341,7 @@ class CloudTests(unittest.TestCase):
         self.add_notification()
         import requests
         response = requests.Response(); response.status_code = 201; response._content = b''
-        with patch('src.workdesk.cloud_push.NoRedirectSession.post', return_value=response) as send:
+        with patch('src.workdesk.hosting.cloud_push.NoRedirectSession.post', return_value=response) as send:
             self.push.flush()
             send.assert_called_once()
             self.assertIsInstance(send.call_args.kwargs['data'], bytes)

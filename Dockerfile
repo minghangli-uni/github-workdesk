@@ -11,4 +11,4 @@ COPY static ./static
 EXPOSE 10000
 # A new mounted disk may be root-owned. The launcher prepares only that directory,
 # then switches to UID/GID 10001 before starting the HTTP server.
-CMD ["python", "-m", "src.workdesk.container_start"]
+CMD ["python", "-m", "src.workdesk.hosting.container_start"]

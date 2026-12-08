@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from src.workdesk import app
-from src.workdesk import view_filters
+from src.workdesk.workspace import view_filters
 
 
 class TestSavedFilters(unittest.TestCase):
