@@ -744,6 +744,15 @@ function bindAIPanelResize() {
   };
 }
 
+function sendAIWithShortcut(event) {
+  // Some input methods use key code 229 for Enter while composing text.
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key !== 'Enter'
+      || !event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+  event.preventDefault();
+  const send = $('ai-send');
+  if (!event.repeat && !send.disabled) send.form.requestSubmit(send);
+}
+
 function bindAIAssistant() {
   bindAIVoice();
   bindAIPanelResize();
@@ -752,6 +761,7 @@ function bindAIAssistant() {
     if (!prompt.value.trim()) aiPanel.dictatedDraft = false;
     resizeAIPrompt();
   });
+  prompt.addEventListener('keydown', sendAIWithShortcut);
   let promptWidth;
   new ResizeObserver(([entry]) => {
     if (entry.contentRect.width === promptWidth) return;
