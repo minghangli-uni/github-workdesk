@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock
 
-from src.workdesk import work_item_links as links
+from src.workdesk.workspace import work_item_links as links
 
 
 class TestWorkItemLinks(unittest.TestCase):

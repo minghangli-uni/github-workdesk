@@ -3,7 +3,7 @@ from unittest import TestCase
 from unittest.mock import patch
 import wave
 
-from src.workdesk.voice_dictation import AIError, ENGINE, status, transcribe
+from src.workdesk.ai.voice_dictation import AIError, ENGINE, status, transcribe
 
 
 QUALITY_MODEL = 'qwen3-asr-1.7b-6bit'
@@ -19,8 +19,8 @@ def recording(channels=1, frames=8000):
 
 
 class TestVoiceDictation(TestCase):
-    @patch('src.workdesk.voice_dictation.HTTPConnection')
-    @patch('src.workdesk.voice_dictation._local_api', return_value=(8978, 'test-token'))
+    @patch('src.workdesk.ai.voice_dictation.HTTPConnection')
+    @patch('src.workdesk.ai.voice_dictation._local_api', return_value=(8978, 'test-token'))
     def test_audio_goes_to_typewhisper_on_loopback_with_the_local_model(self, local_api, connection):
         response = connection.return_value.getresponse.return_value
         response.status = 200
@@ -40,7 +40,7 @@ class TestVoiceDictation(TestCase):
             with self.assertRaisesRegex(AIError, 'selected local model'):
                 transcribe(audio, QUALITY_MODEL)
 
-    @patch('src.workdesk.voice_dictation._request')
+    @patch('src.workdesk.ai.voice_dictation._request')
     def test_invalid_or_too_short_audio_is_never_forwarded(self, request):
         for audio in (b'not a WAV', recording(channels=2), recording(frames=100), recording()[:-20]):
             with self.subTest(length=len(audio)), self.assertRaises(AIError):
@@ -49,12 +49,12 @@ class TestVoiceDictation(TestCase):
             transcribe(recording(), 'unknown-model')
         request.assert_not_called()
 
-    @patch('src.workdesk.voice_dictation._request', return_value={'engine': ENGINE, 'model': COMPACT_MODEL, 'text': ''})
+    @patch('src.workdesk.ai.voice_dictation._request', return_value={'engine': ENGINE, 'model': COMPACT_MODEL, 'text': ''})
     def test_silent_segment_returns_an_empty_transcript(self, request):
         self.assertEqual(transcribe(recording(), COMPACT_MODEL), {'text': ''})
         request.assert_called_once()
 
-    @patch('src.workdesk.voice_dictation._request')
+    @patch('src.workdesk.ai.voice_dictation._request')
     def test_readiness_prefers_the_larger_downloaded_local_qwen_model(self, request):
         compact = {'engine': ENGINE, 'id': COMPACT_MODEL, 'downloaded': False}
         quality = {'engine': ENGINE, 'id': QUALITY_MODEL, 'downloaded': False}

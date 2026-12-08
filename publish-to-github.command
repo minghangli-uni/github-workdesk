@@ -91,23 +91,36 @@ SOURCE_FILES=(
   scripts/generate-app-icons.py
   scripts/generate-workspace-time-zones.py
   src/workdesk/__init__.py
-  src/workdesk/ai_assistant.py
+  src/workdesk/ai/__init__.py
+  src/workdesk/ai/assistant.py
+  src/workdesk/ai/chat_lookup.py
+  src/workdesk/ai/voice_dictation.py
+  src/workdesk/ai/work_report.py
   src/workdesk/app.py
-  src/workdesk/cloud.py
-  src/workdesk/cloud_identity.py
-  src/workdesk/cloud_push.py
-  src/workdesk/container_start.py
-  src/workdesk/contributions.py
-  src/workdesk/local_backups.py
-  src/workdesk/mac_alerts.py
-  src/workdesk/notifications.py
-  src/workdesk/phone_access.py
-  src/workdesk/pr_dependencies.py
-  src/workdesk/pr_readiness.py
-  src/workdesk/sync_diagnostics.py
-  src/workdesk/view_filters.py
-  src/workdesk/voice_dictation.py
-  src/workdesk/work_item_links.py
+  src/workdesk/github/__init__.py
+  src/workdesk/github/contributions.py
+  src/workdesk/github/pr_dependencies.py
+  src/workdesk/github/pr_readiness.py
+  src/workdesk/github/rate_limit.py
+  src/workdesk/github/sync_diagnostics.py
+  src/workdesk/hosting/__init__.py
+  src/workdesk/hosting/cloud.py
+  src/workdesk/hosting/cloud_identity.py
+  src/workdesk/hosting/cloud_push.py
+  src/workdesk/hosting/container_start.py
+  src/workdesk/hosting/phone_access.py
+  src/workdesk/http_safety.py
+  src/workdesk/notifications/__init__.py
+  src/workdesk/notifications/actors.py
+  src/workdesk/notifications/mac_alerts.py
+  src/workdesk/notifications/service.py
+  src/workdesk/workspace/__init__.py
+  src/workdesk/workspace/local_backups.py
+  src/workdesk/workspace/view_filters.py
+  src/workdesk/workspace/work_item_links.py
+  src/workdesk/zulip/__init__.py
+  src/workdesk/zulip/reader.py
+  src/workdesk/zulip/search.py
   start.command
   static/ai-assistant.css
   static/ai-assistant.js
@@ -139,6 +152,7 @@ SOURCE_FILES=(
   static/vendor/markdown-it.min.js
   static/view-filters.js
   static/work-items.js
+  static/zulip.js
   tests/smoke_local.py
   tests/test_ai_assistant.py
   tests/test_ai_assistant_ui.js

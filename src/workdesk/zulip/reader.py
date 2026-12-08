@@ -14,7 +14,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, build_opener
 from uuid import uuid4
 
-from .http_safety import NoRedirects
+from ..http_safety import NoRedirects
 
 
 PAGE_SIZE = 40

@@ -10,10 +10,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 import re
-from . import contributions
-from . import github_rate
+from ..github import contributions
+from ..github import rate_limit as github_rate
 from . import mac_alerts
-from . import notification_actors
+from . import actors as notification_actors
 
 LOGIN_MESSAGE = 'GitHub authentication is missing. Run: gh auth login'
 REPO_PATH = r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'

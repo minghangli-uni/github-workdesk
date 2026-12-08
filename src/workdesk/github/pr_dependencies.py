@@ -3,7 +3,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from . import github_rate
+from . import rate_limit as github_rate
 from .pr_readiness import PR_ID
 
 

@@ -1,7 +1,7 @@
 """Read-only snapshots of GitHub's PR checks, review threads and merge state."""
 import json
 import re
-from . import github_rate
+from . import rate_limit as github_rate
 
 
 BATCH_SIZE = 8

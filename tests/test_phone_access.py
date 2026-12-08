@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from src.workdesk import app
-from src.workdesk import phone_access as phone
+from src.workdesk.hosting import phone_access as phone
 
 CONFIG = {'enabled': True, 'host': 'my-mac.example.ts.net', 'owner': 'owner@example.com'}
 HOST = phone.authority(CONFIG)

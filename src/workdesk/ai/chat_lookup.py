@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 
-from .work_item_links import WORK_LINK, github_url
+from ..workspace.work_item_links import WORK_LINK, github_url
 
 
 LOOKUP_INSTRUCTIONS = (

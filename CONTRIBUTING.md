@@ -10,7 +10,16 @@ Thanks for considering a contribution to GitHub Workdesk.
 
 The core app uses the Python standard library and vanilla JavaScript, with no required build step. Prefer keeping the local install straightforward.
 
-The Python implementation lives in `src/workdesk/`. The root `app.py` and `cloud.py` are launchers for the local and hosted modes. Browser assets live in `static/`, and development utilities live in `scripts/`.
+The Python implementation lives in `src/workdesk/`. The root `app.py` and `cloud.py` launch local and hosted Workdesk. Browser assets live in `static/`, and development utilities live in `scripts/`.
+
+| Package | Owns |
+| --- | --- |
+| `ai/` | Ask AI, activity reports, lookup planning, and dictation |
+| `github/` | Sync, contributions, rate limits, and pull request data |
+| `hosting/` | Hosted Workdesk, authentication, push, and phone access |
+| `notifications/` | GitHub notifications and macOS alerts |
+| `workspace/` | Local backups, work item filters, and links |
+| `zulip/` | Zulip connection, message reader, and search |
 
 ## CI and coverage
 

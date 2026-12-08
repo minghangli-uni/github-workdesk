@@ -9,8 +9,8 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from src.workdesk import app
-from src.workdesk import mac_alerts
-from src.workdesk import notifications as n
+from src.workdesk.notifications.service import mac_alerts
+from src.workdesk.notifications import service as n
 
 
 def thread(identifier='1', updated='2026-11-10T00:00:00Z', **overrides):

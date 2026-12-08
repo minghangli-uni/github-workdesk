@@ -5,5 +5,12 @@
 !src/
 !src/workdesk/
 !src/workdesk/*.py
+!src/workdesk/ai/
+!src/workdesk/github/
+!src/workdesk/hosting/
+!src/workdesk/notifications/
+!src/workdesk/workspace/
+!src/workdesk/zulip/
+!src/workdesk/*/*.py
 !static/
 !static/**

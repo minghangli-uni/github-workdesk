@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
-from src.workdesk import zulip_reader, zulip_search
+from src.workdesk.zulip import reader as zulip_reader, search as zulip_search
 
 
 CONNECTION = {'id':'fixture-connection', 'site':'https://team.example.test',

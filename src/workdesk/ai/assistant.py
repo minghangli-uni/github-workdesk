@@ -19,9 +19,9 @@ from urllib.request import ProxyHandler, Request, build_opener
 import uuid
 
 from . import chat_lookup
-from . import ai_work_report
-from . import zulip_search
-from .http_safety import NoRedirects
+from . import work_report as ai_work_report
+from ..zulip import search as zulip_search
+from ..http_safety import NoRedirects
 
 
 ISSUER = 'https://auth.openai.com'

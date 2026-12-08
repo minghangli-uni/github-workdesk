@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
-from src.workdesk import ai_assistant as ai
+from src.workdesk.ai import assistant as ai
 
 
 class TestAssistant(unittest.TestCase):

@@ -5,7 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from src.workdesk import ai_work_report, app
+from src.workdesk.ai import work_report as ai_work_report
+from src.workdesk import app
 
 
 class TestWorkReport(unittest.TestCase):

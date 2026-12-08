@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock
 
-from src.workdesk import chat_lookup
+from src.workdesk.ai import chat_lookup
 
 
 class TestGitHubLookup(unittest.TestCase):

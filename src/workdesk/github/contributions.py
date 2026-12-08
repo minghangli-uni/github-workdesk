@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 from . import sync_diagnostics
-from . import github_rate
+from . import rate_limit as github_rate
 
 REPO = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/(?!\.{1,2}\Z)[A-Za-z0-9_.-]+\Z')
 EMAIL = re.compile(r'[^\s<>"\\]+@[^\s<>"\\]+\.[^\s<>"\\]+\Z')

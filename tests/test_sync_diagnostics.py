@@ -9,9 +9,9 @@ from email.message import Message
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from src.workdesk import app
-from src.workdesk import contributions as c
-from src.workdesk import github_rate
-from src.workdesk import sync_diagnostics as d
+from src.workdesk.github import contributions as c
+from src.workdesk.github import rate_limit as github_rate
+from src.workdesk.github import sync_diagnostics as d
 from test_contributions import Client, PROFILE
 
 EMAIL_NOTE='Verified email lookup unavailable; co-author matching uses public, noreply and configured emails.'
