@@ -57,6 +57,29 @@ test('a failed AI send restores the original draft for retry', async () => {
   assert.deepEqual(chat.messages, []);
 });
 
+test('Shift+Enter submits the AI composer and leaves Enter and composition keys alone', () => {
+  const submissions = [];
+  const button = {disabled:false, form:{requestSubmit:submitter => submissions.push(submitter)}};
+  const context = vm.createContext({$:() => button});
+  vm.runInContext(assistant, context);
+  const press = (options = {}) => {
+    let prevented = false;
+    context.sendAIWithShortcut({key:'Enter', shiftKey:true, ...options,
+      preventDefault() { prevented = true; }});
+    return prevented;
+  };
+  assert.equal(press({shiftKey:false}), false);
+  assert.equal(press({isComposing:true}), false);
+  assert.equal(press({keyCode:229}), false);
+  assert.equal(press({ctrlKey:true}), false);
+  assert.deepEqual(submissions, []);
+  assert.equal(press(), true);
+  assert.equal(press({repeat:true}), true);
+  button.disabled = true;
+  assert.equal(press(), true);
+  assert.deepEqual(submissions, [button]);
+});
+
 test('dictation context stays with a retried draft and clears before the next message', async () => {
   const sent = [];
   const chat = chatHarness(async (_path, options) => {
