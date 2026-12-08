@@ -63,18 +63,41 @@ class TestZulipSearch(unittest.TestCase):
                 self.assertEqual(report['sender']['id'], expected)
                 self.assertEqual(call.call_count, 1 if sender == 'self' else 2)
 
-    def test_latest_search_requests_one_row_per_variant_and_uses_newest(self):
+    def test_latest_search_prefers_the_literal_topic_to_newer_stemmed_matches(self):
         def get(_connection, _route, params):
             self.assertEqual(params['num_before'], 1)
             self.assertEqual(params['include_anchor'], 'true')
             term = json.loads(params['narrow'])[0]['operand']
-            return {'messages': [message(18 if term == 'checkpoints' else 17)], 'found_oldest': False}
+            rows = [message(17, text='Discussing the reclassification.')] if term == '"reclassification"' else [
+                message(18, text='Data Classification service outage.')]
+            return {'messages': rows, 'found_oldest': False}
 
-        with patch.object(zulip_reader, 'get_json', side_effect=get):
+        with patch.object(zulip_reader, 'get_json', side_effect=get) as get:
             report = zulip_search.search(self.reader, CONNECTION['id'],
-                                         {'queries': ['restart', 'checkpoints'], 'limit': 1})
-        self.assertEqual([item['id'] for item in report['matches']], [18])
+                                         {'queries': ['reclassification', 'data classification'], 'limit': 1})
+        get.assert_called_once()
+        self.assertEqual([item['id'] for item in report['matches']], [17])
+        self.assertEqual(report['requested_limit'], 1)
         self.assertFalse(report['partial'])
+
+    def test_latest_search_checks_several_candidates_when_literal_search_is_empty(self):
+        with patch.object(zulip_reader, 'get_json', side_effect=[
+            {'messages': [], 'found_oldest': True},
+            {'messages': [message(17), message(18)], 'found_oldest': False},
+        ]) as get:
+            report = zulip_search.search(self.reader, CONNECTION['id'], {'queries': ['restart'], 'limit': 1})
+        self.assertEqual([json.loads(call.args[2]['narrow'])[0]['operand'] for call in get.call_args_list],
+                         ['"restart"', 'restart'])
+        self.assertEqual([call.args[2]['num_before'] for call in get.call_args_list], [1, 6])
+        self.assertEqual([item['id'] for item in report['matches']], [18, 17])
+        self.assertTrue(report['partial'])
+        self.assertEqual(report['requested_limit'], 1)
+
+        answer, sources = zulip_search.answer_and_sources(json.dumps({
+            'answer': 'No relevant results.', 'relevant': False, 'source_ids': [18], 'quote_ids': [17],
+        }), report)
+        self.assertEqual(answer, 'No relevant results.')
+        self.assertEqual(sources, [])
 
     def test_timed_out_search_retries_with_one_result_and_reports_coverage(self):
         timeout = zulip_reader.ZulipError(zulip_reader.TIMEOUT_MESSAGE, 504)

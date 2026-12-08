@@ -29,8 +29,9 @@ PLAN_INSTRUCTIONS = (
     'Optional scope values are personal, direct, channels and public. Default to personal. '
     'Optional channel and topic filter the search to named places. Optional start and end are inclusive ISO dates. '
     'Set limit to 1 when the user asks for the latest or most recent message; use the requested count for the newest '
-    'few messages (up to 18). Omit limit for other searches. For a latest lookup with a distinctive term, '
-    'search that term and avoid broad alternatives that could surface unrelated recent messages. '
+    'few messages (up to 18). Omit limit for other searches. Put the most specific wording in queries[0], using '
+    'the user\'s original term or phrase when it is clear. For a latest lookup this term is tried as a literal search '
+    'first. Keep any alternative queries specific to the same subject. '
     'Use mode "quote" when exact wording is requested, "explain" for a statement needing context, '
     'and "search" for searches, reports or summaries. Leave queries empty only for a search with other specific filters. '
     'Use the other tools for GitHub questions. Answer general questions normally.'
@@ -41,6 +42,9 @@ ANSWER_INSTRUCTIONS = (
     'Answer in the user\'s language. Distinguish what the messages establish from your interpretation. '
     'If a person could not be identified, ask for a name or offer to search without a sender. '
     'For ambiguous names, present the supplied candidates so the user can choose. '
+    'For a latest lookup, identify the newest messages that actually address the subject, up to requested_limit. '
+    'Exclude superficial matches even if they are newer. If none are relevant, return "relevant":false and empty '
+    'source_ids and quote_ids. Do not show unrelated messages as examples or cite them. '
     'Mention partial coverage. If the lookup was incomplete, explain the supplied detail, distinguishing a slow '
     'message search from a sign-in or connection failure. Only say there were no matches when the search completed. '
     'Use only supplied message IDs for sources. Select the strongest matches, and use nearby context '
@@ -59,6 +63,7 @@ ANSWER_INSTRUCTIONS = (
 MAX_CONTEXT = 40_000
 MAX_MATCHES = 18
 RESULTS_PER_QUERY = 24
+LATEST_FALLBACK_CANDIDATES = 6
 
 
 def plan_text(value, limit):
@@ -178,7 +183,20 @@ def search(reader, connection_id, plan, timezone=''):
             person = candidates[0]
         if person:
             narrow.append({'operator': 'sender', 'operand': str(person['id'])})
-        report = matching_messages(connection, terms, narrow, person, start, end, mode, zone, limit)
+        literal = None
+        if limit is not None and terms:
+            # Zulip quotes suppress stemming and other word variants for this search term.
+            first = terms[0]
+            exact = first if '"' in first else f'"{first}"'
+            literal = matching_messages(connection, [exact], narrow, person, start, end, mode, zone, limit)
+        if literal and literal['status'] != 'no matches':
+            report = literal
+        else:
+            candidates = max(limit, LATEST_FALLBACK_CANDIDATES) if limit is not None and terms else None
+            report = matching_messages(connection, terms, narrow, person, start, end, mode, zone, limit,
+                                       candidate_limit=candidates)
+        if limit is not None:
+            report['requested_limit'] = limit
         reader.check_connection(connection_id)
         return report
     except zulip.ZulipError as error:
@@ -187,7 +205,7 @@ def search(reader, connection_id, plan, timezone=''):
         return {'status': 'connection unavailable', 'matches': []}
 
 
-def matching_messages(connection, terms, narrow, sender, start, end, mode, zone, limit):
+def matching_messages(connection, terms, narrow, sender, start, end, mode, zone, limit, *, candidate_limit=None):
     last_date = None
     if end:
         last_date = datetime.combine(end + timedelta(days=1), datetime.min.time(), tzinfo=zone).astimezone().isoformat()
@@ -204,7 +222,7 @@ def matching_messages(connection, terms, narrow, sender, start, end, mode, zone,
                         raise
             return zulip.fetch_messages(connection, filters, before=unanchored_count, include=True)
 
-        count = limit or RESULTS_PER_QUERY
+        count = candidate_limit or limit or RESULTS_PER_QUERY
         try:
             messages, page = get_page(count, RESULTS_PER_QUERY if last_date else count)
             return messages, page, False
@@ -226,7 +244,8 @@ def matching_messages(connection, terms, narrow, sender, start, end, mode, zone,
                 errors.append(str(error))
                 continue
             reduced |= smaller_page
-            partial |= bool(page.get('history_limited') or (limit is None and page.get('found_oldest') is False))
+            partial |= bool(page.get('history_limited') or (
+                (limit is None or candidate_limit is not None) and page.get('found_oldest') is False))
             for rank, item in enumerate(reversed(messages)):
                 if (sender and item.get('sender_id') != sender['id']) or not within_dates(item, start, end, zone):
                     continue
@@ -237,7 +256,7 @@ def matching_messages(connection, terms, narrow, sender, start, end, mode, zone,
                 frequency[key] += 1
                 ranks[key] = min(ranks.get(key, rank), rank)
     if limit is not None:
-        ordered = sorted(hits, reverse=True)[:limit]
+        ordered = sorted(hits, reverse=True)[:candidate_limit or limit]
     else:
         ordered = sorted(hits, key=lambda key: (-frequency[key], ranks[key], -key))
     result = {'status': 'matches' if ordered else 'no matches',
@@ -285,7 +304,8 @@ def matching_messages(connection, terms, narrow, sender, start, end, mode, zone,
 def answer_and_sources(answer, result):
     parsed = chat_lookup.read_json_object(answer, limit=32_000)
     reply = parsed.get('answer') if parsed else answer
-    hits = {item['id']: item for item in result.get('context', []) + result['matches']}
+    relevant = not parsed or parsed.get('relevant') is not False
+    hits = {item['id']: item for item in result.get('context', []) + result['matches']} if relevant else {}
 
     def selected(values):
         if not isinstance(values, list):
@@ -319,7 +339,8 @@ def answer_and_sources(answer, result):
 
     quote_ids = selected(parsed.get('quote_ids')) if parsed else []
     sources = list(dict.fromkeys([*inline_ids, *selected(parsed.get('source_ids') if parsed else None)]))
-    sources = sources or [item['id'] for item in result['matches'][:4]]
+    if not sources and relevant and (not parsed or ('source_ids' not in parsed and not parsed.get('points'))):
+        sources = [item['id'] for item in result['matches'][:4]]
     references = []
     for id_ in dict.fromkeys([*quote_ids, *sources]):
         item = hits[id_]
