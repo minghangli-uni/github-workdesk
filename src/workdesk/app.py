@@ -46,6 +46,7 @@ from . import phone_access
 from . import view_filters
 from . import work_item_links
 from . import zulip_reader
+from . import zulip_search
 
 APP_NAME = 'GitHub Workdesk'
 ROOT = Path(__file__).resolve().parents[2]
@@ -1492,7 +1493,7 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
                 return self.send_json(ZULIP.settings())
             if post:
                 action = {'/api/zulip/connect': ZULIP.connect, '/api/zulip/disconnect': ZULIP.disconnect,
-                          '/api/zulip/messages': ZULIP.messages}.get(path)
+                          '/api/zulip/messages': ZULIP.messages, '/api/zulip/message': ZULIP.message}.get(path)
                 if action:
                     try:
                         payload = self.read_payload()
@@ -1575,7 +1576,13 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
             if 'work_item' in payload:
                 return self.send_json(AI.chat(payload, save_daily_work_from_chat))
             if 'chat_id' in payload:
-                return self.send_json(AI.chat(payload, lookup=lookup_public_github, work_report=build_ai_work_report))
+                def search_zulip(plan):
+                    with closing(db_conn()) as con:
+                        zone = get_settings(con).get('workspace_timezone', '')
+                    return zulip_search.search(ZULIP, payload.get('zulip_connection'), plan, zone)
+
+                return self.send_json(AI.chat(payload, lookup=lookup_public_github, work_report=build_ai_work_report,
+                                              zulip_lookup=search_zulip))
             return self.send_json(AI.chat(payload))
         return self.send_json({'error': 'Not found'}, 404)
 

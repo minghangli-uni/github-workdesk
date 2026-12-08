@@ -5,7 +5,7 @@ const aiProviders = {
 };
 const aiPanel = {
   settings:null, messages:[], chat:null, historyOpen:false, historyLoad:0, models:[], sending:false, configuring:false,
-  loading:false, setup:false, initializedRange:false, extractWorkItems:false, dictatedDraft:false, poll:null,
+  loading:false, setup:false, initializedRange:false, extractWorkItems:false, dictatedDraft:false, zulipConnection:null, poll:null,
 };
 const aiStarters = {
   daily: {sources:['daily'], prompt:'Summarize my Daily Work in this date range. Group completed work, work in progress, and reviews, with links.'},
@@ -303,27 +303,224 @@ async function disconnectAI() {
   }
 }
 
-function appendAIMessage(role, text, scroll = true) {
+function showAIZulipNote() {
+  $('ai-zulip-note').hidden = !$('ai-zulip-search').checked;
+}
+
+function setAIZulipConnection(connection) {
+  if (aiPanel.zulipConnection !== connection) {
+    $('ai-zulip-search').checked = false;
+    showAIZulipNote();
+  }
+  aiPanel.zulipConnection = connection;
+  $('ai-zulip-option').hidden = !connection || aiPanel.extractWorkItems;
+}
+
+function aiTextButton(label) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'ai-text-button';
+  button.textContent = label;
+  return button;
+}
+
+function aiMarkdownView(content, text, {always = false, raw = false, button, zulipSources = []} = {}) {
+  const markdown = aiMessageMarkdown(text);
+  const render = () => {
+    content.classList.toggle('ai-markdown', !!markdown && !raw);
+    content.classList.toggle('ai-raw-markdown', raw);
+    if (markdown && !raw) {
+      content.innerHTML = markdown.html;
+      if (zulipSources.length) labelAIInlineZulipLinks(content, zulipSources);
+    } else content.textContent = text;
+  };
+  render();
+  if (!always && !markdown?.switchable) return null;
+
+  const toggle = button || aiTextButton('');
+  const updateLabel = () => toggle.textContent = raw ? 'View Rendered Markdown' : 'View Raw Markdown';
+  updateLabel();
+  toggle.onclick = () => {
+    raw = !raw;
+    render();
+    updateLabel();
+  };
+  return toggle;
+}
+
+function aiZulipSourceBody(item, source, site) {
+  const body = document.createElement('div');
+  body.className = 'ai-zulip-source-body';
+  const actions = document.createElement('div');
+  actions.className = 'ai-message-actions';
+  const status = document.createElement('div');
+  status.setAttribute('role', 'status');
+  let original = source.quote;
+  let pending;
+
+  async function readSource() {
+    if (typeof original === 'string') return original;
+    if (!aiPanel.zulipConnection) throw new Error('Connect Zulip in Settings to view this message.');
+    pending ??= zulipPost('message', {connection:aiPanel.zulipConnection, site, id:source.id})
+      .then(({content}) => (original = content))
+      .finally(() => { pending = null; });
+    return pending;
+  }
+
+  const toggle = aiTextButton('View Raw Markdown');
+  if (typeof original === 'string') {
+    aiMarkdownView(body, original, {always:true, button:toggle});
+  } else {
+    toggle.onclick = async () => {
+      toggle.disabled = true;
+      status.textContent = 'Loading Zulip message…';
+      try {
+        const text = await readSource();
+        aiMarkdownView(body, text, {always:true, raw:true, button:toggle});
+        status.textContent = '';
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        toggle.disabled = false;
+      }
+    };
+  }
+
+  const copy = aiTextButton('Copy Zulip message');
+  copy.onclick = async () => {
+    copy.disabled = true;
+    status.textContent = '';
+    try {
+      const text = await readSource();
+      try {
+        await navigator.clipboard.writeText(text);
+        status.textContent = 'Zulip message copied.';
+      } catch (_) {
+        aiMarkdownView(body, text, {always:true, raw:true, button:toggle});
+        status.textContent = 'Clipboard unavailable. You can select and copy the message.';
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      copy.disabled = false;
+    }
+  };
+  actions.append(toggle, copy);
+  item.append(body, actions, status);
+}
+
+function aiZulipSourceURL(value) {
+  let url;
+  try { url = new URL(value); } catch (_) { return null; }
+  if (url.protocol !== 'https:' || url.username || url.password || !url.hash.startsWith('#narrow/')) return null;
+  return url;
+}
+
+function labelAIZulipLink(link, source, url) {
+  const author = document.createElement('span');
+  author.className = 'ai-zulip-author';
+  author.textContent = source.sender || 'Unknown sender';
+  const location = document.createElement('span');
+  location.className = 'ai-zulip-location';
+  const channel = url.hash.startsWith('#narrow/channel/') && source.conversation ?
+    '#' + source.conversation : source.conversation;
+  location.textContent = [channel, source.topic].filter(Boolean).join(' › ') || 'Zulip message';
+  link.classList.add('ai-zulip-link');
+  link.title = 'Open message in Zulip';
+  link.replaceChildren(author, ' · ', location);
+}
+
+function createAIZulipLink(source, url) {
+  const link = document.createElement('a');
+  link.href = url.href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  labelAIZulipLink(link, source, url);
+  return link;
+}
+
+function aiZulipWords(text) {
+  return ' ' + ((text || '').normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) || []).join(' ') + ' ';
+}
+
+function labelAIInlineZulipLinks(content, sources) {
+  const trustedLinks = new Map();
+  for (const source of sources) {
+    const url = aiZulipSourceURL(source.url);
+    if (url) trustedLinks.set(url.href, {source, url});
+  }
+  const linkedPoints = new Set();
+  for (const link of content.querySelectorAll('a')) {
+    const match = trustedLinks.get(link.href);
+    if (match) {
+      labelAIZulipLink(link, match.source, match.url);
+      linkedPoints.add(link.closest('li'));
+    }
+  }
+  // Older replies can contain the sender and topic but have no inline source links.
+  for (const point of content.querySelectorAll('li')) {
+    if (linkedPoints.has(point)) continue;
+    const ownText = [...point.childNodes].filter(node => !['UL', 'OL'].includes(node.nodeName))
+      .map(node => node.textContent).join(' ');
+    const words = aiZulipWords(ownText);
+    const mentions = value => {
+      const label = aiZulipWords(value);
+      return label.trim() && words.includes(label);
+    };
+    const authors = [...trustedLinks.values()].filter(({source}) => mentions(source.sender));
+    if (!authors.length) continue;
+    const byTopic = authors.filter(({source}) => mentions(source.topic));
+    const byChannel = authors.filter(({source}) => mentions(source.conversation));
+    const matches = byTopic.length ? byTopic : byChannel.length ? byChannel : authors;
+    const citations = document.createElement('span');
+    citations.className = 'ai-zulip-point-sources';
+    if (matches.length > 1) citations.append('Related Zulip messages ');
+    for (const {source, url} of matches) citations.append(createAIZulipLink(source, url));
+    point.insertBefore(citations, point.querySelector(':scope > ul, :scope > ol'));
+  }
+}
+
+function aiZulipReferences(sources, expand = false) {
+  const details = document.createElement('details');
+  details.className = 'ai-zulip-references';
+  details.open = expand || sources.some(source => typeof source.quote === 'string');
+  const summary = document.createElement('summary');
+  summary.textContent = 'Zulip sources';
+  details.append(summary);
+  for (const source of sources) {
+    const url = aiZulipSourceURL(source.url);
+    if (!url) continue;
+    const item = document.createElement('div');
+    item.className = 'ai-zulip-reference';
+    const meta = document.createElement('div');
+    meta.className = 'ai-zulip-reference-meta';
+    meta.append(createAIZulipLink(source, url));
+    const sent = new Date(source.timestamp * 1000);
+    if (source.timestamp && Number.isFinite(sent.getTime())) {
+      const time = document.createElement('time');
+      time.dateTime = sent.toISOString();
+      time.textContent = formatTime(sent.getTime());
+      meta.append(time);
+    }
+    item.append(meta);
+    aiZulipSourceBody(item, source, url.origin);
+    details.append(item);
+  }
+  return details;
+}
+
+function appendAIMessage(role, text, scroll = true, zulipSources = []) {
   const message = document.createElement('article');
   message.className = 'ai-message ai-' + role;
   const label = document.createElement('span');
   label.className = 'ai-message-label';
   label.textContent = role === 'user' ? 'You' : 'Assistant';
-  const markdown = aiMessageMarkdown(text);
   const content = document.createElement('div');
   content.className = 'ai-message-content';
-  const showContent = raw => {
-    content.classList.toggle('ai-markdown', !!markdown && !raw);
-    if (markdown && !raw) content.innerHTML = markdown.html;
-    else content.textContent = text;
-  };
-  showContent(false);
+  const toggle = aiMarkdownView(content, text, {always:role === 'user', zulipSources});
   const actions = document.createElement('div');
   actions.className = 'ai-message-actions';
-  const copy = document.createElement('button');
-  copy.type = 'button';
-  copy.textContent = role === 'user' ? 'Copy request' : 'Copy response';
-  copy.className = 'ai-text-button';
+  const copy = aiTextButton(role === 'user' ? 'Copy request' : 'Copy response');
   copy.onclick = async () => {
     try {
       await navigator.clipboard.writeText(text);
@@ -333,20 +530,9 @@ function appendAIMessage(role, text, scroll = true) {
     }
   };
   actions.append(copy);
-  if (markdown?.switchable) {
-    let raw = false;
-    const toggle = document.createElement('button');
-    toggle.type = 'button';
-    toggle.className = 'ai-text-button';
-    toggle.textContent = 'View raw Markdown';
-    toggle.onclick = () => {
-      raw = !raw;
-      showContent(raw);
-      toggle.textContent = raw ? 'View rendered Markdown' : 'View raw Markdown';
-    };
-    actions.append(toggle);
-  }
+  if (toggle) actions.append(toggle);
   message.append(label, content, actions);
+  if (zulipSources.length) message.append(aiZulipReferences(zulipSources, !content.querySelector('.ai-zulip-link')));
   $('ai-welcome').hidden = true;
   $('ai-messages').append(message);
   if (scroll) {
@@ -358,8 +544,9 @@ function appendAIMessage(role, text, scroll = true) {
 
 function aiRecentMessages(prompt) {
   const current = {role:'user', content:prompt};
-  const history = aiPanel.messages.slice(-20).map(item => item.role === 'assistant'
-    ? {...item, content:item.content.slice(0, 12_000)} : item);
+  const history = aiPanel.messages.slice(-20).map(({role, content}) => ({
+    role, content:role === 'assistant' ? content.slice(0, 12_000) : content,
+  }));
   while (history.length && history.reduce((length, item) => length + item.content.length, prompt.length) > 18_000) {
     history.splice(0, 2);
   }
@@ -386,7 +573,9 @@ function showAIChat(chat) {
   aiPanel.messages = chat?.messages || [];
   $('ai-messages').replaceChildren();
   $('ai-welcome').hidden = !!aiPanel.messages.length;
-  for (const {role, content} of aiPanel.messages) appendAIMessage(role, content, false);
+  $('ai-zulip-search').checked = false;
+  showAIZulipNote();
+  for (const {role, content, zulip_sources} of aiPanel.messages) appendAIMessage(role, content, false, zulip_sources);
   const transcript = $('ai-transcript');
   transcript.scrollTop = transcript.scrollHeight;
   aiStatus('ai-chat-status', canContinueAIChat() ? '' : 'This chat uses another AI connection. Start a new chat to use the active connection.');
@@ -459,6 +648,7 @@ async function openAIChat(id) {
 
 function setAIWorkItemMode(active) {
   aiPanel.extractWorkItems = active;
+  setAIZulipConnection(aiPanel.zulipConnection);
   const owner = $('ai-work-item-owner');
   if (active && !owner.value) owner.value = state.data.contributions?.username || '';
   $('ai-work-item-options').hidden = !active;
@@ -606,6 +796,18 @@ function aiDailyWorkEntry(action) {
   return {title:action.title, date, timestamp:dateTimeInWorkspace(date + 'T' + from, zone)};
 }
 
+function offerAIZulipSearch() {
+  aiStatus('ai-chat-status', 'Search Zulip is off. Searching sends matching messages to your selected model.');
+  const search = aiTextButton('Search Zulip and retry');
+  search.onclick = () => {
+    if (!aiPanel.zulipConnection || aiPanel.extractWorkItems) return;
+    $('ai-zulip-search').checked = true;
+    showAIZulipNote();
+    $('ai-compose').requestSubmit($('ai-send'));
+  };
+  $('ai-chat-status').append(' ', search);
+}
+
 async function sendAIMessage(event) {
   event.preventDefault();
   const draft = $('ai-prompt').value;
@@ -621,7 +823,8 @@ async function sendAIMessage(event) {
   }
   const extracting = aiPanel.extractWorkItems;
   const dictated = aiPanel.dictatedDraft;
-  const workAction = extracting ? null : aiDailyWorkIntent(prompt);
+  const searchZulip = !extracting && aiPanel.zulipConnection && $('ai-zulip-search').checked;
+  const workAction = extracting || searchZulip ? null : aiDailyWorkIntent(prompt);
   if (!aiPanel.settings || (!workAction && !aiReady())) {
     showAISetup(true);
     return;
@@ -638,7 +841,7 @@ async function sendAIMessage(event) {
   const messages = extracting ? [aiWorkItemRequest(owner)] : aiRecentMessages(prompt);
   aiPanel.sending = true;
   showAIVoice('');
-  const controls = ['ai-send','ai-prompt','ai-new','ai-connections','ai-work-item-toggle','ai-work-item-owner'];
+  const controls = ['ai-send','ai-prompt','ai-new','ai-connections','ai-work-item-toggle','ai-work-item-owner','ai-zulip-search'];
   for (const id of controls) $(id).disabled = true;
   $('ai-context').open = false;
   aiStatus('ai-chat-status', 'Preparing your message…');
@@ -648,6 +851,8 @@ async function sendAIMessage(event) {
     const savedChat = extracting ? {} : {chat_id: aiPanel.chat?.id ?? null, revision:aiPanel.messages.length};
     const payload = {provider, connection, messages, ...savedChat};
     if (dictated) payload.dictated = true;
+    if (!extracting && aiPanel.zulipConnection) payload.zulip_connection = aiPanel.zulipConnection;
+    if (searchZulip) payload.search_zulip = true;
     if (workAction) {
       payload.work_item = aiDailyWorkEntry(workAction);
       aiStatus('ai-chat-status', 'Checking GitHub and saving to Daily Work…');
@@ -656,13 +861,20 @@ async function sendAIMessage(event) {
       aiStatus('ai-chat-status', 'Waiting for ' + aiProviders[provider] + '…');
     }
     const reply = await aiPost('chat', payload);
+    if (reply.zulip_required) {
+      sent.remove();
+      $('ai-welcome').hidden = !!$('ai-messages').childElementCount;
+      setAIPrompt(draft, dictated);
+      offerAIZulipSearch();
+      return;
+    }
     if (extracting) {
       appendAIWorkItems(parseAIWorkItems(reply.reply, prompt, owner), owner);
       setAIWorkItemMode(false);
     } else {
-      appendAIMessage('assistant', reply.reply);
+      appendAIMessage('assistant', reply.reply, true, reply.zulip_sources);
       aiPanel.chat = {id:reply.chat_id, provider, connection};
-      aiPanel.messages.push({role:'user', content:prompt}, {role:'assistant', content:reply.reply});
+      aiPanel.messages.push({role:'user', content:prompt}, {role:'assistant', content:reply.reply, zulip_sources:reply.zulip_sources});
       if (workAction) {
         dailyView.key = '';
         renderDailyWork();
@@ -797,6 +1009,7 @@ function bindAIAssistant() {
     (aiPanel.extractWorkItems ? $('ai-work-item-owner') : $('ai-prompt')).focus();
   };
   $('ai-context-options').onchange = renderAISources;
+  $('ai-zulip-search').onchange = showAIZulipNote;
   $('ai-new').onclick = startAIChat;
   $('ai-chat').addEventListener('keydown', selectAIChatText);
   $('ai-panel').querySelectorAll('[data-ai-starter]').forEach(button => {

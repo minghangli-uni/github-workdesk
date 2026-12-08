@@ -81,6 +81,12 @@ API keys, ChatGPT credentials and saved chats live in a separate owner-only SQLi
 
 Workdesk reads one organization at a time using your existing account permissions. Zulip controls which messages and how much history are available. Workdesk loads messages on demand, and viewing them leaves their read status in Zulip as it was. **Disconnect** removes the saved key from this Workdesk.
 
+**Render Markdown** in the Zulip message list is on by default. Clear it to see the original message text.
+
+Once connected, turn on **Search Zulip** in Ask AI when you want to search your organization's chats. The switch starts off in new and reopened chats. If you ask to look up chat messages while it is off, choose **Search Zulip and retry** to search with the same question. Ask in English or Chinese, name a sender or describe the discussion without one, and ask for a summary, interpretation or exact quote. Workdesk checks a named sender against the directory and asks when the identity is unclear. Citations beside answers and links under **Zulip sources** show the sender and conversation. Click one to open the exact message in Zulip. Use **View Raw Markdown** below any request or source to see the exact text, and **Copy Zulip message** to copy the source text, including Markdown syntax.
+
+With **Search Zulip** enabled, all results from that bounded lookup go to the selected model, including private messages that match. Quotes displayed in a reply are saved in the local chat history. The Zulip API key stays in Workdesk.
+
 ## My contributions
 
 Open **My contributions** after **Sync GitHub**. **Active** shows open PRs you helped with; **History** contains merged/closed PRs and standalone commits. Filter by repository, role, PR status or your contribution date; sort by the latest PR activity or your own latest contribution. Discussion-only participation is optional. A review request alone does not count as a submitted review. Verified roles also appear on matching PR rows in the main work table. Contribution-only PRs remain in My contributions. Choosing Merged or Closed without merge switches the contributions view to History; choosing Open or Draft switches to Active.

@@ -168,7 +168,12 @@
           <div id="notifications-list"></div>
         </section>
         <section id="zulip-panel" class="panel hidden" aria-labelledby="zulip-title">
-          <div class="panel-title-row"><h2 id="zulip-title">Message history</h2><button id="zulip-open-settings" type="button" class="button button-quiet">Zulip settings</button></div>
+          <div class="panel-title-row"><h2 id="zulip-title">Message history</h2>
+            <div class="button-row">
+              <label class="zulip-markdown-toggle hidden" id="zulip-markdown-option"><input id="zulip-render-markdown" type="checkbox" checked> Render Markdown</label>
+              <button id="zulip-open-settings" type="button" class="button button-quiet">Zulip settings</button>
+            </div>
+          </div>
           <form id="zulip-search-form" class="contribution-filters zulip-controls hidden">
             <label>Search messages<input id="zulip-search" type="search" maxlength="250" placeholder="Keywords" autocomplete="off"></label>
             <label>Messages<select id="zulip-scope">
@@ -333,6 +338,10 @@
             <p class="ai-note">Ask AI can look up public GitHub activity for work reports. To share other saved records, select Extra context.</p>
             <p class="ai-note">GitHub lookups send search terms to GitHub. Your AI provider receives public matches and your verified GitHub username for personal lookups.</p>
           </details>
+          <div id="ai-zulip-option" class="ai-zulip-option" hidden>
+            <label><input id="ai-zulip-search" type="checkbox" aria-describedby="ai-zulip-note"> Search Zulip</label>
+            <p id="ai-zulip-note" class="ai-note" hidden>Matching Zulip messages are sent to your selected model. Source links and displayed quotes are saved with this chat.</p>
+          </div>
           <div id="ai-work-item-options" class="ai-work-item-options" hidden>
             <label for="ai-work-item-owner">GitHub handle in the notes</label>
             <input id="ai-work-item-owner" type="text" maxlength="40" autocomplete="off" spellcheck="false" placeholder="e.g. @your-handle">

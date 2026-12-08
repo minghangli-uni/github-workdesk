@@ -10,7 +10,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 from src.workdesk import app, zulip_reader
 
@@ -64,7 +64,7 @@ class TestZulipReader(unittest.TestCase):
         self.assertEqual([m['id'] for m in first['messages']], [21, 17])
         self.assertEqual(first['messages'][0]['conversation'], 'Example Peer')
         self.assertEqual(first['messages'][0]['content'], '<b>literal</b>')
-        self.assertEqual(first['messages'][0]['url'], 'https://team.example.test/#narrow/id/21')
+        self.assertEqual(first['messages'][0]['url'], 'https://team.example.test/#narrow/dm/8/near/21')
         self.assertEqual([m['id'] for m in next_page['messages']], [8])
         self.assertIsNone(next_page['next_before'])
         self.assertTrue(next_page['history_limited'])
@@ -75,6 +75,15 @@ class TestZulipReader(unittest.TestCase):
         self.assertEqual(json.loads(query['narrow']), [
             {'operator': 'is', 'operand': 'private'}, {'operator': 'search', 'operand': 'release plan'},
         ])
+
+    def test_timeout_has_a_distinct_error_from_a_connection_failure(self):
+        with patch.object(zulip_reader, 'build_opener') as opener:
+            for cause in (TimeoutError(), URLError(TimeoutError()), HTTPError(LOGIN['site'], 504, '', {}, io.BytesIO())):
+                with self.subTest(cause=type(cause).__name__), self.assertRaises(zulip_reader.ZulipError) as error:
+                    opener.return_value.open.side_effect = cause
+                    zulip_reader.get_json(LOGIN, 'messages', {'anchor': 'newest'})
+                self.assertEqual(error.exception.status, 504)
+                self.assertEqual(str(error.exception), zulip_reader.TIMEOUT_MESSAGE)
 
     def test_failed_verification_leaves_no_saved_key(self):
         with patch.object(zulip_reader, 'build_opener') as opener:
@@ -124,6 +133,19 @@ class TestZulipReader(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertNotIn(LOGIN['key'].encode(), connected)
             self.assertEqual(request('GET', '/api/zulip/settings', {'Sec-Fetch-Site': 'cross-site'})[0], 403)
+            source = {'connection': json.loads(connected)['connection']['id'],
+                      'site': LOGIN['site'].rstrip('/'), 'id': 21}
+            upstream.reset_mock()
+            self.assertEqual(request('POST', '/api/zulip/message', {'Origin': 'https://elsewhere.example'}, source)[0], 403)
+            self.assertEqual(request('POST', '/api/zulip/message', origin, {**source, 'site': 'https://other.example.test'})[0], 409)
+            upstream.assert_not_called()
+            original = ' **Unchanged**\nSecond line  '
+            upstream.return_value = {'message': {'id': 21, 'content': original}}
+            status, body = request('POST', '/api/zulip/message', origin, source)
+            self.assertEqual((status, json.loads(body)), (200, {'content': original}))
+            self.assertEqual(upstream.call_args.args[1:], ('messages/21', {'apply_markdown': 'false'}))
+            upstream.return_value = {'message': {'id': 22, 'content': 'Unrelated'}}
+            self.assertEqual(request('POST', '/api/zulip/message', origin, source)[0], 502)
             for path in ('/api/dashboard', '/api/export', '/api/backup'):
                 response_status, data = request('GET', path)
                 self.assertEqual(response_status, 200)

@@ -85,6 +85,21 @@ body:has(.toast-stack:not(:empty)) #ai-panel {
   font-size:13px; line-height:1.65; white-space:pre-wrap; overflow-wrap:anywhere }
 .ai-user .ai-message-content { background:var(--surface2) }
 .ai-message-actions { display:flex; flex-wrap:wrap; gap:2px 12px }
+.ai-zulip-option { margin:5px 0 9px; font-size:12px; color:var(--sub) }
+.ai-zulip-option label { display:flex; align-items:center; gap:7px }
+.ai-zulip-option input { width:auto; margin:0; accent-color:var(--accent) }
+.ai-zulip-references { margin:3px 0 0; font-size:12px; color:var(--sub) }
+.ai-zulip-references summary { cursor:pointer; font-weight:650 }
+.ai-zulip-reference { margin-top:7px; overflow-wrap:anywhere }
+.ai-zulip-reference-meta { display:flex; flex-wrap:wrap; column-gap:10px; align-items:baseline }
+.ai-zulip-author { color:var(--accent2); font-weight:650 }
+.ai-zulip-location { color:var(--accent) }
+.ai-zulip-link, .ai-markdown .ai-zulip-link { color:var(--sub); text-decoration:underline; text-underline-offset:2px }
+.ai-zulip-point-sources { display:flex; flex-wrap:wrap; gap:2px 10px; margin-top:3px; font-size:12px; color:var(--sub) }
+.ai-zulip-source-body { margin:5px 0; padding:8px; border:1px solid var(--border); border-radius:6px;
+  background:var(--surface2); color:var(--text); white-space:pre-wrap }
+.ai-zulip-source-body:empty { display:none }
+.ai-raw-markdown { font-family:ui-monospace, monospace }
 .ai-markdown { white-space:normal; overflow-x:auto }
 .ai-markdown > :first-child { margin-top:0 }
 .ai-markdown > :last-child { margin-bottom:0 }

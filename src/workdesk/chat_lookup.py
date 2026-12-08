@@ -52,17 +52,26 @@ KEYWORDS = re.compile(r'[\w\s."+%-]{1,110}')
 PERSONAL_LOOKUPS = ('review', 'mentions', 'review_and_mentions', 'identity')
 
 
-def read_request(answer):
-    if not isinstance(answer, str) or not answer.strip():
+def read_json_object(answer, limit=2000):
+    if not isinstance(answer, str) or len(answer) > limit + 32:
         return None
-    raw = re.sub(r'\A```(?:json)?\s*|\s*```\Z', '', answer.strip(), flags=re.I)
-    if not raw.startswith('{') or len(raw) > 2000:
+    raw = answer.strip()
+    if raw.startswith('```') and raw.endswith('```'):
+        raw = raw[3:-3].strip()
+        if raw[:4].lower() == 'json':
+            raw = raw[4:].lstrip()
+    if not raw.startswith('{') or len(raw) > limit:
         return None
     try:
-        plan = json.loads(raw)
-    except ValueError:
+        value = json.loads(raw)
+    except (ValueError, RecursionError):
         return None
-    return plan if isinstance(plan, dict) and plan.get('lookup') in ('github', 'workdesk') else None
+    return value if isinstance(value, dict) else None
+
+
+def read_request(answer):
+    plan = read_json_object(answer)
+    return plan if plan and plan.get('lookup') in ('github', 'workdesk', 'zulip') else None
 
 
 def valid(value, pattern):

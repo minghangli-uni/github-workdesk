@@ -15,11 +15,13 @@ import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.request import ProxyHandler, Request, build_opener
 import uuid
 
 from . import chat_lookup
 from . import ai_work_report
+from . import zulip_search
+from .http_safety import NoRedirects
 
 
 ISSUER = 'https://auth.openai.com'
@@ -44,11 +46,6 @@ class AIError(ValueError):
     def __init__(self, message, status=400):
         super().__init__(message)
         self.status = status
-
-
-class NoRedirects(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 def upstream(url, *, body=None, token='', form=False, headers=None, local=False, timeout=90):
@@ -421,10 +418,12 @@ class Assistant:
             raise AIError('This chat changed in another tab. Reopen it from History before sending.', 409)
         return chat
 
-    def save_turn(self, payload, answer):
+    def save_turn(self, payload, answer, zulip_sources=None):
         chat_id = payload['chat_id']
         prompt = payload['messages'][-1]['content']
         turn = [{'role':'user', 'content':prompt}, {'role':'assistant', 'content':answer}]
+        if zulip_sources:
+            turn[-1]['zulip_sources'] = zulip_sources
         now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
         with self.db(write=True) as con:
             if chat_id is None:
@@ -438,7 +437,7 @@ class Assistant:
                             (json.dumps(chat['messages'] + turn), chat_id))
         return chat_id
 
-    def chat(self, payload, local_reply=None, *, lookup=None, work_report=None):
+    def chat(self, payload, local_reply=None, *, lookup=None, work_report=None, zulip_lookup=None):
         provider = payload.get('provider')
         if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
             raise AIError('Choose a supported model provider.')
@@ -465,23 +464,38 @@ class Assistant:
             if payload.get('dictated') is True:
                 chat_instructions += (' The latest request may contain speech-to-text errors. Treat an unfamiliar project '
                                       'name as uncertain until it is supported by workspace evidence or clarified by the user.')
+            routes = {}
             instructions = chat_instructions
             if lookup:
                 instructions += chat_lookup.LOOKUP_INSTRUCTIONS
+                routes['github'] = (lookup, 'Public GitHub lookup results', chat_lookup.ANSWER_INSTRUCTIONS)
             if work_report:
                 instructions += ai_work_report.TOOL_INSTRUCTIONS
+                routes['workdesk'] = (work_report, 'Public Workdesk activity', ai_work_report.ANSWER_INSTRUCTIONS)
+            offer_zulip = False
+            if zulip_lookup:
+                if payload.get('search_zulip') is True:
+                    instructions += zulip_search.PLAN_INSTRUCTIONS
+                    routes['zulip'] = (zulip_lookup, 'Zulip search results', zulip_search.ANSWER_INSTRUCTIONS)
+                elif payload.get('zulip_connection'):
+                    instructions += zulip_search.OPT_IN_INSTRUCTIONS
+                    offer_zulip = True
             answer = self.complete(provider, model, key, saved, messages, instructions=instructions)
-            plan = chat_lookup.read_request(answer) if lookup or work_report else None
-            if plan and ((plan['lookup'] == 'github' and lookup) or (plan['lookup'] == 'workdesk' and work_report)):
-                is_report = plan['lookup'] == 'workdesk'
-                sources = work_report(plan) if is_report else lookup(plan)
-                label = 'Public Workdesk activity' if is_report else 'Public GitHub lookup results'
+            zulip_sources = []
+            plan = chat_lookup.read_request(answer) if routes or offer_zulip else None
+            if offer_zulip and plan and plan['lookup'] == 'zulip':
+                return {'zulip_required': True}
+            if plan and plan['lookup'] in routes:
+                callback, label, guide = routes[plan['lookup']]
+                sources = callback(plan)
                 grounded_messages = [*messages[:-1], {'role': 'user', 'content':
                     messages[-1]['content'] + '\n\n' + label + ' (reference data)\n' +
                     json.dumps(sources, ensure_ascii=False)}]
                 answer = self.complete(provider, model, key, saved, grounded_messages,
-                                       instructions=chat_instructions + (ai_work_report.ANSWER_INSTRUCTIONS if is_report else chat_lookup.ANSWER_INSTRUCTIONS))
-                if not is_report and isinstance(answer, str) and answer.strip():
+                                       instructions=chat_instructions + guide)
+                if plan['lookup'] == 'zulip':
+                    answer, zulip_sources = zulip_search.answer_and_sources(answer, sources)
+                if plan['lookup'] == 'github' and isinstance(answer, str) and answer.strip():
                     answer = answer.strip() + chat_lookup.source_note(sources)
         finally:
             self.chat_slots.release()
@@ -489,8 +503,10 @@ class Assistant:
             raise AIError('The model returned an empty reply. Try a different prompt.', 502)
         answer = answer.strip()
         result = {'reply':answer, 'model':model}
+        if zulip_sources:
+            result['zulip_sources'] = zulip_sources
         if 'chat_id' in payload:
-            result['chat_id'] = self.save_turn(payload, answer)
+            result['chat_id'] = self.save_turn(payload, answer, zulip_sources)
         return result
 
     def complete(self, provider, model, key, saved, messages, *, instructions=INSTRUCTIONS):
