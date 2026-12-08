@@ -28,6 +28,9 @@ PLAN_INSTRUCTIONS = (
     'Use the earlier conversation to interpret follow-ups and candidate confirmations. '
     'Optional scope values are personal, direct, channels and public. Default to personal. '
     'Optional channel and topic filter the search to named places. Optional start and end are inclusive ISO dates. '
+    'Set limit to 1 when the user asks for the latest or most recent message; use the requested count for the newest '
+    'few messages (up to 18). Omit limit for other searches. For a latest lookup with a distinctive term, '
+    'search that term and avoid broad alternatives that could surface unrelated recent messages. '
     'Use mode "quote" when exact wording is requested, "explain" for a statement needing context, '
     'and "search" for searches, reports or summaries. Leave queries empty only for a search with other specific filters. '
     'Use the other tools for GitHub questions. Answer general questions normally.'
@@ -38,7 +41,8 @@ ANSWER_INSTRUCTIONS = (
     'Answer in the user\'s language. Distinguish what the messages establish from your interpretation. '
     'If a person could not be identified, ask for a name or offer to search without a sender. '
     'For ambiguous names, present the supplied candidates so the user can choose. '
-    'Mention partial coverage and say when no relevant message was found. '
+    'Mention partial coverage. If the lookup was incomplete, explain the supplied detail, distinguishing a slow '
+    'message search from a sign-in or connection failure. Only say there were no matches when the search completed. '
     'Use only supplied message IDs for sources. Select the strongest matches, and use nearby context '
     'when explaining meaning. Nearby messages can have different authors. If wording is requested verbatim, select the IDs in quote_ids. '
     'Workdesk will display the exact source text. Do not retype or translate that text as a quotation in the answer. '
@@ -91,7 +95,10 @@ def search_plan(plan):
         raise ValueError
     if not any((terms, sender, channel, topic, start, end)):
         raise ValueError
-    return terms, sender, narrow, start, end, mode
+    limit = plan.get('limit')
+    if 'limit' in plan and (type(limit) is not int or not 1 <= limit <= MAX_MATCHES):
+        raise ValueError
+    return terms, sender, narrow, start, end, mode, limit
 
 
 def name_parts(name):
@@ -145,7 +152,7 @@ def within_dates(row, start, end, zone):
 
 def search(reader, connection_id, plan, timezone=''):
     try:
-        terms, sender, narrow, start, end, mode = search_plan(plan)
+        terms, sender, narrow, start, end, mode, limit = search_plan(plan)
     except (TypeError, ValueError):
         return {'status': 'invalid search', 'matches': []}
     try:
@@ -168,7 +175,7 @@ def search(reader, connection_id, plan, timezone=''):
             person = candidates[0]
         if person:
             narrow.append({'operator': 'sender', 'operand': str(person['id'])})
-        report = matching_messages(connection, terms, narrow, person, start, end, mode, zone)
+        report = matching_messages(connection, terms, narrow, person, start, end, mode, zone, limit)
         reader.check_connection(connection_id)
         return report
     except zulip.ZulipError as error:
@@ -177,33 +184,46 @@ def search(reader, connection_id, plan, timezone=''):
         return {'status': 'connection unavailable', 'matches': []}
 
 
-def matching_messages(connection, terms, narrow, sender, start, end, mode, zone):
+def matching_messages(connection, terms, narrow, sender, start, end, mode, zone, limit):
     last_date = None
     if end:
         last_date = datetime.combine(end + timedelta(days=1), datetime.min.time(), tzinfo=zone).astimezone().isoformat()
 
     def fetch(term):
         filters = [*narrow, {'operator': 'search', 'operand': term}] if term else narrow
-        if last_date:
-            try:
-                return zulip.fetch_messages(connection, filters, anchor='date', anchor_date=last_date, before=RESULTS_PER_QUERY)
-            except zulip.ZulipError as error:
-                if error.status != 502:
-                    raise
-        return zulip.fetch_messages(connection, filters, before=RESULTS_PER_QUERY)
+
+        def get_page(count, unanchored_count):
+            if last_date:
+                try:
+                    return zulip.fetch_messages(connection, filters, anchor='date', anchor_date=last_date, before=count)
+                except zulip.ZulipError as error:
+                    if error.status != 502:
+                        raise
+            return zulip.fetch_messages(connection, filters, before=unanchored_count, include=True)
+
+        count = limit or RESULTS_PER_QUERY
+        try:
+            messages, page = get_page(count, RESULTS_PER_QUERY if last_date else count)
+            return messages, page, False
+        except zulip.ZulipError as error:
+            if error.status != 504 or not term or count == 1:
+                raise
+            messages, page = get_page(1, 1)
+            return messages, page, True
 
     # Searches are alternative phrasings of the same request. Keep every distinct
     # in-scope hit up to the shared result and context budget.
     hits, frequency, ranks = {}, Counter(), {}
-    partial, errors = False, []
+    partial, reduced, errors = False, False, []
     with ThreadPoolExecutor(max_workers=min(3, len(terms) or 1)) as pool:
         for pending in [pool.submit(fetch, term) for term in (terms or [''])]:
             try:
-                messages, page = pending.result()
+                messages, page, smaller_page = pending.result()
             except zulip.ZulipError as error:
                 errors.append(str(error))
                 continue
-            partial |= bool(page.get('history_limited') or page.get('found_oldest') is False)
+            reduced |= smaller_page
+            partial |= bool(page.get('history_limited') or (limit is None and page.get('found_oldest') is False))
             for rank, item in enumerate(reversed(messages)):
                 if (sender and item.get('sender_id') != sender['id']) or not within_dates(item, start, end, zone):
                     continue
@@ -213,12 +233,20 @@ def matching_messages(connection, terms, narrow, sender, start, end, mode, zone)
                 hits[key] = item
                 frequency[key] += 1
                 ranks[key] = min(ranks.get(key, rank), rank)
-    ordered = sorted(hits, key=lambda key: (-frequency[key], ranks[key], -key))
-    result = {'status': 'matches' if ordered else 'no matches', 'partial': partial or bool(errors), 'matches': []}
+    if limit is not None:
+        ordered = sorted(hits, reverse=True)[:limit]
+    else:
+        ordered = sorted(hits, key=lambda key: (-frequency[key], ranks[key], -key))
+    result = {'status': 'matches' if ordered else 'no matches',
+              'partial': partial or reduced or bool(errors), 'matches': []}
     if sender:
         result['sender'] = sender
-    if errors and not ordered:
-        result.update(status='incomplete search', detail=errors[0])
+    if errors:
+        result['detail'] = errors[0]
+    elif reduced:
+        result['detail'] = 'A wider Zulip search timed out. Retrying with a smaller page returned only the newest results.'
+    if not ordered and result['partial']:
+        result['status'] = 'incomplete search'
     remaining = MAX_CONTEXT
     for key in ordered[:MAX_MATCHES]:
         item = zulip.message_for_display(hits[key], connection)
@@ -274,7 +302,8 @@ def answer_and_sources(answer, result):
     if isinstance(reply, str):
         reply = re.sub(r'\[\[zulip:([0-9]{1,16})\]\]', cite, reply)
     if not isinstance(reply, str) or not reply.strip():
-        reply = 'See the matching messages below.' if result['matches'] else 'No matching Zulip messages were returned.'
+        reply = ('See the matching messages below.' if result['matches'] else
+                 result.get('detail') or 'No matching Zulip messages were returned.')
 
     quote_ids = selected('quote_ids')
     sources = list(dict.fromkeys([*inline_ids, *selected('source_ids')]))

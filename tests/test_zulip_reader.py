@@ -10,7 +10,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 from src.workdesk import app, zulip_reader
 
@@ -75,6 +75,15 @@ class TestZulipReader(unittest.TestCase):
         self.assertEqual(json.loads(query['narrow']), [
             {'operator': 'is', 'operand': 'private'}, {'operator': 'search', 'operand': 'release plan'},
         ])
+
+    def test_timeout_has_a_distinct_error_from_a_connection_failure(self):
+        with patch.object(zulip_reader, 'build_opener') as opener:
+            for cause in (TimeoutError(), URLError(TimeoutError()), HTTPError(LOGIN['site'], 504, '', {}, io.BytesIO())):
+                with self.subTest(cause=type(cause).__name__), self.assertRaises(zulip_reader.ZulipError) as error:
+                    opener.return_value.open.side_effect = cause
+                    zulip_reader.get_json(LOGIN, 'messages', {'anchor': 'newest'})
+                self.assertEqual(error.exception.status, 504)
+                self.assertEqual(str(error.exception), zulip_reader.TIMEOUT_MESSAGE)
 
     def test_failed_verification_leaves_no_saved_key(self):
         with patch.object(zulip_reader, 'build_opener') as opener:

@@ -19,6 +19,7 @@ from .http_safety import NoRedirects
 
 PAGE_SIZE = 40
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+TIMEOUT_MESSAGE = 'Zulip did not respond in time. Try again or narrow the search to a channel or date range.'
 SCOPES = {
     'personal': [],
     'direct': [{'operator': 'is', 'operand': 'private'}],
@@ -73,10 +74,16 @@ def get_json(connection, route, params=None):
         error.close()
         if code in (401, 403):
             raise ZulipError('Zulip denied access. Check the organization, email, API key and account permissions.', code) from None
+        if code in (408, 504):
+            raise ZulipError(TIMEOUT_MESSAGE, 504) from None
         if code == 429:
             raise ZulipError('Zulip asked Workdesk to slow down. Wait before trying again.', 429) from None
         raise ZulipError('Zulip could not complete this request. Check the organization address and try again.', 502) from None
-    except (URLError, OSError, ValueError, HTTPException):
+    except TimeoutError:
+        raise ZulipError(TIMEOUT_MESSAGE, 504) from None
+    except (URLError, OSError, ValueError, HTTPException) as error:
+        if isinstance(getattr(error, 'reason', None), TimeoutError):
+            raise ZulipError(TIMEOUT_MESSAGE, 504) from None
         raise ZulipError('Could not connect to Zulip over HTTPS. Check the organization address and your connection.', 502) from None
     try:
         data = json.loads(raw) if len(raw) <= MAX_RESPONSE_BYTES else None
