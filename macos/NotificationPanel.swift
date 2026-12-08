@@ -324,6 +324,7 @@ struct Alert: Equatable {
     let kind: String
     let updatedAt: String
     let focusNumber: Int64?
+    let activity: String
 
     var isQueued: Bool { focusNumber == 0 }
     var isWorkdesk: Bool { workdeskLinks.contains(url) }
@@ -456,7 +457,7 @@ final class AlertStore {
 
     func alerts() -> [Alert]? {
         let sql = """
-        SELECT id, title, detail, COALESCE(NULLIF(comment_url, ''), url), mode, reason, kind, updated_at, focus_number
+        SELECT id, title, detail, COALESCE(NULLIF(comment_url, ''), url), mode, reason, kind, updated_at, focus_number, activity
         FROM visible_mac_alerts
         ORDER BY julianday(updated_at) DESC, id DESC
         """
@@ -473,7 +474,8 @@ final class AlertStore {
                 let focusNumber = sqlite3_column_type(statement, 8) == SQLITE_NULL ? nil : sqlite3_column_int64(statement, 8)
                 cards.append(Alert(id: sqlite3_column_int64(statement, 0), title: string(1),
                                    detail: string(2), url: string(3), brief: string(4) == "brief",
-                                   reason: string(5), kind: string(6), updatedAt: string(7), focusNumber: focusNumber))
+                                   reason: string(5), kind: string(6), updatedAt: string(7),
+                                   focusNumber: focusNumber, activity: string(9)))
             case SQLITE_DONE: return cards
             default: return nil
             }
@@ -601,6 +603,7 @@ private struct AlertPanelLayout: Codable {
 
 final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let rowHeight: CGFloat = 116
+    private let activityHeight: CGFloat = 19
     private let rowSpacing: CGFloat = 8
     private let headerHeight: CGFloat = 46
     private let store: AlertStore
@@ -852,7 +855,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let screen = savedScreen ?? (panel.isVisible ? panel.screen : nil) ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
-        let contentHeight = CGFloat(cards.count) * rowHeight + CGFloat(max(cards.count - 1, 0)) * rowSpacing + 12
+        let contentHeight = cards.reduce(CGFloat(0)) { $0 + height(for: $1) }
+            + CGFloat(max(cards.count - 1, 0)) * rowSpacing + 12
         let automaticSize = NSSize(width: 416, height: headerHeight + min(contentHeight, 520))
         applyingFrame = true
         panel.setFrame(layout.frame(in: visible, automaticSize: automaticSize, minimumSize: minimumSize), display: false)
@@ -878,6 +882,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let data = try? JSONEncoder().encode(layout) {
             try? data.write(to: layoutURL, options: .atomic)
         }
+    }
+
+    private func height(for card: Alert) -> CGFloat {
+        rowHeight + (card.activity.isEmpty ? 0 : activityHeight)
     }
 
     private func rowView(for card: Alert) -> NSView {
@@ -942,6 +950,21 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             view.translatesAutoresizingMaskIntoConstraints = false
             row.addSubview(view)
         }
+        if !card.activity.isEmpty {
+            let activity = NSTextField(labelWithString: card.activity)
+            activity.font = .systemFont(ofSize: 11, weight: .semibold)
+            activity.textColor = .labelColor
+            activity.lineBreakMode = .byTruncatingTail
+            activity.toolTip = card.activity
+            activity.translatesAutoresizingMaskIntoConstraints = false
+            row.addSubview(activity)
+            NSLayoutConstraint.activate([
+                activity.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+                activity.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+                activity.topAnchor.constraint(equalTo: title.bottomAnchor),
+                activity.heightAnchor.constraint(equalToConstant: activityHeight)
+            ])
+        }
         let left = row.leadingAnchor
         var badgeLeading = badge.leadingAnchor.constraint(equalTo: left, constant: 13)
         if let number = card.focusNumber {
@@ -960,7 +983,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             badgeLeading = badge.leadingAnchor.constraint(equalTo: sequence.trailingAnchor, constant: 8)
         }
         NSLayoutConstraint.activate([
-            row.heightAnchor.constraint(equalToConstant: rowHeight),
+            row.heightAnchor.constraint(equalToConstant: height(for: card)),
             badgeLeading,
             badge.centerYAnchor.constraint(equalTo: close.centerYAnchor),
             badge.heightAnchor.constraint(equalToConstant: 23),

@@ -23,13 +23,20 @@ def thread(identifier='1', updated='2026-11-10T00:00:00Z', **overrides):
 
 class FakeClient:
     interval = 60
-    def __init__(self, items=None, username='sample-user'):
+    def __init__(self, items=None, username='sample-user', detail=None):
         self.items = items or []
         self.username = username
         self.accounts = []
-    def get(self, route):
-        assert route == '/user'
-        return {'login': self.username}, {}
+        self.detail = detail or {}
+        self.lookups = []
+    def get(self, route, params=None, *, timeout=35):
+        if route == '/user':
+            return {'login': self.username}, {}
+        self.lookups.append((route, params))
+        result = self.detail.get(route)
+        if isinstance(result, Exception):
+            raise result
+        return result, {}
     def fetch(self, account):
         self.accounts.append(dict(account) if account else None)
         return self.items, {}
@@ -179,6 +186,77 @@ class TestNotifications(unittest.TestCase):
         self.assertEqual(self.cards(), cards[1:])
         self.assertEqual(self.monitor.snapshot()['unread'], 1)
 
+    def test_popup_records_openers_and_comment_authors_without_reloading_old_revisions(self):
+        self.monitor.poll(FakeClient())
+        self.advance()
+        opened_at = '2026-11-10T00:02:00Z'
+        new_pr = thread('opened', updated=opened_at, reason='subscribed')
+        new_pr['subject']['latest_comment_url'] = new_pr['subject']['url']
+        pr_url = 'https://github.com/example/demo/pull/42'
+        client = FakeClient([new_pr, thread('comment', updated='2026-11-10T00:03:00Z')], detail={
+            '/repos/example/demo/pulls/42': {'html_url': pr_url, 'created_at': opened_at, 'user': {'login': 'pr-author'}},
+            '/repos/example/demo/issues/comments/11': {'html_url': pr_url + '#issuecomment-11',
+                                                      'user': {'login': 'comment-author'}},
+        })
+        self.assertEqual(self.monitor.poll(client)['new'], 2)
+        labels = ['Comment by @comment-author', '@pr-author opened this PR']
+        self.assertEqual([card['activity'] for card in self.cards()], labels)
+        self.assertEqual([item['activity'] for item in self.monitor.snapshot()['items']], labels)
+        self.advance()
+        client.lookups.clear()
+        self.assertEqual(self.monitor.poll(client)['new'], 0)
+        self.assertEqual(client.lookups, [])
+
+    def test_review_popup_identifies_the_requester_for_me_or_a_verified_team(self):
+        self.monitor.poll(FakeClient())
+        self.advance()
+        timestamp = '2026-11-10T00:02:00Z'
+        base_event = {'event': 'review_requested', 'created_at': timestamp, 'actor': {'login': 'requester'}}
+        events = '/repos/example/demo/issues/42/events'
+        client = FakeClient([thread('direct', updated=timestamp, reason='review_requested')], detail={
+            events: [{**base_event, 'requested_reviewer': {'login': 'sample-user'}},
+                     {**base_event, 'actor': {'login': 'unrelated'}, 'requested_reviewer': {'login': 'other-reviewer'}}],
+        })
+        self.assertEqual(self.monitor.poll(client)['new'], 1)
+        self.assertEqual(self.cards()[0]['activity'], '@requester requested your review')
+        self.assertEqual(self.cards()[0]['comment_url'], '')
+        self.advance()
+        team = {'id': 38, 'slug': 'maintainers', 'organization': {'login': 'example'}}
+        client.items = [thread('team', updated=timestamp, reason='review_requested')]
+        client.detail = {events: [{**base_event, 'requested_team': team}], '/user/teams': [team]}
+        self.assertEqual(self.monitor.poll(client)['new'], 1)
+        self.assertIn('@requester requested review from @example/maintainers', [card['activity'] for card in self.cards()])
+
+    def test_later_comment_can_provide_actor_when_review_reason_is_stale(self):
+        self.monitor.poll(FakeClient())
+        self.advance()
+        timestamp = '2026-11-10T00:04:00Z'
+        link = 'https://github.com/example/demo/pull/42#issuecomment-11'
+        client = FakeClient([thread(updated=timestamp, reason='review_requested')], detail={
+            '/repos/example/demo/issues/42/events': [{'event': 'review_requested',
+                 'created_at': '2026-11-10T00:01:00Z', 'actor': {'login': 'old-requester'},
+                 'requested_reviewer': {'login': 'sample-user'}}],
+            '/repos/example/demo/issues/comments/11': {'html_url': link, 'created_at': timestamp,
+                                                      'user': {'login': 'person-replying'}},
+        })
+        self.assertEqual(self.monitor.poll(client)['new'], 1)
+        self.assertEqual(self.cards()[0]['activity'], 'Comment by @person-replying')
+        self.assertEqual(self.cards()[0]['comment_url'], link)
+        self.advance()
+        self.assertEqual(self.monitor.poll(client)['new'], 0)
+        self.assertEqual(self.cards()[0]['comment_url'], link)
+
+    def test_actor_lookup_failure_keeps_the_popup_and_request_budget_is_bounded(self):
+        self.monitor.poll(FakeClient())
+        self.advance()
+        size = n.notification_actors.MAX_REQUESTS + 2
+        client = FakeClient([thread(str(number)) for number in range(size)], detail={
+            '/repos/example/demo/issues/comments/11': n.APIError('Comment details unavailable'),
+        })
+        self.assertEqual(self.monitor.poll(client)['new'], size)
+        self.assertEqual(len(client.lookups), n.notification_actors.MAX_REQUESTS)
+        self.assertTrue(all(not card['activity'] for card in self.cards()))
+
     def test_legacy_mac_cards_survive_the_metadata_upgrade(self):
         with app.db_conn() as con:
             con.executescript("""
@@ -196,7 +274,7 @@ class TestNotifications(unittest.TestCase):
         self.assertEqual(self.cards(), [{
             'id': 7, 'username': '', 'title': 'Earlier notification', 'detail': 'example/demo',
             'url': 'https://github.com/example/demo/issues/42', 'mode': 'persistent',
-            'reason': '', 'kind': '', 'updated_at': '', 'comment_url': '', 'focus_number': None,
+            'reason': '', 'kind': '', 'updated_at': '', 'comment_url': '', 'focus_number': None, 'activity': '',
         }])
 
     def test_recent_link_upgrade_updates_same_revision_without_a_new_alert(self):
