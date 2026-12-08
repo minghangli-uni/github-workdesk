@@ -798,7 +798,21 @@ function bindAIAssistant() {
   };
   $('ai-context-options').onchange = renderAISources;
   $('ai-new').onclick = startAIChat;
+  $('ai-chat').addEventListener('keydown', selectAIChatText);
   $('ai-panel').querySelectorAll('[data-ai-starter]').forEach(button => {
     button.onclick = () => applyAIStarter(button.dataset.aiStarter);
   });
+}
+
+function selectAIChatText(event) {
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey
+      || event.ctrlKey === event.metaKey || event.key.toLowerCase() !== 'a') return;
+  const target = event.target;
+  if (target === $('ai-prompt')) {
+    event.preventDefault();
+    target.select();
+  } else if (!target.isContentEditable && !target.matches('input, textarea, select')) {
+    event.preventDefault();
+    window.getSelection()?.selectAllChildren($('ai-messages'));
+  }
 }
