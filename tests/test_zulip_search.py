@@ -88,6 +88,18 @@ class TestZulipSearch(unittest.TestCase):
         self.assertEqual(sources[0]['quote'], EXACT)
         self.assertNotIn('quote', sources[1])
 
+    def test_inline_citations_use_the_exact_messages_from_the_lookup(self):
+        first = zulip_reader.message_for_display(message(17), CONNECTION)
+        second = zulip_reader.message_for_display({**message(18), 'subject':'Another topic'}, CONNECTION)
+        report = {'matches':[first], 'context':[second]}
+        answer, sources = zulip_search.answer_and_sources(json.dumps({
+            'answer':'- First point. [[zulip:17]]\n- Second point. [[zulip:18]][[zulip:999]]',
+            'source_ids':[17, 999],
+        }), report)
+        self.assertEqual(answer, f'- First point. [Zulip message](<{first["url"]}>)\n'
+                                 f'- Second point. [Zulip message](<{second["url"]}>)')
+        self.assertEqual([item['id'] for item in sources], [17, 18])
+
     def test_disconnected_or_blank_search_has_no_upstream_reads(self):
         self.reader.check_connection.side_effect = zulip_reader.ZulipError('Connection changed.', 409)
         with patch.object(zulip_reader, 'get_json') as upstream:

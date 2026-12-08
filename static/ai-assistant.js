@@ -324,13 +324,15 @@ function aiTextButton(label) {
   return button;
 }
 
-function aiMarkdownView(content, text, {always = false, raw = false, button} = {}) {
+function aiMarkdownView(content, text, {always = false, raw = false, button, zulipSources = []} = {}) {
   const markdown = aiMessageMarkdown(text);
   const render = () => {
     content.classList.toggle('ai-markdown', !!markdown && !raw);
     content.classList.toggle('ai-raw-markdown', raw);
-    if (markdown && !raw) content.innerHTML = markdown.html;
-    else content.textContent = text;
+    if (markdown && !raw) {
+      content.innerHTML = markdown.html;
+      if (zulipSources.length) labelAIInlineZulipLinks(content, zulipSources);
+    } else content.textContent = text;
   };
   render();
   if (!always && !markdown?.switchable) return null;
@@ -407,6 +409,39 @@ function aiZulipSourceBody(item, source, site) {
   item.append(body, actions, status);
 }
 
+function aiZulipSourceURL(value) {
+  let url;
+  try { url = new URL(value); } catch (_) { return null; }
+  if (url.protocol !== 'https:' || url.username || url.password || !url.hash.startsWith('#narrow/')) return null;
+  return url;
+}
+
+function labelAIZulipLink(link, source, url) {
+  const author = document.createElement('span');
+  author.className = 'ai-zulip-author';
+  author.textContent = source.sender || 'Unknown sender';
+  const location = document.createElement('span');
+  location.className = 'ai-zulip-location';
+  const channel = url.hash.startsWith('#narrow/channel/') && source.conversation ?
+    '#' + source.conversation : source.conversation;
+  location.textContent = [channel, source.topic].filter(Boolean).join(' › ') || 'Zulip message';
+  link.classList.add('ai-zulip-link');
+  link.title = 'Open message in Zulip';
+  link.replaceChildren(author, ' · ', location);
+}
+
+function labelAIInlineZulipLinks(content, sources) {
+  const trustedLinks = new Map();
+  for (const source of sources) {
+    const url = aiZulipSourceURL(source.url);
+    if (url) trustedLinks.set(url.href, {source, url});
+  }
+  for (const link of content.querySelectorAll('a')) {
+    const match = trustedLinks.get(link.href);
+    if (match && link.textContent === 'Zulip message') labelAIZulipLink(link, match.source, match.url);
+  }
+}
+
 function aiZulipReferences(sources) {
   const details = document.createElement('details');
   details.className = 'ai-zulip-references';
@@ -415,18 +450,26 @@ function aiZulipReferences(sources) {
   summary.textContent = 'Zulip sources';
   details.append(summary);
   for (const source of sources) {
-    let url;
-    try { url = new URL(source.url); } catch (_) { continue; }
-    if (url.protocol !== 'https:' || url.username || url.password || !url.hash.startsWith('#narrow/')) continue;
+    const url = aiZulipSourceURL(source.url);
+    if (!url) continue;
     const item = document.createElement('div');
     item.className = 'ai-zulip-reference';
+    const meta = document.createElement('div');
+    meta.className = 'ai-zulip-reference-meta';
     const link = document.createElement('a');
     link.href = url.href;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
-    link.textContent = [source.sender, source.topic || source.conversation,
-      source.timestamp ? formatTime(source.timestamp * 1000) : ''].filter(Boolean).join(' · ') || 'Open in Zulip';
-    item.append(link);
+    labelAIZulipLink(link, source, url);
+    meta.append(link);
+    const sent = new Date(source.timestamp * 1000);
+    if (source.timestamp && Number.isFinite(sent.getTime())) {
+      const time = document.createElement('time');
+      time.dateTime = sent.toISOString();
+      time.textContent = formatTime(sent.getTime());
+      meta.append(time);
+    }
+    item.append(meta);
     aiZulipSourceBody(item, source, url.origin);
     details.append(item);
   }
@@ -441,7 +484,7 @@ function appendAIMessage(role, text, scroll = true, zulipSources = []) {
   label.textContent = role === 'user' ? 'You' : 'Assistant';
   const content = document.createElement('div');
   content.className = 'ai-message-content';
-  const toggle = aiMarkdownView(content, text, {always:role === 'user'});
+  const toggle = aiMarkdownView(content, text, {always:role === 'user', zulipSources});
   const actions = document.createElement('div');
   actions.className = 'ai-message-actions';
   const copy = aiTextButton(role === 'user' ? 'Copy request' : 'Copy response');

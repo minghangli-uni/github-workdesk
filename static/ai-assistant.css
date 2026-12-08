@@ -91,7 +91,10 @@ body:has(.toast-stack:not(:empty)) #ai-panel {
 .ai-zulip-references { margin:3px 0 0; font-size:12px; color:var(--sub) }
 .ai-zulip-references summary { cursor:pointer; font-weight:650 }
 .ai-zulip-reference { margin-top:7px; overflow-wrap:anywhere }
-.ai-zulip-reference a { color:var(--accent) }
+.ai-zulip-reference-meta { display:flex; flex-wrap:wrap; column-gap:10px; align-items:baseline }
+.ai-zulip-author { color:var(--accent2); font-weight:650 }
+.ai-zulip-location { color:var(--accent) }
+.ai-zulip-link, .ai-markdown .ai-zulip-link { color:var(--sub); text-decoration:underline; text-underline-offset:2px }
 .ai-zulip-source-body { margin:5px 0; padding:8px; border:1px solid var(--border); border-radius:6px;
   background:var(--surface2); color:var(--text); white-space:pre-wrap }
 .ai-zulip-source-body:empty { display:none }
