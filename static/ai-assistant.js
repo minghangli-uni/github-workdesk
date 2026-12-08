@@ -11,7 +11,7 @@ const aiStarters = {
   daily: {sources:['daily'], prompt:'Summarize my Daily Work in this date range. Group completed work, work in progress, and reviews, with links.'},
   prs: {sources:['prs'], prompt:'Give me an overview of my open pull requests and requested reviews. Highlight blockers and next steps.'},
   notifications: {sources:['notifications'], prompt:'Summarize my notifications in this date range. Tell me what I should look at first and why.'},
-  annual: {sources:['contributions','completed'], prompt:'Draft my annual work report using this year’s records. Group related work, link evidence, and flag where I should add impact or results.'},
+  annual: {sources:[], prompt:'Draft my annual work report using this year’s saved GitHub activity. Group related work by project and cite representative contributions.'},
 };
 
 const aiPost = (path, payload = {}) => request('/api/ai/' + path, {method:'POST', body:JSON.stringify(payload)});
@@ -53,8 +53,8 @@ function setAIRange(range) {
 function renderAISources() {
   const sources = aiSources();
   const zone = workspaceTimeZone(state.data.settings);
-  $('ai-context-summary').textContent = sources.length ? 'Workdesk context · ' + sources.map(key => AI_SOURCES[key]).join(', ')
-    : 'Workdesk context · Off';
+  $('ai-context-summary').textContent = sources.length ? 'Extra context · ' + sources.map(key => AI_SOURCES[key]).join(', ')
+    : 'Extra context · Off';
   $('ai-hours').hidden = !sources.includes('daily');
   const provider = aiPanel.settings?.provider;
   const destination = provider === 'compatible' ? new URL(aiPanel.settings.providers.compatible.endpoint).host

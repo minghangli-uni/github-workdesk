@@ -49,7 +49,9 @@ py -m venv .venv
 
 In Workdesk, choose **Continue with ChatGPT** and select a model.
 
-Ask a free-form question or choose a starter for a recap, pull request overview, notifications, or annual report. **Workdesk context** is off in a new chat. Select the sources and dates you want to attach. Attachments contain selected titles, statuses, timestamps, and links. Open pull requests and issues reflect current state. When the attachment reaches its size limit, Workdesk includes record counts and as many recent rows as fit.
+Ask a free-form question or choose a starter for a recap, pull request overview, notifications, or annual report. Use **Extra context** to attach sources and dates to a message. Attachments contain selected titles, statuses, timestamps, and links. Open pull requests and issues reflect current state. When an attachment reaches its size limit, Workdesk includes record counts and as many recent rows as fit.
+
+Ask AI can look up your GitHub activity for annual reports, project recaps and follow-up questions. The model understands the requested scope and date range from the conversation. Workdesk verifies the GitHub account and repository visibility before sharing relevant public evidence, including dates, activity counts, titles and links. Extra context lets you explicitly share other saved records, such as private work or manual Daily Work entries.
 
 Ask AI can look up public GitHub issues, pull requests and matching comment excerpts during ordinary chat. Give it a repository name or link in your question or in a follow-up. With no repository specified, it uses your focus organizations and extra contribution repositories, or recently synced repositories when no focus organization is set. For example, ask “Find the issue about startup crashes and automatic retries in ACCESS-NRI/access-om3-configs.” The reply includes verified GitHub links and flags incomplete searches. Workdesk sends short search terms to GitHub and public matches to your model provider. Private workspace records are available through the context sources you choose to attach.
 

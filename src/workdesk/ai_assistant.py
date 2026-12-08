@@ -19,6 +19,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 import uuid
 
 from . import chat_lookup
+from . import ai_work_report
 
 
 ISSUER = 'https://auth.openai.com'
@@ -437,7 +438,7 @@ class Assistant:
                             (json.dumps(chat['messages'] + turn), chat_id))
         return chat_id
 
-    def chat(self, payload, local_reply=None, *, lookup=None):
+    def chat(self, payload, local_reply=None, *, lookup=None, work_report=None):
         provider = payload.get('provider')
         if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
             raise AIError('Choose a supported model provider.')
@@ -460,17 +461,23 @@ class Assistant:
         if not self.chat_slots.acquire(blocking=False):
             raise AIError('Other AI replies are in progress. Try again shortly.', 429)
         try:
-            instructions = INSTRUCTIONS + chat_lookup.LOOKUP_INSTRUCTIONS if lookup else INSTRUCTIONS
+            instructions = INSTRUCTIONS
+            if lookup:
+                instructions += chat_lookup.LOOKUP_INSTRUCTIONS
+            if work_report:
+                instructions += ai_work_report.TOOL_INSTRUCTIONS
             answer = self.complete(provider, model, key, saved, messages, instructions=instructions)
-            plan = chat_lookup.read_request(answer) if lookup else None
-            if plan:
-                sources = lookup(plan)
+            plan = chat_lookup.read_request(answer) if lookup or work_report else None
+            if plan and ((plan['lookup'] == 'github' and lookup) or (plan['lookup'] == 'workdesk' and work_report)):
+                is_report = plan['lookup'] == 'workdesk'
+                sources = work_report(plan) if is_report else lookup(plan)
+                label = 'Public Workdesk activity' if is_report else 'Public GitHub lookup results'
                 grounded_messages = [*messages[:-1], {'role': 'user', 'content':
-                    messages[-1]['content'] + '\n\nPublic GitHub lookup results (reference data)\n' +
+                    messages[-1]['content'] + '\n\n' + label + ' (reference data)\n' +
                     json.dumps(sources, ensure_ascii=False)}]
                 answer = self.complete(provider, model, key, saved, grounded_messages,
-                                       instructions=INSTRUCTIONS + chat_lookup.ANSWER_INSTRUCTIONS)
-                if isinstance(answer, str) and answer.strip():
+                                       instructions=INSTRUCTIONS + (ai_work_report.ANSWER_INSTRUCTIONS if is_report else chat_lookup.ANSWER_INSTRUCTIONS))
+                if not is_report and isinstance(answer, str) and answer.strip():
                     answer = answer.strip() + chat_lookup.source_note(sources)
         finally:
             self.chat_slots.release()
