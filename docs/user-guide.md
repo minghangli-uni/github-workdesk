@@ -117,7 +117,7 @@ On Mac, use the opacity slider in the floating alert’s header. The panel chang
 
 In local Workdesk on Mac, toggle **Focus Mode** next to the date and notification bell in the shared top bar. The button is dark when on and light when off. Open alerts are hidden and new desktop alerts queue while the inbox continues to update. Turn Focus Mode off to replay the queue one card at a time, oldest first. Each replayed card has a sequence number and the original update time in your Mac’s local timezone. The latest card sits at the top of the stack.
 
-On **Linux and Windows**, select **Allow browser alerts** and leave the tab open for desktop notifications (browser support varies). The local inbox works without browser notification permission. All platforms retain unread threads and deduplicate updates across restarts. Only the newest 200 threads are displayed at once, unread first; marking displayed threads read reveals older unread threads.
+On **Linux and Windows**, select **Allow browser alerts** and leave the tab open for desktop notifications (browser support varies). The local inbox works without browser notification permission. All platforms retain unread threads and deduplicate updates across restarts. The inbox loads up to 200 threads at a time, unread first. Combine the **Read status**, **Reason**, **Type**, and **Repository** filters to narrow the list. **Mark displayed as read** marks the unread threads in the filtered list. **Clear filters** restores the full loaded list.
 
 ## Saving everything locally
 

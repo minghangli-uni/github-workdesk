@@ -353,6 +353,20 @@ button.daily-marker:hover{border-color:var(--accent)}
 
 /* Notification inbox uses the active theme's colours. */
 #notifications-panel{padding:25px}
+.notification-filters {
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) minmax(0,1.5fr);
+  gap:10px 12px;margin:16px 0 12px
+}
+.notification-filters label {display:grid;gap:5px;min-width:0;color:var(--sub);font-size:12px;font-weight:600}
+.notification-filters select {width:100%;min-width:0;min-height:36px;text-overflow:ellipsis}
+.notification-filters select:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+.notification-filter-summary {display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 8px}
+.notification-filter-summary p {margin:0;color:var(--sub);font-size:13px}
+@media(max-width:700px) {
+  .notification-filters {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .notification-filters select {min-height:44px;font-size:16px}
+  .notification-filter-summary .button {min-height:44px}
+}
 .notification-item{display:flex;align-items:center;gap:18px;padding:18px 12px;border-bottom:1px solid var(--border);border-left:3px solid transparent}
 .notification-item.unread{border-left-color:var(--accent);background:var(--nav-active-bg)}
 .notification-content{flex:1;min-width:0;overflow-wrap:anywhere}
