@@ -28,6 +28,12 @@ with Python 3.12. Run it with `python3 -m unittest discover -s tests -p smoke_lo
 
 GitHub Actions runs the Python and JavaScript tests and builds the optional hosted container on pushes and pull requests. The hosted job measures Python branch coverage and includes the report in its run summary and the `python-coverage` artifact. The README shows the coverage published for the current `main` commit. GitHub Actions supplies its own repository token for that update.
 
+## Codex PR reviews
+
+The **Codex PR review** workflow reviews non-draft PRs opened by `minghangli-uni` when they are opened, reopened, marked ready, or updated with new commits. It checks the PR author's GitHub account ID, then posts a comment review on the reviewed commit. It reads the PR diff and the base branch for context.
+
+To enable it, add an OpenAI API key as the `OPENAI_API_KEY` repository secret under **Settings → Secrets and variables → Actions**. The workflow shows a notice and skips the review until that secret is configured. If GitHub's Codex integration also has automatic reviews enabled for this repository, turn those off to use only this author-filtered workflow.
+
 ## Publishing a release
 
 On GitHub, open **Actions → Release → Run workflow**, select `main`, and enter a version tag such as `v0.1.0`. The workflow checks the selected commit on Windows, macOS, and Linux, then creates the tag and publishes a release with generated notes and source downloads. Use a suffix such as `-rc.1` for a prerelease.
