@@ -77,6 +77,15 @@ class TestZulipReader(unittest.TestCase):
             {'operator': 'is', 'operand': 'private'}, {'operator': 'search', 'operand': 'release plan'},
         ])
 
+    def test_rejected_search_filters_are_reported_as_a_bad_request(self):
+        with patch.object(zulip_reader, 'build_opener') as opener:
+            error = HTTPError(LOGIN['site'], 400, 'Bad Request', {}, io.BytesIO())
+            opener.return_value.open.side_effect = error
+            with self.assertRaises(zulip_reader.ZulipError) as exc:
+                zulip_reader.get_json(LOGIN, 'messages', {'anchor': 'newest'})
+        self.assertEqual(exc.exception.status, 400)
+        self.assertIn('search filters', str(exc.exception))
+
     def test_timeout_has_a_distinct_error_from_a_connection_failure(self):
         with patch.object(zulip_reader, 'build_opener') as opener:
             for cause in (TimeoutError(), URLError(TimeoutError()), HTTPError(LOGIN['site'], 504, '', {}, io.BytesIO())):

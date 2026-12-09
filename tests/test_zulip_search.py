@@ -53,7 +53,7 @@ class TestZulipSearch(unittest.TestCase):
                 def get(_connection, route, params):
                     if route == 'users':
                         return {'members':directory}
-                    self.assertEqual(json.loads(params['narrow'])[0], {'operator':'sender', 'operand':str(expected)})
+                    self.assertEqual(json.loads(params['narrow'])[0], {'operator':'sender', 'operand':expected})
                     return {'messages':[message(12, expected), message(14, 10)]}
 
                 with patch.object(zulip_reader, 'get_json', side_effect=get) as call:
@@ -62,6 +62,27 @@ class TestZulipSearch(unittest.TestCase):
                 self.assertEqual([row['id'] for row in report['matches']], [12])
                 self.assertEqual(report['sender']['id'], expected)
                 self.assertEqual(call.call_count, 1 if sender == 'self' else 2)
+
+    def test_approximate_topic_terms_keep_the_channel_and_numeric_sender(self):
+        directory = {'members': [{'user_id': 8, 'full_name': 'Example Author'}]}
+        target = {**message(17, text='Projects underway and deferred work.'), 'subject': 'Longer-term tasks'}
+
+        def get(_connection, route, params):
+            if route == 'users':
+                return directory
+            self.assertEqual(route, 'messages')
+            channel, sender, search = json.loads(params['narrow'])
+            self.assertEqual(channel, {'operator': 'stream', 'operand': 'Development'})
+            self.assertEqual(sender, {'operator': 'sender', 'operand': 8})
+            rows = [target, {**target, 'id': 18, 'sender_id': 9}] if search['operand'] == 'long term' else []
+            return {'messages': rows, 'found_oldest': True}
+
+        with patch.object(zulip_reader, 'get_json', side_effect=get):
+            report = zulip_search.search(self.reader, CONNECTION['id'], {
+                'sender': {'name': 'Example Author'}, 'channel': 'Development', 'queries': ['next five years', 'long term'],
+            })
+        self.assertEqual([item['id'] for item in report['matches']], [17])
+        self.assertTrue(report['matches'][0]['url'].endswith('/near/17'))
 
     def test_latest_search_prefers_the_literal_topic_to_newer_stemmed_matches(self):
         def get(_connection, _route, params):
@@ -131,7 +152,7 @@ class TestZulipSearch(unittest.TestCase):
             {'messages':[message(17, 9, 'When can I start?'), message(18), message(19, 9, 'Thanks.')]},
         ]) as call:
             report = zulip_search.search(self.reader, CONNECTION['id'], {'queries':['restart'], 'mode':'explain'})
-        self.assertEqual(json.loads(call.call_args.args[2]['narrow']), [{'operator':'with', 'operand':'18'}])
+        self.assertEqual(json.loads(call.call_args.args[2]['narrow']), [{'operator':'with', 'operand':18}])
         self.assertEqual(report['context_for'], 18)
         self.assertEqual([row['id'] for row in report['context']], [17, 19])
         answer, sources = zulip_search.answer_and_sources(
