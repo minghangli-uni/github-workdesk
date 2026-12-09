@@ -74,6 +74,8 @@ def get_json(connection, route, params=None):
         error.close()
         if code in (401, 403):
             raise ZulipError('Zulip denied access. Check the organization, email, API key and account permissions.', code) from None
+        if code == 400 and route == 'messages':
+            raise ZulipError('Zulip rejected the message search filters. Revise the search and try again.', 400) from None
         if code in (408, 504):
             raise ZulipError(TIMEOUT_MESSAGE, 504) from None
         if code == 429:

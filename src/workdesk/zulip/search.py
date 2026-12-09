@@ -30,10 +30,14 @@ PLAN_INSTRUCTIONS = (
     'request, include likely English wording and preserve distinctive original words or identifiers as another '
     'variant. For English requests, use likely wording and synonyms and add Chinese search terms if relevant. '
     'When the user recalls a sentence, search distinctive fragments as well as likely paraphrases. '
+    'When a remembered topic is described without its exact wording, include short variants that could appear '
+    'in a topic title or message heading. For remembered plans, use durations as hints and include a variant '
+    'without the duration. Use start and end only for dates the message itself was sent. '
     'Use sender "self" for the signed-in Zulip user and a name object for a specific person. Preserve the name '
     'as given, with up to two plausible spelling or transliteration aliases. Omit sender when the user '
     'does not know, is only guessing, or has no preference about who spoke. Omit it when the person is the subject of discussion. '
-    'Use the earlier conversation to interpret follow-ups and candidate confirmations. '
+    'Use the earlier conversation to interpret follow-ups and candidate confirmations. Keep confirmed sender and '
+    'channel filters when the user refines the topic. Drop a clue from every variant once the user withdraws it. '
     'Optional scope values are personal, direct, channels and public. Default to personal. '
     'Optional channel and topic filter the search to named places. Optional start and end are inclusive ISO dates. '
     'Set limit to 1 when the user asks for the latest or most recent message; use the requested count for the newest '
@@ -190,7 +194,7 @@ def search(reader, connection_id, plan, timezone=''):
                         'searched_name': sender[0], 'candidates': candidates, 'matches': []}
             person = candidates[0]
         if person:
-            narrow.append({'operator': 'sender', 'operand': str(person['id'])})
+            narrow.append({'operator': 'sender', 'operand': person['id']})
         literal = None
         if limit is not None and terms:
             # Zulip quotes suppress stemming and other word variants for this search term.
@@ -226,7 +230,7 @@ def matching_messages(connection, terms, narrow, sender, start, end, mode, zone,
                 try:
                     return zulip.fetch_messages(connection, filters, anchor='date', anchor_date=last_date, before=count)
                 except zulip.ZulipError as error:
-                    if error.status != 502:
+                    if error.status not in (400, 502):
                         raise
             return zulip.fetch_messages(connection, filters, before=unanchored_count, include=True)
 
@@ -288,7 +292,7 @@ def matching_messages(connection, terms, narrow, sender, start, end, mode, zone,
     if mode == 'explain' and result['matches']:
         anchor = result['matches'][0]['id']
         try:
-            nearby, _ = zulip.fetch_messages(connection, [{'operator': 'with', 'operand': str(anchor)}],
+            nearby, _ = zulip.fetch_messages(connection, [{'operator': 'with', 'operand': anchor}],
                                               anchor=anchor, before=3, after=3, include=True)
         except zulip.ZulipError:
             nearby = []
