@@ -272,7 +272,7 @@ async function startSync() {
 }
 async function saveSettings(e){e.preventDefault();const payload={github_username:$('settings-username').value.trim(),focus_orgs:$('settings-orgs').value.split(',').map(x=>x.trim()).filter(Boolean),lookback_days:Number($('settings-lookback').value)};try{await request('/api/settings',{method:'POST',body:JSON.stringify(payload)});await refresh(true);toast('Settings saved. Sync again to apply GitHub history settings.')}catch(err){toast(err.message,true)}}
 async function reminder(action){try{await request('/api/reminder',{method:'POST',body:JSON.stringify({action,time:$('reminder-time').value})});await refresh(true);toast(action==='install'?'Daily GitHub sync and notification enabled':'Daily reminder disabled')}catch(e){toast(e.message,true)}}
-const notificationReasons = {contribution:'Update on a PR you follow',mention:'You were mentioned',team_mention:'Your team was mentioned',assign:'Assigned to you',review_requested:'Review requested',author:'Update on your work',comment:'Reply in a conversation',manual:'Subscribed conversation',state_change:'Status changed'};
+const notificationReasons = {contribution:'Update on a PR you follow',mention:'You were mentioned',team_mention:'Your team was mentioned',assign:'Assigned to you',review_requested:'Review requested',author:'Update on your work',comment:'Reply in a conversation',manual:'Subscribed conversation',subscribed:'Watching repository',state_change:'Status changed'};
 let manualNotificationCheck = false;
 let notificationFocusSaving = false;
 let notificationFocusVersion = 0;
@@ -363,6 +363,101 @@ function renderNotificationHealth() {
   return warning;
 }
 
+const notificationInboxFields = ['read', 'reason', 'kind', 'repo'];
+const notificationKindLabels = {
+  PullRequest: 'Pull request',
+  CheckSuite: 'Check suite',
+  RepositoryVulnerabilityAlert: 'Security alert',
+};
+
+function notificationReasonLabel(reason) {
+  return Object.hasOwn(notificationReasons, reason) ? notificationReasons[reason] : reason.replaceAll('_', ' ');
+}
+
+function notificationKindLabel(kind) {
+  return Object.hasOwn(notificationKindLabels, kind) ? notificationKindLabels[kind] : kind;
+}
+
+function notificationInboxFilters() {
+  return Object.fromEntries(notificationInboxFields.map(field => [field, $('notification-filter-' + field).value]));
+}
+
+function visibleNotificationItems(items, filters = notificationInboxFilters()) {
+  return items.filter(item =>
+    (!filters.read || Boolean(item.unread) === (filters.read === 'unread'))
+    && (!filters.reason || item.reason === filters.reason)
+    && (!filters.kind || item.kind === filters.kind)
+    && (!filters.repo || item.repo === filters.repo));
+}
+
+function resetNotificationInboxFilters() {
+  for (const field of notificationInboxFields) $('notification-filter-' + field).value = '';
+}
+
+function updateNotificationFilterOptions(field, items, label) {
+  const select = $('notification-filter-' + field);
+  const selected = select.value;
+  const values = [...new Set([...items.map(item => item[field]), selected].filter(Boolean))]
+    .sort((a, b) => label(a).localeCompare(label(b)));
+  if (select.options.length === values.length + 1
+      && values.every((value, index) => select.options[index + 1].value === value)) return;
+  select.replaceChildren(select.options[0], ...values.map(value => new Option(label(value), value)));
+  select.value = selected;
+}
+
+function renderNotificationInbox() {
+  if (!notificationData) return;
+  const {items} = notificationData;
+  updateNotificationFilterOptions('reason', items, notificationReasonLabel);
+  updateNotificationFilterOptions('kind', items, notificationKindLabel);
+  updateNotificationFilterOptions('repo', items, value => value);
+
+  const filters = notificationInboxFilters();
+  const filtered = Object.values(filters).some(Boolean);
+  const visible = visibleNotificationItems(items, filters);
+  $('notifications-read-all').disabled = !visible.some(item => item.unread);
+  $('notification-filter-summary').classList.toggle('hidden', !filtered);
+  const count = $('notification-filter-count');
+  const countText = filtered ? `${visible.length} of ${items.length} threads shown` : '';
+  if (count.textContent !== countText) count.textContent = countText;
+
+  const list = $('notifications-list');
+  if (!visible.length) {
+    const message = filtered ? 'No notifications match these filters.'
+      : 'No notifications yet. New activity involving you will appear here.';
+    list.innerHTML = `<div class="no-attention">${message}</div>`;
+    return;
+  }
+  list.innerHTML = visible.map(item => `
+    <article class="notification-item ${item.unread ? 'unread' : ''}">
+      <div class="notification-content">
+        <div class="notification-reason">${esc(notificationReasonLabel(item.reason))} · ${esc(notificationKindLabel(item.kind))}</div>
+        <a href="${esc(item.comment_url || item.url)}" target="_blank" rel="noopener noreferrer"
+          title="${item.comment_url ? 'Open comment on GitHub' : 'Open on GitHub'}">${esc(item.title)}</a>
+        ${item.activity ? `<div class="event-meta">${esc(item.activity)}</div>` : ''}
+        <div class="event-meta">${esc(item.repo)} · ${esc(formatTime(item.updated_at))}</div>
+      </div>
+      ${item.unread ? `<button class="button button-quiet" data-notification-read="${esc(item.thread_id)}">Mark read</button>`
+        : '<span class="muted-small">Read</span>'}
+    </article>`).join('');
+  list.querySelectorAll('[data-notification-read]').forEach(button => {
+    button.onclick = () => markNotificationsRead(visible.filter(item => item.thread_id === button.dataset.notificationRead));
+  });
+}
+
+function bindNotificationInbox() {
+  for (const field of notificationInboxFields) $('notification-filter-' + field).onchange = renderNotificationInbox;
+  $('notification-filter-clear').onclick = () => {
+    resetNotificationInboxFilters();
+    renderNotificationInbox();
+    $('notification-filter-read').focus();
+  };
+  $('notifications-read-all').onclick = () => {
+    const unread = visibleNotificationItems(notificationData?.items || []).filter(item => item.unread);
+    if (unread.length) markNotificationsRead(unread);
+  };
+}
+
 function renderNotifications(){
   const warning=renderNotificationHealth();
   if(!notificationData)return;
@@ -378,9 +473,7 @@ function renderNotifications(){
   const status = (warning ? warning.title + '. ' : '') + last + result;
   $('notification-status').textContent=status;
   $('notification-settings-status').textContent=status;
-  $('notifications-read-all').disabled=!data.items.some(n=>n.unread);
-  $('notifications-list').innerHTML=data.items.length?data.items.map(n=>`<article class="notification-item ${n.unread?'unread':''}"><div class="notification-content"><div class="notification-reason">${esc(notificationReasons[n.reason]||n.reason.replaceAll('_',' '))} · ${esc(n.kind)}</div><a href="${esc(n.comment_url||n.url)}" target="_blank" rel="noopener noreferrer" title="${n.comment_url?'Open comment on GitHub':'Open on GitHub'}">${esc(n.title)}</a>${n.activity?`<div class="event-meta">${esc(n.activity)}</div>`:''}<div class="event-meta">${esc(n.repo)} · ${esc(formatTime(n.updated_at))}</div></div>${n.unread?`<button class="button button-quiet" data-notification-read="${esc(n.thread_id)}">Mark read</button>`:'<span class="muted-small">Read</span>'}</article>`).join(''):'<div class="no-attention">No notifications yet. New activity involving you will appear here.</div>';
-  $('notifications-list').querySelectorAll('[data-notification-read]').forEach(button=>button.onclick=()=>markNotificationsRead(data.items.filter(n=>n.thread_id===button.dataset.notificationRead)));
+  renderNotificationInbox();
 }
 async function refreshNotifications(){
   if(notificationRequestRunning)return;
@@ -390,6 +483,7 @@ async function refreshNotifications(){
     const next=await request('/api/notifications');
     if(focusVersion!==notificationFocusVersion)next.focus=notificationData.focus;
     const fresh=notificationData&&next.username===notificationData.username?next.items.filter(n=>n.alert_seq>notificationData.latest):[];
+    if (notificationData?.username !== next.username) resetNotificationInboxFilters();
     notificationFetchError='';notificationData=next;renderNotifications();
     if(next.enabled&&fresh.length&&!(supportsMacFocus()&&next.focus?.enabled)){
       const [first]=fresh;
@@ -524,7 +618,7 @@ function bind(){bindViewFilters();bindPhoneAccess();bindLocalData();bindMobile()
   $('notification-health-details').onclick=()=>switchView('notifications');
   $('notification-focus-toggle').onclick=toggleNotificationFocus;
   $('check-github-notifications').onclick=checkNotificationsNow;
-  $('notifications-read-all').onclick=()=>markNotificationsRead(notificationData?.items.filter(n=>n.unread)||[]);
+  bindNotificationInbox();
   $('notification-settings-form').onsubmit=saveNotificationSettings;
   $('desktop-alert-opacity').oninput=updateAlertOpacityLabel;
   $('notification-browser-permission').onclick=allowBrowserNotifications;
