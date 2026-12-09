@@ -125,12 +125,53 @@ class TestNotifications(unittest.TestCase):
         other.mark_read({'username': 'sample-user', 'items': old})
         self.assertEqual(other.snapshot()['unread'], 0)
         self.advance()
-        client.items = [thread(updated='2026-11-10T00:06:00Z', unread=False)]
+        reply = thread(updated='2026-11-10T00:06:00Z', unread=False)
+        reply['subject']['latest_comment_url'] = 'https://api.github.com/repos/example/demo/issues/comments/12'
+        client.items = [reply]
         self.assertEqual(other.poll(client)['new'], 1)
         self.assertEqual(other.snapshot()['unread'], 1)
         # Marking the old revision read cannot consume a new reply.
         other.mark_read({'username': 'sample-user', 'items': old})
         self.assertEqual(other.snapshot()['unread'], 1)
+
+    def test_comment_edit_keeps_one_card_and_new_comment_still_alerts(self):
+        self.monitor.poll(FakeClient())
+        self.advance()
+        first_at = '2026-11-10T00:02:13Z'
+        client = FakeClient([thread(updated=first_at, reason='comment')])
+        self.assertEqual(self.monitor.poll(client)['new'], 1)
+        first_cards = self.cards()
+        first = self.monitor.snapshot()['items'][0]
+        self.monitor.mark_read({'username': 'sample-user', 'items': [first]})
+
+        self.advance()
+        edited_at = '2026-11-10T00:02:53Z'
+        client.items = [thread(updated=edited_at, reason='comment')]
+        self.assertEqual(self.monitor.poll(client)['new'], 0)
+        edited = self.monitor.snapshot()['items'][0]
+        self.assertEqual((edited['updated_at'], edited['unread'], edited['alert_seq']),
+                         (edited_at, 0, first['alert_seq']))
+        self.assertEqual(self.cards(), first_cards)
+
+        with app.db_conn() as con:
+            con.execute('DELETE FROM mac_alerts WHERE id=?', (first_cards[0]['id'],))
+        self.advance()
+        client.items = [thread(updated='2026-11-10T00:04:00Z', reason='comment')]
+        self.assertEqual(self.monitor.poll(client)['new'], 0)
+        self.assertEqual(self.cards(), [])
+
+        self.advance()
+        reply = thread(updated='2026-11-10T00:06:00Z', reason='comment')
+        reply['subject']['latest_comment_url'] = 'https://api.github.com/repos/example/demo/issues/comments/12'
+        client.items = [reply]
+        self.assertEqual(self.monitor.poll(client)['new'], 1)
+        self.assertTrue(self.cards()[0]['comment_url'].endswith('#issuecomment-12'))
+        self.assertEqual(self.monitor.snapshot()['unread'], 1)
+
+        self.advance()
+        client.items = [thread(updated='2026-11-10T00:08:00Z', reason='state_change', subject=reply['subject'])]
+        self.assertEqual(self.monitor.poll(client)['new'], 1)
+        self.assertEqual(self.cards()[0]['comment_url'], '')
 
     def test_focus_hides_open_cards_and_keeps_ingesting_github_updates(self):
         self.monitor.poll(FakeClient())
@@ -354,6 +395,7 @@ class TestNotifications(unittest.TestCase):
                 self.advance()
                 updated = f'2026-11-10T00:{minute:02}:00Z'
                 native = thread(updated=updated, reason=reason)
+                native['subject']['latest_comment_url'] = f'https://api.github.com/repos/example/demo/issues/comments/{minute}'
                 follow = thread('workdesk:pr:42', updated=updated, reason='contribution')
                 followed = ([('pr:42', updated, follow)], [], 0,
                             {'https://github.com/example/demo/pull/42': 'workdesk:pr:42'})

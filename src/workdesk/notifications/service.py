@@ -23,6 +23,7 @@ COMMENT_ANCHORS = {
     'pull': rf'(?:issuecomment-|discussion_r|pullrequestreview-){ITEM_NUMBER}',
     'discussions': rf'discussioncomment-{ITEM_NUMBER}',
 }
+COMMENT_REASONS = {'author', 'comment', 'manual', 'mention', 'review_requested', 'subscribed', 'team_mention'}
 
 
 class LoginRequired(RuntimeError):
@@ -225,6 +226,11 @@ def refine_saved_item(con, item, username):
         mac_alerts.refine_notification(con, item, username, old['reason'], reason, link, activity)
 
 
+def same_comment(old, item):
+    return (item['reason'] in COMMENT_REASONS and old['reason'] in COMMENT_REASONS
+            and bool(item['comment_url']) and item['comment_url'].casefold() == old['comment_url'].casefold())
+
+
 class Monitor:
     def __init__(self, db_conn, token_provider, mac_delivery=lambda: False):
         self.db_conn = db_conn
@@ -343,15 +349,22 @@ class Monitor:
                             continue
                         if old['updated_at'] > item['updated_at']:
                             continue
-                    # First run imports the existing inbox quietly; later updates re-open a thread.
-                    if account:
+                    alert_seq = 0
+                    if old and same_comment(old, item):
+                        # GitHub advances the thread timestamp when a comment is edited.
+                        item['unread'] = old['unread']
+                        item['activity'] = item['activity'] or old['activity']
+                        alert_seq = old['alert_seq']
+                    elif account:
+                        # First run imports the inbox quietly; new events re-open a thread.
                         seq += 1
+                        alert_seq = seq
                         item['unread'] = 1
                         alerts.append(item)
                     con.execute('''INSERT OR REPLACE INTO notifications
                         (username,thread_id,title,repo,kind,reason,url,updated_at,revision,unread,alert_seq,comment_url,activity)
                         VALUES (:username,:thread_id,:title,:repo,:kind,:reason,:url,:updated_at,:revision,:unread,:alert_seq,:comment_url,:activity)''',
-                        {**item, 'username': username, 'alert_seq': seq if account else 0})
+                        {**item, 'username': username, 'alert_seq': alert_seq})
                 for item_id, updated, _ in followed:
                     con.execute('UPDATE contributions SET follow_updated_at=? WHERE username=? AND id=? AND followed=1',
                                 (updated, username, item_id))
