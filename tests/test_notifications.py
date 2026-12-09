@@ -196,6 +196,7 @@ class TestNotifications(unittest.TestCase):
         client = FakeClient([new_pr, thread('comment', updated='2026-11-10T00:03:00Z')], detail={
             '/repos/example/demo/pulls/42': {'html_url': pr_url, 'created_at': opened_at, 'user': {'login': 'pr-author'}},
             '/repos/example/demo/issues/comments/11': {'html_url': pr_url + '#issuecomment-11',
+                                                      'created_at': '2026-11-10T00:03:00Z',
                                                       'user': {'login': 'comment-author'}},
         })
         self.assertEqual(self.monitor.poll(client)['new'], 2)
@@ -206,6 +207,46 @@ class TestNotifications(unittest.TestCase):
         client.lookups.clear()
         self.assertEqual(self.monitor.poll(client)['new'], 0)
         self.assertEqual(client.lookups, [])
+
+    def test_popup_identifies_issue_and_pr_closers_and_distinguishes_merges(self):
+        self.monitor.poll(FakeClient())
+        self.advance()
+        timestamp = '2026-11-10T00:02:00Z'
+        api = 'https://api.github.com/repos/example/demo/'
+        issue = thread('issue', timestamp, reason='subscribed')
+        issue['subject'] = {**issue['subject'], 'type': 'Issue', 'url': api + 'issues/41'}
+        closed = thread('closed', timestamp, reason='state_change')
+        merged = thread('merged', timestamp, reason='review_requested')
+        merged['subject']['url'] = api + 'pulls/43'
+
+        def event(action, user):
+            return {'event': action, 'actor': {'login': user}, 'created_at': timestamp}
+
+        client = FakeClient([issue, closed, merged], detail={
+            '/repos/example/demo/issues/41/events': [event('closed', 'issue-maintainer')],
+            '/repos/example/demo/issues/42/events': [event('closed', 'pr-maintainer')],
+            '/repos/example/demo/issues/43/events': [event('closed', 'automation[bot]'), event('merged', 'reviewer')],
+            '/repos/example/demo/issues/comments/11': {
+                'html_url': 'https://github.com/example/demo/issues/41#issuecomment-11',
+                'created_at': '2026-11-09T23:58:00Z', 'user': {'login': 'old-commenter'},
+            },
+        })
+        self.assertEqual(self.monitor.poll(client)['new'], 3)
+        cards = {card['url'].rsplit('/', 1)[-1]: card for card in self.cards()}
+        self.assertEqual({number: card['activity'] for number, card in cards.items()}, {
+            '41': '@issue-maintainer closed this issue',
+            '42': '@pr-maintainer closed this PR without merging',
+            '43': '@reviewer merged this PR',
+        })
+        self.assertTrue(all(not card['comment_url'] for card in cards.values()))
+
+    def test_closure_attribution_ignores_older_closes_and_reopened_items(self):
+        lookup = n.notification_actors.Lookup(FakeClient(), 'sample-user')
+        updated = datetime(2026, 11, 10, 0, 2, tzinfo=timezone.utc)
+        close = {'event': 'closed', 'actor': {'login': 'prior-closer'}, 'created_at': '2026-11-10T00:01:55Z'}
+        reopen = {'event': 'reopened', 'actor': {'login': 'maintainer'}, 'created_at': '2026-11-10T00:02:00Z'}
+        self.assertEqual(lookup.closing_activity([close, reopen], 'issues', updated, float('inf')), '')
+        self.assertEqual(lookup.closing_activity([close], 'issues', updated, 3), '')
 
     def test_review_popup_identifies_the_requester_for_me_or_a_verified_team(self):
         self.monitor.poll(FakeClient())

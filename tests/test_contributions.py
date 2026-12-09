@@ -219,13 +219,28 @@ class TestContributions(unittest.TestCase):
         self.assertEqual(monitor.poll(client)['new'],0)
         self.assertEqual(monitor.snapshot()['items'][0]['reason'],'contribution')
 
+        closed_at = '2026-11-11T00:00:00Z'
+
+        def get(route, params=None, *, timeout=35):
+            if route == '/user':
+                return PROFILE, {}
+            if route.endswith('/issues/1/events'):
+                return [{'event': 'closed', 'actor': {'login': 'maintainer'}, 'created_at': closed_at}], {}
+            return {**pr(), 'updated_at': closed_at, 'closed_at': closed_at}, {}
+
+        client.get.side_effect = get
+        with app.db_conn() as con:
+            con.execute('UPDATE notification_monitor SET next_check=NULL')
+        self.assertEqual(monitor.poll(client)['new'], 1)
+        self.assertEqual(monitor.snapshot()['items'][0]['activity'], '@maintainer closed this PR without merging')
+
     def test_follow_failure_does_not_block_other_notifications(self):
         data,_=self.scan()
         with app.db_conn() as con:
             c.update(con,{'username':'sample-user','id':data['items'][0]['id'],'followed':True})
             con.execute('INSERT INTO notification_accounts VALUES (?,?,?)',('sample-user','2026-11-09T00:00:00Z',None))
         client=Mock(interval=60)
-        def get(route):
+        def get(route, params=None, *, timeout=35):
             if route=='/user': return PROFILE,{}
             raise n.APIError('PR no longer accessible',300)
         client.get.side_effect=get
