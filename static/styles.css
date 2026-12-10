@@ -353,6 +353,13 @@ button.daily-marker:hover{border-color:var(--accent)}
 
 /* Notification inbox uses the active theme's colours. */
 #notifications-panel{padding:25px}
+.notification-check-feedback{margin:0}
+.notification-check-feedback:not(:empty){
+  margin:12px 0;padding:8px 12px;border-left:3px solid var(--accent);border-radius:4px;
+  background:var(--surface2);color:var(--text);font-size:13px;line-height:1.5;overflow-wrap:anywhere
+}
+.notification-check-feedback[data-tone="warning"]{border-left-color:var(--amber)}
+.notification-check-feedback[data-tone="error"]{border-left-color:var(--red)}
 .notification-filters {
   display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) minmax(0,1.5fr);
   gap:10px 12px;margin:16px 0 12px

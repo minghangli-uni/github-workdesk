@@ -3,7 +3,7 @@
 // Cache appearance for first paint; the database stores the saved preference.
 const AVAILABLE_THEMES = new Set(Array.from(document.getElementById('theme-select').options, option => option.value));
 let notificationData = null;
-let notificationRequestRunning = false;
+let notificationRequest = null;
 let selectedTheme = 'system';
 try { selectedTheme = localStorage.getItem('github-workdesk-theme') || 'system'; } catch (_) {}
 if (!AVAILABLE_THEMES.has(selectedTheme)) selectedTheme = 'system';
@@ -359,6 +359,7 @@ function renderNotificationHealth() {
   const button = $('check-github-notifications');
   button.classList.toggle('hidden', !local);
   button.disabled = manualNotificationCheck || !notificationData?.enabled || syncCoolingDown(notificationData.github_retry_at);
+  button.setAttribute('aria-busy', String(manualNotificationCheck));
   button.textContent = manualNotificationCheck ? 'Checking GitHub notifications…' : 'Check GitHub notifications';
   return warning;
 }
@@ -470,14 +471,20 @@ function renderNotifications(){
   const count = data.status.last_new_count;
   const result = count == null ? '' : count === 0 ? ' No new alerts in that check.'
     : ` That check found ${count} new or updated notification${count === 1 ? '' : 's'}.`;
-  const status = (warning ? warning.title + '. ' : '') + last + result;
-  $('notification-status').textContent=status;
-  $('notification-settings-status').textContent=status;
+  const summary = last + result;
+  const inboxStatus = warning ? `${warning.title}. ${warning.message} ${summary}` : summary;
+  const settingsStatus = warning ? `${warning.title}. ${summary}` : summary;
+  if ($('notification-status').textContent !== inboxStatus) $('notification-status').textContent = inboxStatus;
+  if ($('notification-settings-status').textContent !== settingsStatus) $('notification-settings-status').textContent = settingsStatus;
   renderNotificationInbox();
 }
-async function refreshNotifications(){
-  if(notificationRequestRunning)return;
-  notificationRequestRunning=true;
+function refreshNotifications() {
+  if (!notificationRequest) {
+    notificationRequest = fetchNotificationSnapshot().finally(() => { notificationRequest = null; });
+  }
+  return notificationRequest;
+}
+async function fetchNotificationSnapshot(){
   const focusVersion=notificationFocusVersion;
   try{
     const next=await request('/api/notifications');
@@ -501,29 +508,51 @@ async function refreshNotifications(){
       }
     }
   }catch(e){notificationFetchError=e.message;renderNotifications()}
-  finally{notificationRequestRunning=false}
 }
+
+function showNotificationCheckFeedback(message, tone = 'info') {
+  const feedback = $('notification-check-feedback');
+  feedback.dataset.tone = tone;
+  feedback.textContent = message;
+}
+
 async function checkNotificationsNow() {
   if (manualNotificationCheck) return;
-  manualNotificationCheck=true;
+  manualNotificationCheck = true;
   renderNotificationHealth();
+  showNotificationCheckFeedback('Checking GitHub notifications…');
   try {
-    const result=await request('/api/notifications/check',{method:'POST',body:'{}'});
-    await refreshNotifications();
+    const result = await request('/api/notifications/check', {method:'POST', body:'{}'});
     switch (result.status) {
-      case 'success':
-        toast((result.new ? `GitHub check finished. ${result.new} new or updated notification(s).`
-          : 'GitHub check finished. No new alerts.') + (result.partial ? ' Some followed PRs could not be checked.' : ''), !!result.partial);
+      case 'success': {
+        const count = result.new;
+        const summary = count ? `${count} new or updated notification${count === 1 ? '' : 's'}.` : 'No new alerts.';
+        const detail = result.partial ? ' Some followed pull requests could not be checked.' : '';
+        showNotificationCheckFeedback(`GitHub check complete. ${summary}${detail}`, result.partial ? 'warning' : 'info');
         break;
-      case 'waiting': toast('Try again after ' + formatTime(result.next_check) + '.'); break;
-      case 'busy': toast('A notification check is already running.'); break;
-      case 'disabled': toast('Automatic notification checks are paused.'); break;
-      case 'error': toast(result.error,true); break;
+      }
+      case 'waiting':
+        showNotificationCheckFeedback(`GitHub check deferred. Try again after ${formatTime(result.next_check)}.`, 'warning');
+        break;
+      case 'busy':
+        showNotificationCheckFeedback('A GitHub notification check is already running. The inbox will refresh automatically.');
+        break;
+      case 'disabled':
+        showNotificationCheckFeedback('GitHub checks are paused. Turn on automatic checks in Settings to check again.', 'warning');
+        break;
+      case 'error':
+        showNotificationCheckFeedback(`GitHub notification check failed. ${result.error}`, 'error');
+        break;
+      default:
+        showNotificationCheckFeedback('Workdesk could not confirm the result of the GitHub check. Try again.', 'error');
     }
+    // A snapshot started before the check completed may still show the old inbox.
+    await notificationRequest;
+    await refreshNotifications();
   } catch (error) {
-    toast(error.message,true);
+    showNotificationCheckFeedback(`GitHub notification check failed. ${error.message}`, 'error');
   } finally {
-    manualNotificationCheck=false;
+    manualNotificationCheck = false;
     renderNotificationHealth();
   }
 }

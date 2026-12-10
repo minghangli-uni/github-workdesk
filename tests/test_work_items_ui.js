@@ -200,7 +200,7 @@ test('the shared header switches Focus Mode on and off with an accessible presse
   const header = html.match(/<header class="topbar">([\s\S]*?)<\/header>/)[1];
   assert.match(header, /id="today-label"[\s\S]*id="notification-focus-toggle"[\s\S]*id="notification-bell"/);
   assert.doesNotMatch(header, /check-github-notifications/);
-  assert.match(html, /id="check-github-notifications" type="button">Check GitHub notifications<\/button>/);
+  assert.match(html, /id="check-github-notifications" type="button" aria-controls="notification-check-feedback">Check GitHub notifications<\/button>/);
   assert.doesNotMatch(html, /notifications-check-now|notification-focus-inbox|notification-focus-settings/);
 });
 
