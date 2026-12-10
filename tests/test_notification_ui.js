@@ -6,8 +6,78 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
+const app = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
+
+function checkHarness(request, fetchNotificationSnapshot = async () => {}) {
+  const feedback = {textContent:'', dataset:{}};
+  const healthStates = [];
+  const sandbox = {
+    $: () => feedback, request, fetchNotificationSnapshot,
+    formatTime: () => '4:45 pm',
+    renderNotificationHealth: () => healthStates.push(vm.runInContext('manualNotificationCheck', sandbox)),
+  };
+  vm.createContext(sandbox);
+  const refresh = app.slice(app.indexOf('function refreshNotifications()'), app.indexOf('async function fetchNotificationSnapshot()'));
+  const check = app.slice(app.indexOf('function showNotificationCheckFeedback('), app.indexOf('async function markNotificationsRead('));
+  vm.runInContext('let notificationRequest = null; let manualNotificationCheck = false;\n' + refresh + check, sandbox);
+  return {feedback, healthStates, check: sandbox.checkNotificationsNow, refresh: sandbox.refreshNotifications};
+}
+
+test('manual check leaves a visible result and refreshes past any older in-flight snapshot', async () => {
+  let releaseSnapshot;
+  const oldSnapshot = new Promise(resolve => { releaseSnapshot = resolve; });
+  let releaseCheck;
+  const reply = new Promise(resolve => { releaseCheck = resolve; });
+  let fetches = 0;
+  let checks = 0;
+  const app = checkHarness(async (url, options) => {
+    assert.equal(url, '/api/notifications/check');
+    assert.equal(options.method, 'POST');
+    checks++;
+    return reply;
+  }, async () => {
+    if (++fetches === 1) await oldSnapshot;
+  });
+  const first = app.refresh();
+  const checking = app.check();
+  await app.check();
+  assert.equal(checks, 1);
+  assert.equal(app.feedback.textContent, 'Checking GitHub notifications…');
+  releaseCheck({status:'success', new:0});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.feedback.textContent, 'GitHub check complete. No new alerts.');
+  assert.equal(fetches, 1);
+
+  releaseSnapshot();
+  await Promise.all([first, checking]);
+  assert.deepEqual(app.healthStates, [true, false]);
+  assert.equal(fetches, 2);
+  await app.refresh();
+  assert.equal(app.feedback.textContent, 'GitHub check complete. No new alerts.');
+});
+
+test('manual check reports updates, deferred and busy checks, partial results and failures inline', async () => {
+  const cases = [
+    [{status:'success', new:1}, /1 new or updated notification\./, 'info'],
+    [{status:'success', new:2, partial:true}, /2 new or updated notifications.*Some followed pull requests/, 'warning'],
+    [{status:'waiting', next_check:'2026-12-10T05:45:00Z'}, /Try again after 4:45 pm/, 'warning'],
+    [{status:'busy'}, /already running/, 'info'],
+    [{status:'disabled'}, /Turn on automatic checks in Settings/, 'warning'],
+    [{status:'error', error:'Sign in to GitHub.'}, /check failed.*Sign in to GitHub/, 'error'],
+    [new Error('Could not connect.'), /check failed.*Could not connect/, 'error'],
+  ];
+  for (const [result, expected, tone] of cases) {
+    const {check, feedback} = checkHarness(async () => {
+      if (result instanceof Error) throw result;
+      return result;
+    });
+    await check();
+    assert.match(feedback.textContent, expected);
+    assert.equal(feedback.dataset.tone, tone);
+  }
+});
+
 test('saving other notification settings preserves opacity changed in the Mac popup', async () => {
-  const app = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
   const save = app.slice(app.indexOf('async function saveNotificationSettings('),
     app.indexOf('async function allowBrowserNotifications('));
   const slider = {value: '92', defaultValue: '92'};
@@ -40,7 +110,6 @@ test('saving other notification settings preserves opacity changed in the Mac po
 
 
 test('inbox filters combine and bulk read uses only visible unread threads', () => {
-  const app = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
   const inbox = app.slice(app.indexOf('const notificationInboxFields ='),
     app.indexOf('function renderNotifications()'));
   const controls = Object.fromEntries(['read', 'reason', 'kind', 'repo']
