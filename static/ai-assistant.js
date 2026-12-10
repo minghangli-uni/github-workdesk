@@ -156,8 +156,12 @@ async function toggleAI(open) {
   $('ai-panel').hidden = !open;
   $('ai-launch').setAttribute('aria-expanded', String(open));
   if (!open) {
-    cancelAIVoice();
     $('ai-launch').focus();
+    return;
+  }
+  if (aiRecording) {
+    resizeAIPrompt();
+    $('ai-voice').focus();
     return;
   }
   if (!aiPanel.initializedRange) {
@@ -814,7 +818,7 @@ async function sendAIMessage(event) {
   const prompt = draft.trim();
   if (!prompt || aiRecording || aiPanel.sending || aiPanel.configuring) return;
   if (prompt.length > $('ai-prompt').maxLength) {
-    aiStatus('ai-chat-status', 'Shorten the draft before sending.', true);
+    showAIDraftLimit();
     return;
   }
   if (!canContinueAIChat()) {

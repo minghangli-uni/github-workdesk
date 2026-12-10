@@ -1,8 +1,11 @@
 'use strict';
 
-const AI_VOICE_LIMIT_SECONDS = 10 * 60;
+const AI_VOICE_LIMIT_SECONDS = 4 * 60 * 60;
+const AI_VOICE_LIMIT_NOTICE = 'Four-hour recording limit reached.';
 const AI_VOICE_SEGMENT_SECONDS = 60;
 const AI_VOICE_MIN_SECONDS = .2;
+const AI_VOICE_MEMORY_LIMIT = 64 * 1024 * 1024;
+const AI_VOICE_BUFFER_LIFETIME = 24 * 60 * 60 * 1000;
 let aiRecording = null;
 
 function showAIVoice(phase) {
@@ -12,9 +15,46 @@ function showAIVoice(phase) {
   button.setAttribute('aria-pressed', String(recording));
   $('ai-voice-label').textContent = recording ? 'Stop recording' : phase === 'retry' ? 'Retry transcription' : 'Dictate';
   $('ai-voice-meter').hidden = !recording;
-  $('ai-voice-partial').hidden = phase !== 'retry';
+  showAIVoicePartial();
+  for (const id of ['ai-new', 'ai-history-toggle', 'ai-connections']) $(id).disabled = !!phase || aiPanel.sending;
   button.disabled = phase === 'starting' || phase === 'transcribing' || aiPanel.sending;
   $('ai-send').disabled = !!phase || aiPanel.sending;
+}
+
+function showAIVoicePartial() {
+  const button = $('ai-voice-partial');
+  const phase = aiRecording?.phase;
+  const available = aiRecording?.segments.some(segment => segment.text.trim());
+  button.hidden = !(phase === 'retry' || (phase === 'transcribing' && available));
+  button.textContent = available ? 'Use available text' : 'Discard recording';
+}
+
+async function openAIVoiceBuffer(session) {
+  try {
+    const root = await navigator.storage?.getDirectory?.();
+    if (!root || aiRecording !== session) return;
+    const parent = await root.getDirectoryHandle('workdesk-dictation', {create:true});
+    const now = Date.now();
+    for await (const name of parent.keys()) {
+      const created = /^(\d+)-[\da-f-]+$/.exec(name);
+      if (created && now - Number(created[1]) > AI_VOICE_BUFFER_LIFETIME) {
+        await parent.removeEntry(name, {recursive:true}).catch(() => {});
+      }
+    }
+    if (aiRecording !== session) return;
+    const name = `${now}-${crypto.randomUUID()}`;
+    const directory = await parent.getDirectoryHandle(name, {create:true});
+    session.buffer = {parent, name, directory};
+    if (aiRecording !== session) discardAIVoiceBuffer(session);
+  } catch {
+    // Ordinary recordings also work when private browser storage is unavailable.
+  }
+}
+
+function discardAIVoiceBuffer(session) {
+  if (!session.buffer) return;
+  const {parent, name} = session.buffer;
+  void session.writes.then(() => parent.removeEntry(name, {recursive:true})).catch(() => {});
 }
 
 function releaseAIVoice(session) {
@@ -30,6 +70,7 @@ function cancelAIVoice() {
   aiRecording = null;
   releaseAIVoice(session);
   session.controller.abort();
+  discardAIVoiceBuffer(session);
   showAIVoice('');
   aiStatus('ai-chat-status', '');
 }
@@ -63,29 +104,66 @@ function aiVoiceWAV(chunks, rate) {
   return view.buffer;
 }
 
+function releaseAIVoiceSegment(session, segment) {
+  if (!segment.audio) return;
+  session.bufferedBytes -= segment.audio.byteLength;
+  segment.audio = null;
+}
+
+async function bufferAIVoiceSegment(session, segment) {
+  if (aiRecording !== session || session.bufferUnavailable) return;
+  let writer;
+  try {
+    const handle = await session.buffer.directory.getFileHandle(segment.name, {create:true});
+    writer = await handle.createWritable();
+    await writer.write(segment.audio);
+    await writer.close();
+    segment.file = handle;
+    releaseAIVoiceSegment(session, segment);
+  } catch {
+    session.bufferUnavailable = true;
+    await writer?.abort().catch(() => {});
+  }
+}
+
 function queueAIVoiceSegment(session, segment) {
   session.queue = session.queue.then(async () => {
+    await segment.stored;
     if (aiRecording !== session) return;
     try {
-      const result = await request('/api/ai/voice', {method:'POST', body:segment.audio, signal:session.controller.signal,
+      const audio = segment.file ? await segment.file.getFile() : segment.audio;
+      const result = await request('/api/ai/voice', {method:'POST', body:audio, signal:session.controller.signal,
         headers:{'Content-Type':'audio/wav', 'X-Workdesk-Voice-Model':session.model}});
       if (typeof result.text !== 'string') throw Error('TypeWhisper returned an invalid transcript.');
       segment.text = result.text;
-      segment.audio = null;
+      releaseAIVoiceSegment(session, segment);
+      if (segment.file) {
+        await session.buffer.directory.removeEntry(segment.name).catch(() => {});
+        segment.file = null;
+      }
       segment.error = '';
     } catch (error) {
       segment.error = error.message || 'The audio could not be transcribed.';
     }
+    if (aiRecording === session && session.phase === 'transcribing') showAIVoicePartial();
   });
 }
 
 function flushAIVoiceSegment(session) {
   if (!session.frames) return;
-  const segment = {audio:aiVoiceWAV(session.chunks, session.audio.sampleRate), text:'', error:''};
+  const segment = {name:`${session.segments.length}.wav`, audio:aiVoiceWAV(session.chunks, session.audio.sampleRate),
+    text:'', error:''};
+  session.bufferedBytes += segment.audio.byteLength;
   session.segments.push(segment);
   session.chunks = [];
   session.frames = session.quietFrames = 0;
+  if (session.buffer && !session.bufferUnavailable) {
+    segment.stored = session.writes = session.writes.then(() => bufferAIVoiceSegment(session, segment));
+  }
   queueAIVoiceSegment(session, segment);
+  if (session.bufferedBytes >= AI_VOICE_MEMORY_LIMIT) {
+    void stopAIVoice(session, 'Recording stopped because the temporary audio buffer filled up.');
+  }
 }
 
 function captureAIVoiceSamples(session, samples) {
@@ -106,7 +184,7 @@ function captureAIVoiceSamples(session, samples) {
       flushAIVoiceSegment(session);
     }
   }
-  if (session.totalFrames === limit && session.phase === 'recording') void stopAIVoice(session, true);
+  if (session.totalFrames === limit) void stopAIVoice(session, AI_VOICE_LIMIT_NOTICE);
 }
 
 function aiVoiceLevel(samples) {
@@ -115,7 +193,9 @@ function aiVoiceLevel(samples) {
 }
 
 function formatAIVoiceTime(seconds) {
-  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
 function startAIVoiceMeter(session, analyser) {
@@ -123,13 +203,12 @@ function startAIVoiceMeter(session, analyser) {
   const bars = [...$('ai-voice-wave').children];
   const levels = bars.map(() => 0);
   const samples = new Float32Array(analyser.fftSize);
-  const started = performance.now();
   const limit = formatAIVoiceTime(AI_VOICE_LIMIT_SECONDS);
   let lastFrame = -Infinity;
   let lastSecond = -1;
   const draw = now => {
     if (aiRecording !== session || session.phase !== 'recording') return;
-    const seconds = Math.max(0, Math.min(AI_VOICE_LIMIT_SECONDS, Math.floor((now - started) / 1000)));
+    const seconds = Math.floor(session.totalFrames / session.audio.sampleRate);
     if (seconds !== lastSecond) {
       timer.textContent = formatAIVoiceTime(seconds) + ' / ' + limit;
       lastSecond = seconds;
@@ -143,7 +222,22 @@ function startAIVoiceMeter(session, analyser) {
     }
     session.meterFrame = requestAnimationFrame(draw);
   };
-  draw(started);
+  draw(performance.now());
+}
+
+function showAIDraftLimit(notice = '') {
+  const limit = $('ai-prompt').maxLength.toLocaleString('en-US');
+  aiStatus('ai-chat-status', `${notice ? notice + ' ' : ''}Shorten the draft to ${limit} characters before sending.`, true);
+  const download = aiTextButton('Download draft');
+  download.onclick = () => {
+    const url = URL.createObjectURL(new Blob([$('ai-prompt').value], {type:'text/plain;charset=utf-8'}));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'workdesk-draft.txt';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  $('ai-chat-status').append(' ', download);
 }
 
 function insertAIVoice(text, notice = '') {
@@ -158,17 +252,22 @@ function insertAIVoice(text, notice = '') {
   aiPanel.dictatedDraft = true;
   prompt.focus();
   resizeAIPrompt();
-  const tooLong = prompt.value.length > maxLength;
-  const lengthNote = tooLong ? 'Shorten the draft before sending.' : 'Review it before sending.';
-  aiStatus('ai-chat-status', [notice || 'Transcription added.', lengthNote].join(' '), !!notice || tooLong);
+  if (prompt.value.length > maxLength) {
+    showAIDraftLimit(notice || 'Transcription added.');
+  } else {
+    aiStatus('ai-chat-status', `${notice || 'Transcription added.'} Review it before sending.`, !!notice);
+  }
 }
 
 function useAIVoiceTranscript(session, partial = false) {
   aiRecording = null;
   releaseAIVoice(session);
+  session.controller.abort();
+  discardAIVoiceBuffer(session);
   showAIVoice('');
   const text = session.segments.map(segment => segment.text.trim()).filter(Boolean).join('\n\n');
-  if (text) insertAIVoice(text, partial ? 'Available transcription added. Some audio could not be transcribed.' : '');
+  const notice = partial ? 'Available transcription added. Some audio could not be transcribed.' : session.stopNotice;
+  if (text) insertAIVoice(text, notice);
   else aiStatus('ai-chat-status', partial ? 'Recording discarded.' : 'No speech was recognised. Try speaking a little closer to the microphone.', !partial);
 }
 
@@ -180,8 +279,6 @@ async function finishAIVoice(session) {
     useAIVoiceTranscript(session);
     return;
   }
-  const partial = session.segments.some(segment => segment.text.trim());
-  $('ai-voice-partial').textContent = partial ? 'Use available text' : 'Discard recording';
   session.phase = 'retry';
   showAIVoice(session.phase);
   aiStatus('ai-chat-status', `${failed.length} recording ${failed.length === 1 ? 'segment needs' : 'segments need'} a retry. ${failed[0].error}`, true);
@@ -195,11 +292,12 @@ function retryAIVoice(session) {
   void finishAIVoice(session);
 }
 
-async function stopAIVoice(session, limitReached = false) {
+async function stopAIVoice(session, notice = '') {
   if (aiRecording !== session || session.phase !== 'recording') return;
   session.phase = 'transcribing';
+  session.stopNotice = notice && notice !== AI_VOICE_LIMIT_NOTICE ? `${notice} Transcription added.` : '';
   showAIVoice(session.phase);
-  aiStatus('ai-chat-status', limitReached ? 'Ten-minute limit reached. Finishing transcription…' : 'Finishing transcription on this Mac…');
+  aiStatus('ai-chat-status', `${notice ? notice + ' ' : ''}Finishing transcription on this Mac…`);
   clearTimeout(session.timer);
   cancelAnimationFrame(session.meterFrame);
   session.stream.getTracks().forEach(track => track.stop());
@@ -234,7 +332,7 @@ async function startAIVoice() {
   let session;
   try {
     session = {audio:new AudioContext(), controller:new AbortController(), chunks:[], segments:[],
-      frames:0, quietFrames:0, totalFrames:0, queue:Promise.resolve(), phase:'starting'};
+      frames:0, quietFrames:0, totalFrames:0, bufferedBytes:0, queue:Promise.resolve(), writes:Promise.resolve(), phase:'starting'};
     aiRecording = session;
     showAIVoice(session.phase);
     aiStatus('ai-chat-status', 'Checking TypeWhisper…');
@@ -244,6 +342,8 @@ async function startAIVoice() {
     if (aiRecording !== session) return;
     if (!model || !label) throw Error('Dictation could not select a local model. Refresh Workdesk and try again.');
     session.model = model;
+    await openAIVoiceBuffer(session);
+    if (aiRecording !== session) return;
     session.stream = await navigator.mediaDevices.getUserMedia({video:false, audio:{channelCount:1}});
     if (aiRecording !== session) {
       releaseAIVoice(session);
@@ -264,7 +364,7 @@ async function startAIVoice() {
     session.stream.getAudioTracks().forEach(track => {
       track.addEventListener('ended', () => stopAIVoice(session), {once:true});
     });
-    session.timer = setTimeout(() => stopAIVoice(session, true), AI_VOICE_LIMIT_SECONDS * 1000);
+    session.timer = setTimeout(() => stopAIVoice(session, AI_VOICE_LIMIT_NOTICE), AI_VOICE_LIMIT_SECONDS * 1000);
     showAIVoice(session.phase);
     startAIVoiceMeter(session, analyser);
     aiStatus('ai-chat-status', `Listening with ${label} on this Mac. Click Stop recording when you’re done.`);
@@ -283,7 +383,7 @@ function bindAIVoice() {
     return stopAIVoice(aiRecording);
   };
   $('ai-voice-partial').onclick = () => {
-    if (aiRecording?.phase === 'retry') useAIVoiceTranscript(aiRecording, true);
+    if (aiRecording && !$('ai-voice-partial').hidden) useAIVoiceTranscript(aiRecording, true);
   };
   window.addEventListener('pagehide', cancelAIVoice);
 }
