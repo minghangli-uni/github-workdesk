@@ -34,6 +34,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import PROJECT_ROOT as ROOT
 from .ai import assistant as ai_assistant
 from .ai import chat_lookup, voice_dictation
+from .ai import work_profile
 from .ai import work_report as ai_work_report
 from .github import contributions, pr_dependencies, pr_readiness, sync_diagnostics
 from .github import rate_limit as github_rate
@@ -341,6 +342,18 @@ def lookup_public_github(plan):
         client = GitHubClient(token, timeout=6, text_matches=True) if token else None
         return chat_lookup.personal_lookup(client, plan, chat_github_scopes)
     return chat_lookup.github_lookup(GitHubClient('', timeout=6, text_matches=True), plan, chat_github_scopes)
+
+
+def build_ai_work_profile(plan, messages, zulip_lookup):
+    def github_client():
+        try:
+            return GitHubClient(github_token(), timeout=10)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            return None
+
+    with closing(db_conn()) as con:
+        zone = get_settings(con).get('workspace_timezone', '')
+    return work_profile.collect(plan, messages, zone, github_client, zulip_lookup)
 
 
 def build_ai_work_report(plan):
@@ -1577,7 +1590,7 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
                     return zulip_search.search(ZULIP, payload.get('zulip_connection'), plan, zone)
 
                 return self.send_json(AI.chat(payload, lookup=lookup_public_github, work_report=build_ai_work_report,
-                                              zulip_lookup=search_zulip))
+                                              zulip_lookup=search_zulip, profile_lookup=build_ai_work_profile))
             return self.send_json(AI.chat(payload))
         return self.send_json({'error': 'Not found'}, 404)
 

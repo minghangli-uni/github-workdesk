@@ -1,4 +1,5 @@
 import base64
+from datetime import date
 import hashlib
 import importlib.util
 import io
@@ -10,8 +11,71 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
 
 from src.workdesk.ai import assistant as ai
+from src.workdesk.ai import work_profile
+
+
+class TestWorkProfile(unittest.TestCase):
+    def test_public_activity_uses_verified_author_review_and_local_dates(self):
+        url = 'https://github.com/example/project/pull/7'
+        thread = {
+            'url': url, 'title': 'Restart tests', 'createdAt': '2026-12-08T14:00:00Z',
+            'author': {'login': 'Developer'}, 'repository': {'nameWithOwner': 'example/project', 'visibility': 'PUBLIC'},
+            'comments': {'nodes': [
+                {'url': url + '#issuecomment-1', 'author': {'login': 'Collaborator'}, 'createdAt': '2026-12-09T02:00:00Z'},
+                {'url': url + '#issuecomment-2', 'author': {'login': 'Developer'}, 'createdAt': '2026-12-07T04:00:00Z'},
+            ]},
+            'reviews': {'nodes': [
+                {'url': url + '#pullrequestreview-1', 'author': {'login': 'Reviewer'}, 'submittedAt': '2026-12-08T15:00:00Z'},
+                {'url': url + '#pullrequestreview-2', 'author': {'login': 'Reviewer'}, 'submittedAt': '2026-12-12T11:00:00Z'},
+            ]},
+        }
+        private = {**thread, 'url': 'https://github.com/example/private/pull/7', 'title': 'Private excerpt',
+                   'repository': {'nameWithOwner': 'example/private', 'visibility': 'PRIVATE'}}
+        unrelated = {**thread, 'url': 'https://github.com/other/project/pull/7', 'title': 'Out of scope',
+                     'repository': {'nameWithOwner': 'other/project', 'visibility': 'PUBLIC'}}
+        client = Mock()
+        client.get.return_value = {'login': 'developer'}
+        client.graphql.return_value = {'data': {'authored': {'nodes': [thread, private, unrelated]},
+                                                'reviewed': {'nodes': [thread]}, 'commented': {'nodes': []}}}
+        day = date(2026, 12, 9)
+        result = work_profile.github_activity(client, None, {'example'}, set(), day, day, ZoneInfo('Australia/Melbourne'))
+        client.get.assert_called_once_with('/user')
+        self.assertEqual(client.graphql.call_args.args[0].count('is:public'), 3)
+        records = {row['role']: row for row in result['records']}
+        self.assertEqual(set(records), {'opened pull request', 'received review', 'received comment'})
+        self.assertEqual(records['received comment']['participant'], 'Collaborator')
+        self.assertEqual({row['repository'] for row in records.values()}, {'example/project'})
+
+        client.get.return_value = {'login': 'Reviewer'}
+        reviewed = work_profile.github_activity(client, 'reviewer', {'example'}, set(), day, day,
+                                                 ZoneInfo('Australia/Melbourne'))['records']
+        self.assertEqual([(row['role'], row['url'], row['date']) for row in reviewed],
+                         [('reviewed pull request', url + '#pullrequestreview-1', '2026-12-09')])
+        self.assertEqual(client.get.call_args.args, ('/users/reviewer',))
+
+    def test_named_profile_requires_user_supplied_github_handle(self):
+        plan = {'person': {'github': 'different-login', 'zulip': {'name': 'Dougie Example'}},
+                'zulip_scope': {'channel': 'Development'}, 'start': '2026-12-01', 'end': '2026-12-10'}
+        messages = [{'role': 'assistant', 'content': 'Could it be @different-login?'},
+                    {'role': 'user', 'content': 'Summarize the work of Dougie Example.'}]
+        client = Mock()
+        zulip = Mock(return_value={'matches': [], 'status': 'no matches'})
+        report = work_profile.collect(plan, messages, '', client, zulip)
+        client.assert_not_called()
+        self.assertIn('Ask for', report['github']['status'])
+        zulip.assert_called_once_with({'sender': {'name': 'Dougie Example'}, 'channel': 'Development',
+                                       'mode': 'profile', 'start': '2026-12-01', 'end': '2026-12-10'})
+        self.assertFalse(work_profile.handle_in_user_text('different-login', [
+            {'role': 'user', 'content': 'Check https://github.com/different-login/project'}]))
+        self.assertTrue(work_profile.handle_in_user_text('different-login', [
+            {'role': 'user', 'content': 'Their account is https://github.com/Different-Login, please use it.'}]))
+
+        literal_handle = {**plan, 'person': {**plan['person'], 'github': 'self'}}
+        work_profile.collect(literal_handle, messages, '', client, None)
+        client.assert_not_called()
 
 
 class TestAssistant(unittest.TestCase):
@@ -93,6 +157,38 @@ class TestAssistant(unittest.TestCase):
         self.assertNotIn('Other retrieved context', json.dumps(saved))
         self.assertEqual(ai.chat_messages({'messages':[payload['messages'][0], saved,
             {'role':'user','content':'Follow-up'}]})[1], {'role':'assistant', 'content':response['answer']})
+
+    def test_profile_uses_zulip_opt_in_and_keeps_verified_links_from_both_sources(self):
+        settings = self.assistant.configure({'provider': 'compatible', 'model': 'test', 'endpoint': ai.LOCAL_ENDPOINT})
+        payload = {'provider': 'compatible', 'connection': settings['providers']['compatible']['connection'],
+                   'zulip_connection': 'fixture-connection', 'chat_id': None,
+                   'messages': [{'role': 'user', 'content': 'Summarize my work using GitHub and Zulip.'}]}
+        plan = {'lookup': 'profile', 'person': 'self'}
+        github_url = 'https://github.com/example/project/pull/3'
+        zulip_url = 'https://team.example.test/#narrow/channel/2/topic/Restart/near/8'
+        evidence = {'github': {'records': [{'id': 1, 'url': github_url}]}, 'zulip': {'matches': [
+            {'id': 8, 'sender': 'Adele Example', 'url': zulip_url, 'timestamp': 1770222000,
+             'topic': 'Restart', 'conversation': 'Development', 'content': 'Discussion excerpt'}]}}
+        zulip_lookup = Mock()
+        profile_lookup = Mock(return_value=evidence)
+        with patch.object(self.assistant, 'complete', return_value=json.dumps(plan)):
+            result = self.assistant.chat(payload, zulip_lookup=zulip_lookup, profile_lookup=profile_lookup)
+        self.assertEqual(result, {'zulip_required': True})
+        profile_lookup.assert_not_called()
+        zulip_lookup.assert_not_called()
+
+        answer = {'points': [{'text': 'Discussed restart files [[github:1]] [[github:999]]', 'source_ids': [8, 999]}]}
+        with patch.object(self.assistant, 'complete', side_effect=[json.dumps(plan), json.dumps(answer)]) as complete:
+            result = self.assistant.chat({**payload, 'search_zulip': True}, zulip_lookup=zulip_lookup,
+                                         profile_lookup=profile_lookup)
+        profile_lookup.assert_called_once_with(plan, payload['messages'], zulip_lookup)
+        self.assertIn(github_url, result['reply'])
+        self.assertIn(zulip_url, result['reply'])
+        self.assertNotIn('999', result['reply'])
+        self.assertEqual([source['id'] for source in result['zulip_sources']], [8])
+        attached = complete.call_args.args[4][-1]['content'].split(' (reference data)\n')[-1]
+        self.assertEqual(json.loads(attached), evidence)
+        self.assertNotIn('Discussion excerpt', json.dumps(self.assistant.history(result['chat_id'])))
 
     def test_configured_keys_are_private_and_do_not_follow_an_endpoint_change(self):
         data = self.assistant.configure({'provider': 'compatible', 'model': 'local-model',

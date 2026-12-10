@@ -95,6 +95,7 @@ SOURCE_FILES=(
   src/workdesk/ai/assistant.py
   src/workdesk/ai/chat_lookup.py
   src/workdesk/ai/voice_dictation.py
+  src/workdesk/ai/work_profile.py
   src/workdesk/ai/work_report.py
   src/workdesk/app.py
   src/workdesk/github/__init__.py
