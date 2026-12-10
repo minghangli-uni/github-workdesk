@@ -93,7 +93,7 @@ def search_plan(plan):
         raise ValueError
     terms = list(dict.fromkeys(filter(None, (plan_text(query, 130) for query in queries))))
     scope, mode = plan.get('scope', 'personal'), plan.get('mode', 'search')
-    if not isinstance(scope, str) or scope not in zulip.SCOPES or mode not in ('search', 'quote', 'explain'):
+    if not isinstance(scope, str) or scope not in zulip.SCOPES or mode not in ('search', 'quote', 'explain', 'profile'):
         raise ValueError
     sender = plan.get('sender')
     if sender is not None and sender != 'self':
@@ -289,31 +289,46 @@ def matching_messages(connection, terms, narrow, sender, start, end, mode, zone,
             result['matches'].append(item)
             remaining -= size
     result['partial'] |= len(result['matches']) < len(ordered)
-    if mode == 'explain' and result['matches']:
-        anchor = result['matches'][0]['id']
-        try:
-            nearby, _ = zulip.fetch_messages(connection, [{'operator': 'with', 'operand': anchor}],
-                                              anchor=anchor, before=3, after=3, include=True)
-        except zulip.ZulipError:
-            nearby = []
-        # The returned anchor proves the narrow refers to the intended conversation.
-        if any(row['id'] == anchor for row in nearby):
-            context = []
+    if mode in ('explain', 'profile') and result['matches']:
+        anchors = result['matches'][:1]
+        if mode == 'profile':
+            by_topic = {}
+            for item in result['matches']:
+                by_topic.setdefault((item['conversation'], item['topic']), item)
+            anchors = list(by_topic.values())[:3]
+        context = []
+        seen = {item['id'] for item in result['matches']} if mode == 'profile' else {anchors[0]['id']}
+        for message in anchors:
+            anchor = message['id']
+            try:
+                nearby, _ = zulip.fetch_messages(connection, [{'operator': 'with', 'operand': anchor}],
+                                                  anchor=anchor, before=3, after=3, include=True)
+            except zulip.ZulipError:
+                if mode == 'profile':
+                    result['partial'] = True
+                continue
+            # The returned anchor proves the narrow refers to the intended conversation.
+            if not any(row['id'] == anchor for row in nearby):
+                continue
             for row in nearby:
-                if row['id'] == anchor or not isinstance(row.get('content'), str) or not within_dates(row, start, end, zone):
+                if row['id'] in seen or not isinstance(row.get('content'), str) or not within_dates(row, start, end, zone):
                     continue
                 item = zulip.message_for_display(row, connection)
+                if mode == 'profile':
+                    item['context_for'] = anchor
                 size = len(json.dumps(item, ensure_ascii=False))
                 if size <= remaining:
                     context.append(item)
+                    seen.add(row['id'])
                     remaining -= size
-            if context:
-                result['context'] = context
-                result['context_for'] = anchor
+        if context:
+            result['context'] = context
+            if mode == 'explain':
+                result['context_for'] = anchors[0]['id']
     return result
 
 
-def answer_and_sources(answer, result):
+def answer_and_sources(answer, result, *, fallback=None):
     parsed = chat_lookup.read_json_object(answer, limit=32_000)
     reply = parsed.get('answer') if parsed else answer
     relevant = not parsed or parsed.get('relevant') is not False
@@ -346,7 +361,7 @@ def answer_and_sources(answer, result):
             parts.append(f'{bullet}\n\n  {links}' if links else bullet)
     reply = '\n\n'.join(filter(None, parts))
     if not reply:
-        reply = ('See the matching messages below.' if result['matches'] else
+        reply = fallback or ('See the matching messages below.' if result['matches'] else
                  result.get('detail') or 'No matching Zulip messages were returned.')
 
     quote_ids = selected(parsed.get('quote_ids')) if parsed else []

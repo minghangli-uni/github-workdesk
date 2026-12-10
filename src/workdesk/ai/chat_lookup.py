@@ -71,7 +71,7 @@ def read_json_object(answer, limit=2000):
 
 def read_request(answer):
     plan = read_json_object(answer)
-    return plan if plan and plan.get('lookup') in ('github', 'workdesk', 'zulip') else None
+    return plan if plan and plan.get('lookup') in ('github', 'workdesk', 'zulip', 'profile') else None
 
 
 def valid(value, pattern):

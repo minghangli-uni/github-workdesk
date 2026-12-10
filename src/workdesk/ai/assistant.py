@@ -19,6 +19,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 import uuid
 
 from . import chat_lookup
+from . import work_profile
 from . import work_report as ai_work_report
 from ..zulip import search as zulip_search
 from ..http_safety import NoRedirects
@@ -437,7 +438,7 @@ class Assistant:
                             (json.dumps(chat['messages'] + turn), chat_id))
         return chat_id
 
-    def chat(self, payload, local_reply=None, *, lookup=None, work_report=None, zulip_lookup=None):
+    def chat(self, payload, local_reply=None, *, lookup=None, work_report=None, zulip_lookup=None, profile_lookup=None):
         provider = payload.get('provider')
         if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
             raise AIError('Choose a supported model provider.')
@@ -480,10 +481,19 @@ class Assistant:
                 elif payload.get('zulip_connection'):
                     instructions += zulip_search.OPT_IN_INSTRUCTIONS
                     offer_zulip = True
+            if profile_lookup:
+                instructions += work_profile.PLAN_INSTRUCTIONS
+
+                def profile_evidence(plan):
+                    return profile_lookup(plan, payload['messages'],
+                                          zulip_lookup if payload.get('search_zulip') is True else None)
+
+                routes['profile'] = (profile_evidence, 'GitHub and Zulip work profile evidence',
+                                     work_profile.ANSWER_INSTRUCTIONS)
             answer = self.complete(provider, model, key, saved, messages, instructions=instructions)
             zulip_sources = []
             plan = chat_lookup.read_request(answer) if routes or offer_zulip else None
-            if offer_zulip and plan and plan['lookup'] == 'zulip':
+            if offer_zulip and plan and plan['lookup'] in ('zulip', 'profile'):
                 return {'zulip_required': True}
             if plan and plan['lookup'] in routes:
                 callback, label, guide = routes[plan['lookup']]
@@ -495,6 +505,8 @@ class Assistant:
                                        instructions=chat_instructions + guide)
                 if plan['lookup'] == 'zulip':
                     answer, zulip_sources = zulip_search.answer_and_sources(answer, sources)
+                if plan['lookup'] == 'profile':
+                    answer, zulip_sources = work_profile.answer_and_sources(answer, sources)
                 if plan['lookup'] == 'github' and isinstance(answer, str) and answer.strip():
                     answer = answer.strip() + chat_lookup.source_note(sources)
         finally:
