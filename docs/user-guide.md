@@ -63,7 +63,7 @@ Direct requests such as “Add draft release notes to today’s work” or “�
 
 For meeting notes, select **Extract work items** and enter the GitHub handle used for you in the notes. Paste the notes and choose **Extract**. Review the individual actions, edit their titles, statuses and shared date, then choose **Add selected to Daily Work**. Entries are saved as local work items with any matching GitHub links from the notes.
 
-Messages with Markdown formatting open in a rendered view, with an option to view the original Markdown. **Copy request** and **Copy response** copy the original message text.
+Messages with Markdown formatting open in a rendered view, with an option to view the original Markdown. **Copy request** and **Copy response** copy the original message text. Choose **Copy chat** next to **New chat** to copy the full conversation as raw Markdown, including saved Zulip links and quotes. To copy an earlier conversation, open it from **History** first.
 
 ### Dictation on Apple Silicon Macs
 
