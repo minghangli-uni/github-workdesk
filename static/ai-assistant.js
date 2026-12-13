@@ -546,6 +546,56 @@ function appendAIMessage(role, text, scroll = true, zulipSources = []) {
   return message;
 }
 
+function aiChatMarkdown(messages) {
+  return messages.map(({role, content, zulip_sources = []}) => {
+    const sections = [role === 'user' ? '## You' : '## Assistant', content];
+    const sources = [];
+    for (const source of zulip_sources) {
+      const url = aiZulipSourceURL(source.url);
+      if (!url) continue;
+      const label = [source.sender, source.conversation, source.topic].filter(Boolean).join(' · ') || 'Zulip message';
+      const escaped = label.replace(/[\r\n]+/g, ' ').replace(/[\\[\]*_`<>]/g, '\\$&');
+      sources.push(`[${escaped}](<${url.href}>)`);
+      if (source.quote) sources.push(source.quote.replace(/^/gm, '> '));
+    }
+    if (sources.length) sections.push('### Zulip sources', ...sources);
+    return sections.join('\n\n');
+  }).join('\n\n');
+}
+
+let aiCopyTimer;
+
+function resetAIChatCopy() {
+  clearTimeout(aiCopyTimer);
+  const button = $('ai-copy-chat');
+  button.disabled = !aiPanel.messages.length || aiPanel.sending;
+  button.textContent = 'Copy chat';
+  $('ai-copy-fallback').hidden = true;
+  $('ai-copy-markdown').value = '';
+}
+
+async function copyAIChat() {
+  const messages = aiPanel.messages;
+  if (!messages.length || aiPanel.sending) return;
+  resetAIChatCopy();
+  const markdown = aiChatMarkdown(messages);
+  const count = messages.length;
+  const current = () => messages === aiPanel.messages && count === messages.length && !aiPanel.sending;
+  try {
+    await navigator.clipboard.writeText(markdown);
+    if (!current()) return;
+    $('ai-copy-chat').textContent = 'Copied';
+    aiCopyTimer = setTimeout(resetAIChatCopy, 2000);
+  } catch {
+    if (!current()) return;
+    const field = $('ai-copy-markdown');
+    field.value = markdown;
+    $('ai-copy-fallback').hidden = false;
+    field.focus();
+    field.select();
+  }
+}
+
 function aiRecentMessages(prompt) {
   const current = {role:'user', content:prompt};
   const history = aiPanel.messages.slice(-20).map(({role, content}) => ({
@@ -575,6 +625,7 @@ function canContinueAIChat() {
 function showAIChat(chat) {
   aiPanel.chat = chat;
   aiPanel.messages = chat?.messages || [];
+  resetAIChatCopy();
   $('ai-messages').replaceChildren();
   $('ai-welcome').hidden = !!aiPanel.messages.length;
   $('ai-zulip-search').checked = false;
@@ -844,6 +895,7 @@ async function sendAIMessage(event) {
   const connection = settings.providers[provider].connection;
   const messages = extracting ? [aiWorkItemRequest(owner)] : aiRecentMessages(prompt);
   aiPanel.sending = true;
+  resetAIChatCopy();
   showAIVoice('');
   const controls = ['ai-send','ai-prompt','ai-new','ai-connections','ai-work-item-toggle','ai-work-item-owner','ai-zulip-search'];
   for (const id of controls) $(id).disabled = true;
@@ -892,6 +944,7 @@ async function sendAIMessage(event) {
     aiStatus('ai-chat-status', error.message, true);
   } finally {
     aiPanel.sending = false;
+    resetAIChatCopy();
     for (const id of controls) $(id).disabled = false;
     showAIVoice('');
   }
@@ -1015,6 +1068,7 @@ function bindAIAssistant() {
   $('ai-context-options').onchange = renderAISources;
   $('ai-zulip-search').onchange = showAIZulipNote;
   $('ai-new').onclick = startAIChat;
+  $('ai-copy-chat').onclick = copyAIChat;
   $('ai-chat').addEventListener('keydown', selectAIChatText);
   $('ai-panel').querySelectorAll('[data-ai-starter]').forEach(button => {
     button.onclick = () => applyAIStarter(button.dataset.aiStarter);

@@ -384,8 +384,13 @@
             </button>
             <button type="button" id="ai-voice-partial" class="ai-text-button" hidden></button>
             <button type="button" id="ai-new" class="ai-text-button">New chat</button>
+            <button type="button" id="ai-copy-chat" class="ai-text-button" title="Copy this entire chat as raw Markdown" aria-live="polite" disabled>Copy chat</button>
             <a id="ai-plan-usage" class="ai-note" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer" hidden>Using ChatGPT plan · Manage usage</a>
             <button type="submit" id="ai-send" class="button button-primary" title="Shift+Enter" aria-keyshortcuts="Shift+Enter">Send <span aria-hidden="true">↑</span></button>
+          </div>
+          <div id="ai-copy-fallback" hidden>
+            <label for="ai-copy-markdown" class="ai-note">Clipboard unavailable. Copy the selected Markdown manually.</label>
+            <textarea id="ai-copy-markdown" rows="4" readonly spellcheck="false"></textarea>
           </div>
           <p class="ai-note" id="ai-chat-status" role="status" hidden></p>
         </form>

@@ -6,15 +6,16 @@ const vm = require('node:vm');
 
 const assistant = fs.readFileSync(path.join(__dirname, '../static/ai-assistant.js'), 'utf8');
 
-function chatHarness(request) {
+function chatHarness(request, writeText) {
   const elements = new Map();
   const get = id => {
-    if (!elements.has(id)) elements.set(id, {value:'', querySelectorAll:() => []});
+    if (!elements.has(id)) elements.set(id, {value:'', querySelectorAll:() => [], replaceChildren() {}});
     return elements.get(id);
   };
   const messages = [];
   const context = vm.createContext({
     $:get, request, aiRecording:false, state:{data:{}}, showAIVoice() {},
+    navigator:{clipboard:{writeText}}, URL, clearTimeout, setTimeout:() => {},
     buildAIContext:async () => [],
   });
   vm.runInContext(assistant, context);
@@ -26,9 +27,57 @@ function chatHarness(request) {
     messages.push(message);
     return {remove:() => messages.splice(messages.indexOf(message), 1)};
   };
-  return {prompt:get('ai-prompt'), setDraft:context.setAIPrompt,
+  return {prompt:get('ai-prompt'), setDraft:context.setAIPrompt, get, show:context.showAIChat, copy:context.copyAIChat,
     send:() => context.sendAIMessage({preventDefault() {}}), messages};
 }
+
+test('Copy chat includes every saved turn in raw Markdown and excludes drafts and other chats', async () => {
+  const copies = [];
+  const chat = chatHarness(async () => ({reply:'**Done**'}), text => copies.push(text));
+  chat.prompt.value = 'Start here';
+  const sending = chat.send();
+  assert.equal(chat.get('ai-copy-chat').disabled, true);
+  await sending;
+  assert.equal(chat.get('ai-copy-chat').disabled, false);
+  chat.prompt.value = 'Unsent draft';
+  await chat.copy();
+  assert.equal(copies[0], '## You\n\nStart here\n\n## Assistant\n\n**Done**');
+  assert.equal(chat.get('ai-copy-chat').textContent, 'Copied');
+
+  const messages = Array.from({length:24}, (_, i) => ({
+    role:i % 2 ? 'assistant' : 'user', content:'Message ' + i,
+  }));
+  messages[1].content = '```js\nconst value = 1;\n```';
+  messages[23].content = 'A'.repeat(19000);
+  const url = 'https://chat.example.test/#narrow/channel/2/topic/Test/near/42';
+  messages[23].zulip_sources = [{url, sender:'Example', topic:'[Test]', quote:'First\nSecond'}];
+  chat.show({messages});
+  await chat.copy();
+  assert.ok(copies[1].startsWith('## You\n\nMessage 0\n\n## Assistant\n\n' + messages[1].content));
+  assert.equal(copies[1].match(/^## (You|Assistant)$/gm).length, 24);
+  assert.ok(copies[1].includes(messages[23].content));
+  assert.ok(copies[1].endsWith(`[Example · \\[Test\\]](<${url}>)\n\n> First\n> Second`));
+  assert.doesNotMatch(copies[1], /Start here|Unsent draft/);
+  chat.show(null);
+  assert.equal(chat.get('ai-copy-chat').disabled, true);
+  await chat.copy();
+  assert.equal(copies.length, 2);
+});
+
+test('blocked clipboard selects the Markdown for manual copying and clears it on chat switch', async () => {
+  const chat = chatHarness(null, async () => { throw Error('Clipboard blocked'); });
+  const field = chat.get('ai-copy-markdown');
+  let selected;
+  field.focus = () => {};
+  field.select = () => { selected = field.value; };
+  chat.show({messages:[{role:'user', content:'**Question**'}]});
+  await chat.copy();
+  assert.equal(selected, '## You\n\n**Question**');
+  assert.equal(chat.get('ai-copy-fallback').hidden, false);
+  chat.show(null);
+  assert.equal(field.value, '');
+  assert.equal(chat.get('ai-copy-fallback').hidden, true);
+});
 
 test('the AI composer clears on Send before the provider replies', async () => {
   let reply;
