@@ -108,6 +108,26 @@ class TestAssistant(unittest.TestCase):
         self.assertIn('ask one focused question', complete.call_args.kwargs['instructions'])
         self.assertNotIn('saved-only evidence', json.dumps(self.assistant.history(result['chat_id'])))
 
+    def test_report_correction_keeps_prior_instructions_and_supplies_fresh_evidence(self):
+        settings = self.assistant.configure({'provider': 'compatible', 'model': 'test', 'endpoint': ai.LOCAL_ENDPOINT})
+        messages = [{'role': 'user', 'content': 'Two English bullets from 13 November through today.'},
+                    {'role': 'assistant', 'content': 'A maintenance recap.'},
+                    {'role': 'user', 'content': 'Focus on the runtime installation instead.'}]
+        payload = {'provider': 'compatible', 'connection': settings['providers']['compatible']['connection'],
+                   'messages': messages, 'dictated': True}
+        plan = {'lookup': 'workdesk', 'start': '2026-11-13', 'end': '2026-12-14',
+                'scope': 'all', 'topics': ['plotter runtime']}
+        lookup = Mock(return_value={'discussions': {'records': [{'title': 'Install the plotter'}]}})
+        with patch.object(self.assistant, 'complete', side_effect=[json.dumps(plan), 'Updated.']) as complete:
+            self.assistant.chat(payload, work_report=lookup, today=date(2026, 12, 14))
+        lookup.assert_called_once_with(plan)
+        planning, grounded = complete.call_args_list
+        self.assertIn('2026-12-14', planning.kwargs['instructions'])
+        self.assertIn('"topics"', planning.kwargs['instructions'])
+        self.assertEqual(grounded.args[4][:-1], messages[:-1])
+        self.assertIn(messages[-1]['content'], grounded.args[4][-1]['content'])
+        self.assertIn('Install the plotter', grounded.args[4][-1]['content'])
+
     def test_zulip_intent_offers_a_retry_without_reading_or_saving_a_turn(self):
         settings = self.assistant.configure({'provider': 'compatible', 'model': 'test', 'endpoint': ai.LOCAL_ENDPOINT})
         payload = {'provider': 'compatible', 'connection': settings['providers']['compatible']['connection'],

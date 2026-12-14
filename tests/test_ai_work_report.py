@@ -10,6 +10,83 @@ from src.workdesk import app
 
 
 class TestWorkReport(unittest.TestCase):
+    def test_report_finds_cross_project_discussions_and_separates_mentions_from_personal_actions(self):
+        def thread(repo, number, title, created='2026-12-02T00:00:00Z'):
+            return {'repository': {'nameWithOwner': repo, 'visibility': 'PUBLIC'},
+                    'url': f'https://github.com/{repo}/issues/{number}', 'title': title,
+                    'author': {'login': 'someone-else'}, 'createdAt': created}
+
+        integration = thread('example-org/plotter', 1, 'Integrate parser-lib')
+        installation = thread('example-org/environment', 2, 'Install plotter in runtime', '2025-01-01T00:00:00Z')
+        url = installation['url']
+        comment = {'author': {'login': 'Example-User'}, 'createdAt': '2026-11-12T13:10:00Z',
+                   'url': url + '#issuecomment-2', 'bodyText': 'Tracked down a runtime path problem.'}
+        installation['comments'] = {'nodes': [
+            comment, {**comment, 'author': {'login': 'someone-else'}},
+            {**comment, 'createdAt': '2026-12-14T13:01:00Z'}, {**comment, 'url': 'https://example.org/'}]}
+        private = thread('example-org/other', 3, 'Private')
+        private['repository']['visibility'] = 'PRIVATE'
+        old = thread('example-org/old', 4, 'Outside the window', '2026-01-01T00:00:00Z')
+        unrelated = thread('example-org/plotter', 5, 'Routine cleanup')
+        plan = {'scope': {'organizations': ['example-org']}, 'start': '2026-11-13', 'end': '2026-12-14',
+                'topics': ['parser-lib', 'plotter runtime']}
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'WORKDESK_DATA_DIR': folder}), \
+                patch.object(app, 'github_token', return_value='fixture'), patch.object(app, 'GitHubClient') as client:
+            app.init_db()
+            with app.db_conn() as con:
+                con.executemany('INSERT OR REPLACE INTO settings VALUES (?,?)',
+                                [('last_synced_user', json.dumps('example-user')),
+                                 ('workspace_timezone', json.dumps('Australia/Melbourne'))])
+            github = client.return_value
+            github.get.side_effect = lambda path, *args: ({'login': 'example-user'} if path == '/user'
+                                                          else {'items': [], 'total_count': 0})
+            github.graphql.return_value = {'data': {
+                'q0': {'nodes': [unrelated, integration, private, old, thread('other-org/plotter', 6, 'Out of scope')]},
+                'q1': {'nodes': [installation, integration], 'issueCount': 25}}}
+            report = app.build_ai_work_report(plan)
+            query = github.graphql.call_args.args[0]
+            self.assertIn('is:public involves:example-user', query)
+            self.assertIn('parser-lib org:example-org', query)
+            self.assertIn('plotter runtime org:example-org', query)
+            sample = report['discussions']
+            self.assertIn('Partial', sample['status'])
+            context, personal, other = sample['records']
+            self.assertEqual(context['url'], integration['url'])
+            self.assertTrue(context['context_only'])
+            self.assertEqual(context['personal_actions'], [])
+            self.assertFalse(personal['context_only'])
+            self.assertEqual(personal['personal_actions'], [
+                {'type': 'commented', 'url': comment['url'], 'date': '2026-11-13', 'excerpt': comment['bodyText']}])
+            self.assertEqual(other['url'], unrelated['url'])
+            github.graphql.side_effect = OSError('offline')
+            unavailable = app.build_ai_work_report(plan)
+            self.assertIn('unavailable', unavailable['discussions']['status'])
+            self.assertEqual(unavailable['start'], plan['start'])
+            github.graphql.reset_mock()
+            self.assertIn('Invalid', app.build_ai_work_report({**plan, 'topics': ['repo:other/project']})['status'])
+            github.get.side_effect = None
+            github.get.return_value = {'login': 'different-account'}
+            self.assertEqual(app.build_ai_work_report(plan)['discussions']['records'], [])
+            github.graphql.assert_not_called()
+
+    def test_requested_topic_outranks_recent_merged_work_in_saved_activity(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'WORKDESK_DATA_DIR': folder}):
+            app.init_db()
+            with app.db_conn() as con:
+                repo = 'example-org/plotter'
+                for number, title, state in [(1, 'Use parser-lib', 'open'), (2, 'Maintenance', 'merged')]:
+                    url = f'https://github.com/{repo}/pull/{number}'
+                    item = {'repo': repo, 'url': url, 'title': title, 'kind': 'pr', 'state': state,
+                            'evidence': [{'type': 'author', 'date': f'2026-12-0{number}T12:00:00Z', 'url': url}]}
+                    con.execute('INSERT INTO contributions (username,id,repo,kind,data) VALUES (?,?,?,?,?)',
+                                ('example-user', str(number), repo, 'pr', json.dumps(item)))
+                plan = {'scope': 'all', 'period': 'last_14_days', 'topics': ['parser lib']}
+                report = ai_work_report.build(con, {'github_username': 'example-user'}, plan,
+                                              lambda _, repos: set(repos), lambda *_: ([], 'ok'), date(2026, 12, 14))
+            self.assertEqual(report['start'], '2026-12-01')
+            self.assertEqual(report['end'], '2026-12-14')
+            self.assertEqual(report['projects'][0]['records'][0]['title'], 'Use parser-lib')
+
     def test_annual_report_scope_uses_dates_authorship_and_named_cross_org_projects(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'WORKDESK_DATA_DIR': folder}):
             app.init_db()

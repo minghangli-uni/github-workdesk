@@ -68,6 +68,122 @@ def valid_event_url(url, thread):
             and bool(EVENT_FRAGMENT.fullmatch(url[len(thread) + 1:])))
 
 
+def search_threads(client, queries, scopes):
+    event_fields = 'author {login} url bodyText'
+    comments = f'comments(last:{MAX_EVENTS_PER_THREAD}) {{ totalCount nodes {{ {event_fields} createdAt }} }}'
+    reviews = f'reviews(last:{MAX_EVENTS_PER_THREAD}) {{ totalCount nodes {{ {event_fields} submittedAt }} }}'
+    common = 'url title bodyText createdAt author {login} repository {nameWithOwner visibility}'
+    selections = []
+    for alias, qualifiers in queries.items():
+        query = json.dumps(' '.join(['is:public', qualifiers, *scopes, 'sort:updated-desc']))
+        selections.append(
+            f'{alias}: search(query:{query}, type:ISSUE, first:{MAX_SEARCH_HITS}) {{ issueCount nodes {{ '
+            f'... on Issue {{ {common} {comments} }} '
+            f'... on PullRequest {{ {common} {comments} {reviews} }} }} }}')
+    try:
+        response = client.graphql('query WorkProfile {' + ' '.join(selections) + '}')
+    except API_ERRORS:
+        return {}, True
+    data = response.get('data') if isinstance(response, dict) else None
+    if not isinstance(data, dict) or not data:
+        return {}, True
+    return data, bool(response.get('errors'))
+
+
+def public_thread(thread, scopes):
+    if not isinstance(thread, dict):
+        return None
+    repo = thread.get('repository') or {}
+    url = thread.get('url')
+    match = chat_lookup.WORK_LINK.fullmatch(url) if isinstance(url, str) else None
+    if (repo.get('visibility') == 'PUBLIC' and match
+            and (repo.get('nameWithOwner') or '').casefold() == match[1].casefold()
+            and chat_lookup.matches_scope(match[1].lower(), scopes)):
+        return match
+    return None
+
+
+def report_discussions(client, account, orgs, repos, start, end, zone, topics):
+    """Find dated personal actions and separate them from threads mentioning the user."""
+    sample = {'topics': topics, 'records': [], 'status': 'Public discussions unavailable.'}
+    if not client:
+        return sample
+    scopes = [f'org:{slug}' for slug in sorted(orgs)] + [f'repo:{slug}' for slug in sorted(repos)]
+    # An older thread can contain work during this period and receive further updates afterwards.
+    filters = f'involves:{account} updated:>={start - timedelta(days=1)} in:title,body,comments'
+    terms = topics or ['']
+    queries = {f'q{i}': f'{filters} {term}' for i, term in enumerate(terms)}
+    data, partial = search_threads(client, queries, scopes)
+    if not data:
+        return sample
+
+    def dated_action(node, kind, timestamp):
+        day = local_date(node.get(timestamp), zone)
+        if not day or not start <= day <= end:
+            return None
+        if ((node.get('author') or {}).get('login') or '').casefold() != account:
+            return None
+        return {'date': day.isoformat(), 'type': kind, 'url': node['url'],
+                'excerpt': (node.get('bodyText') or '')[:600]}
+
+    groups = []
+    for index, term in enumerate(terms):
+        page = data.get(f'q{index}') or {}
+        nodes = page.get('nodes') or []
+        partial |= not page or (page.get('issueCount') or 0) > len(nodes)
+        records = []
+        for thread in nodes:
+            if not public_thread(thread, scopes):
+                continue
+            url = thread['url']
+            opened = dated_action(thread, 'opened thread', 'createdAt')
+            actions = []
+            for field, timestamp, kind in [('comments', 'createdAt', 'commented'), ('reviews', 'submittedAt', 'reviewed')]:
+                events = thread.get(field) or {}
+                entries = events.get('nodes') or []
+                partial |= (events.get('totalCount') or 0) > len(entries)
+                for entry in entries:
+                    if not entry or not valid_event_url(entry.get('url'), url):
+                        continue
+                    action = dated_action(entry, kind, timestamp)
+                    if action:
+                        actions.append(action)
+            created = local_date(thread.get('createdAt'), zone)
+            if not opened and not actions and not (created and start <= created <= end):
+                continue
+            actions.sort(key=lambda item: (work_report.topic_score(item['excerpt'], topics),
+                                           len(item['excerpt']), item['date']), reverse=True)
+            record = {'url': url, 'title': (thread.get('title') or '')[:220],
+                      'opened_on': created.isoformat() if created else None,
+                      'thread_background': (thread.get('bodyText') or '')[:480],
+                      'personal_actions': actions[:2], 'context_only': not opened and not actions}
+            if opened:
+                record['personal_actions'].insert(0, {'date': opened['date'], 'type': opened['type'], 'url': url})
+            partial |= len(actions) > 2
+            records.append(record)
+        records.sort(key=lambda item: (work_report.topic_score(item['title'], [term]),
+                                       not item['context_only']), reverse=True)
+        groups.append(records)
+
+    # Give every requested topic room before filling the rest of the report with examples.
+    seen = set()
+    remaining = 12_000
+    for rank in range(MAX_SEARCH_HITS):
+        for group in groups:
+            if rank >= len(group) or group[rank]['url'] in seen:
+                continue
+            record = group[rank]
+            seen.add(record['url'])
+            size = len(json.dumps(record, ensure_ascii=False)) + 2
+            if size > remaining:
+                partial = True
+                continue
+            sample['records'].append(record)
+            remaining -= size
+    sample['status'] = 'Partial public discussion sample.' if partial else 'Public discussion sample.'
+    return sample
+
+
 def github_activity(client, handle, orgs, repos, start, end, zone):
     result = {'status': 'GitHub account could not be verified.', 'account': '', 'records': []}
     if not client:
@@ -88,28 +204,11 @@ def github_activity(client, handle, orgs, repos, start, end, zone):
         'reviewed': f'is:pr reviewed-by:{login} updated:>={before}',
         'commented': f'commenter:{login} updated:>={before}',
     }
-    event_fields = 'author {login} url bodyText'
-    comments = f'comments(last:{MAX_EVENTS_PER_THREAD}) {{ totalCount nodes {{ {event_fields} createdAt }} }}'
-    reviews = f'reviews(last:{MAX_EVENTS_PER_THREAD}) {{ totalCount nodes {{ {event_fields} submittedAt }} }}'
-    common = 'url title bodyText createdAt author {login} repository {nameWithOwner visibility}'
-    selections = []
-    for alias, qualifiers in queries.items():
-        query = json.dumps(' '.join(['is:public', qualifiers, *scopes, 'sort:updated-desc']))
-        selections.append(
-            f'{alias}: search(query:{query}, type:ISSUE, first:{MAX_SEARCH_HITS}) {{ issueCount nodes {{ '
-            f'... on Issue {{ {common} {comments} }} '
-            f'... on PullRequest {{ {common} {comments} {reviews} }} }} }}')
-    try:
-        response = client.graphql('query WorkProfile {' + ' '.join(selections) + '}')
-    except API_ERRORS:
-        result['status'] = 'Public GitHub activity was unavailable.'
-        return result
-    data = response.get('data') if isinstance(response, dict) else None
-    if not isinstance(data, dict) or not data:
+    data, partial = search_threads(client, queries, scopes)
+    if not data:
         result['status'] = 'Public GitHub activity was unavailable.'
         return result
     records = {}
-    partial = bool(response.get('errors'))
 
     def in_range(timestamp):
         day = local_date(timestamp, zone)
@@ -128,15 +227,10 @@ def github_activity(client, handle, orgs, repos, start, end, zone):
         raw = page.get('nodes') or []
         partial |= not page or (page.get('issueCount') or 0) > len(raw)
         for thread in raw:
-            if not isinstance(thread, dict):
+            match = public_thread(thread, scopes)
+            if not match:
                 continue
-            repo = thread.get('repository') or {}
-            url = thread.get('url', '')
-            match = chat_lookup.WORK_LINK.fullmatch(url) if isinstance(url, str) else None
-            if (repo.get('visibility') != 'PUBLIC' or not match
-                    or (repo.get('nameWithOwner') or '').casefold() != match[1].casefold()
-                    or not chat_lookup.matches_scope(match[1].lower(), scopes)):
-                continue
+            url = thread['url']
             thread_author = (thread.get('author') or {}).get('login') or ''
             if alias == 'authored' and thread_author.casefold() == login.casefold():
                 add(thread, 'opened pull request' if match[2] == 'pull' else 'opened issue', url,
