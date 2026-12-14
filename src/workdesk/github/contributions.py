@@ -112,6 +112,7 @@ def followed_updates(db_conn, client, username):
                 'id': 'workdesk:' + row['id'], 'updated_at': updated, 'unread': True,
                 'reason': 'contribution', 'repository': {'full_name': row['repo']},
                 'closed_at': pr.get('closed_at') or pr.get('merged_at'),
+                'followed_pr': pr,
                 'subject': {'title': pr['title'], 'type': 'PullRequest',
                             'url': f'https://api.github.com/repos/{row["repo"]}/pulls/{old["number"]}'},
             }))

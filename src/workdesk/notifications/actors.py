@@ -21,6 +21,18 @@ def login(user):
     return ''
 
 
+def commit_identity(commit, role):
+    account = login(commit.get(role))
+    if account:
+        return '@' + account
+    git = commit.get('commit')
+    identity = git.get(role) if isinstance(git, dict) else None
+    name = identity.get('name') if isinstance(identity, dict) else None
+    if isinstance(name, str) and name.strip() and '@' not in name:
+        return ' '.join(name.split())[:60] + ' (Git name)'
+    return ''
+
+
 def time_distance(value, reference):
     if not isinstance(value, str):
         return float('inf')
@@ -148,12 +160,66 @@ class Lookup:
             comment, _ = self.get(f'/repos/{repo}/{route}/{anchor[len(prefix):]}')
             if not isinstance(comment, dict) or str(comment.get('html_url', '')).casefold() != link.casefold():
                 break
-            distance = time_distance(comment.get('submitted_at') or comment.get('created_at'), updated)
+            distance = min(time_distance(comment.get('submitted_at') or comment.get('created_at'), updated),
+                           time_distance(comment.get('updated_at'), updated))
             actor = login(comment.get('user'))
             if actor:
                 return f'{"Reply by" if comment.get("in_reply_to_id") else label} @{actor}', distance
             break
         return '', float('inf')
+
+    def push_actor(self, head, sha):
+        # The author and committer fields do not identify who pushed a branch.
+        source = head.get('repo')
+        repo = source.get('full_name') if isinstance(source, dict) else None
+        branch = head.get('ref')
+        if (not isinstance(repo, str) or not re.fullmatch(r'[\w.-]+/[\w.-]+', repo, re.ASCII)
+                or any(part in ('.', '..') for part in repo.split('/'))
+                or not isinstance(branch, str) or not branch):
+            return ''
+        ref = 'refs/heads/' + branch
+        events, _ = self.get(f'/repos/{repo}/activity', {'ref': ref, 'per_page': 20, 'direction': 'desc'})
+        if isinstance(events, list):
+            for event in events:
+                if not isinstance(event, dict) or event.get('ref') != ref:
+                    continue
+                # An older push of the same SHA may belong to a previous branch incarnation.
+                if event.get('activity_type') in ('push', 'force_push') and event.get('after') == sha:
+                    return login(event.get('actor'))
+                break
+        return ''
+
+    def pr_activity(self, item, repo, number, updated):
+        pr = item.get('followed_pr')
+        if pr is None:
+            pr, _ = self.get(f'/repos/{repo}/pulls/{number}')
+        if not isinstance(pr, dict) or str(pr.get('html_url', '')).casefold() != item['url'].casefold():
+            return ''
+        opener = login(pr.get('user'))
+        head = pr.get('head')
+        sha = head.get('sha') if isinstance(head, dict) else None
+        if not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{40}', sha):
+            if opener and time_distance(pr.get('created_at'), updated) <= EVENT_SKEW_SECONDS:
+                return f'@{opener} opened this PR'
+            return f'PR author · @{opener}' if opener else ''
+
+        # Pin this card to the head observed during polling, including after Focus Mode replay.
+        item['commit_url'] = f"{item['url']}/commits/{sha}"
+        item['comment_url'] = ''
+        commits, _ = self.get(f'/repos/{repo}/commits', {'sha': sha, 'per_page': 1})
+        commit = commits[0] if isinstance(commits, list) and commits else None
+        if not isinstance(commit, dict) or commit.get('sha') != sha:
+            commit = {}
+        author = commit_identity(commit, 'author')
+        committer = commit_identity(commit, 'committer')
+        pusher = self.push_actor(head, sha)
+        lines = [f'PR opened by @{opener}'] if opener else []
+        lines.append(f'Latest commit {sha[:7]}' + (f' by {author}' if author else ''))
+        if committer and committer != author:
+            lines.append(f'Committed by {committer}')
+        if pusher:
+            lines.append(f'Pushed by @{pusher}')
+        return '\n'.join(lines)
 
     def activity(self, item):
         match = WORK_LINK.fullmatch(item['url'])
@@ -163,7 +229,7 @@ class Lookup:
         updated = datetime.fromisoformat(item['updated_at'].replace('Z', '+00:00'))
         reason = item['reason']
         if reason == 'contribution' and time_distance(item.get('followed_closed_at'), updated) > EVENT_SKEW_SECONDS:
-            return ''
+            return self.pr_activity(item, repo, number, updated) if kind == 'pull' else ''
         link = item['comment_url']
         comment, distance = self.comment_activity(repo, number, link, updated) if link else ('', float('inf'))
         if distance == 0:
@@ -173,7 +239,7 @@ class Lookup:
         if closure:
             item['comment_url'] = ''
             return closure
-        if reason == 'state_change':
+        if reason in ('state_change', 'contribution'):
             return ''
         if kind == 'pull' and reason == 'review_requested':
             request = self.review_request(events, updated)
@@ -185,15 +251,9 @@ class Lookup:
             if comment and distance <= EVENT_SKEW_SECONDS:
                 item['comment_url'] = link
                 return comment
-            return ''
-        if link:
+        # A push can carry the previous conversation's latest_comment_url.
+        # Keep the original link if GitHub did not supply a usable comment timestamp.
+        if kind != 'pull' or (link and (distance == float('inf') or distance <= EVENT_SKEW_SECONDS)):
             return comment
-        if kind == 'pull' and reason != 'contribution':
-            pr, _ = self.get(f'/repos/{repo}/pulls/{number}')
-            if isinstance(pr, dict) and str(pr.get('html_url', '')).casefold() == item['url'].casefold():
-                author = login(pr.get('user'))
-                if author:
-                    if time_distance(pr.get('created_at'), updated) <= EVENT_SKEW_SECONDS:
-                        return f'@{author} opened this PR'
-                    return f'PR author · @{author}'
-        return ''
+        activity = self.pr_activity(item, repo, number, updated)
+        return comment if item['comment_url'] else activity

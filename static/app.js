@@ -406,6 +406,10 @@ function updateNotificationFilterOptions(field, items, label) {
   select.value = selected;
 }
 
+function notificationTarget(item) {
+  return item.comment_url || item.commit_url || item.url;
+}
+
 function renderNotificationInbox() {
   if (!notificationData) return;
   const {items} = notificationData;
@@ -433,9 +437,9 @@ function renderNotificationInbox() {
     <article class="notification-item ${item.unread ? 'unread' : ''}">
       <div class="notification-content">
         <div class="notification-reason">${esc(notificationReasonLabel(item.reason))} · ${esc(notificationKindLabel(item.kind))}</div>
-        <a href="${esc(item.comment_url || item.url)}" target="_blank" rel="noopener noreferrer"
-          title="${item.comment_url ? 'Open comment on GitHub' : 'Open on GitHub'}">${esc(item.title)}</a>
-        ${item.activity ? `<div class="event-meta">${esc(item.activity)}</div>` : ''}
+        <a href="${esc(notificationTarget(item))}" target="_blank" rel="noopener noreferrer"
+          title="${item.comment_url ? 'Open comment on GitHub' : item.commit_url ? 'Open commit on GitHub' : 'Open on GitHub'}">${esc(item.title)}</a>
+        ${item.activity ? `<div class="event-meta">${esc(item.activity).replaceAll('\n', '<br>')}</div>` : ''}
         <div class="event-meta">${esc(item.repo)} · ${esc(formatTime(item.updated_at))}</div>
       </div>
       ${item.unread ? `<button class="button button-quiet" data-notification-read="${esc(item.thread_id)}">Mark read</button>`
@@ -500,7 +504,7 @@ async function fetchNotificationSnapshot(){
         try {
           const alert=new Notification('GitHub Workdesk',{body:fresh.length===1?[first.activity || first.repo, first.title].filter(Boolean).join(' · '):`${fresh.length} new updates in your notification inbox.`,tag:'workdesk-'+next.latest});
           alert.onclick=()=>{
-            if(fresh.length===1) window.open(fresh[0].comment_url||fresh[0].url,'_blank','noopener,noreferrer');
+            if(fresh.length===1) window.open(notificationTarget(first),'_blank','noopener,noreferrer');
             else {window.focus();switchView('notifications')}
             alert.close();
           };

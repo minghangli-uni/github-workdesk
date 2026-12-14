@@ -328,6 +328,11 @@ struct Alert: Equatable {
 
     var isQueued: Bool { focusNumber == 0 }
     var isWorkdesk: Bool { workdeskLinks.contains(url) }
+    var activityLines: [String] { activity.split(separator: "\n").map(String.init) }
+    var isCommit: Bool {
+        guard let parts = URL(string: url)?.pathComponents else { return false }
+        return parts.count == 7 && parts[3] == "pull" && parts[5] == "commits"
+    }
     var reasonLabel: String {
         switch reason {
         case "review_requested": return "Reviewer · Requested"
@@ -368,7 +373,7 @@ struct Alert: Equatable {
 
     var contextLabel: String {
         if isWorkdesk { return detail }
-        let segments = URL(string: url)?.pathComponents.dropFirst() ?? []
+        let segments = URL(string: url)?.pathComponents.dropFirst().prefix(4) ?? []
         let item: String
         if segments.count == 4, let number = segments.last, Int(number) != nil {
             switch segments[segments.startIndex + 2] {
@@ -385,6 +390,7 @@ struct Alert: Equatable {
 
     var openLabel: String {
         if isWorkdesk { return "Open Workdesk" }
+        if isCommit { return "Open commit" }
         if URL(string: url)?.fragment != nil { return "Open comment" }
         if url == "https://github.com/notifications" { return "Open GitHub inbox" }
         return "Open GitHub"
@@ -457,7 +463,8 @@ final class AlertStore {
 
     func alerts() -> [Alert]? {
         let sql = """
-        SELECT id, title, detail, COALESCE(NULLIF(comment_url, ''), url), mode, reason, kind, updated_at, focus_number, activity
+        SELECT id, title, detail, COALESCE(NULLIF(comment_url, ''), NULLIF(commit_url, ''), url),
+               mode, reason, kind, updated_at, focus_number, activity
         FROM visible_mac_alerts
         ORDER BY julianday(updated_at) DESC, id DESC
         """
@@ -885,7 +892,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func height(for card: Alert) -> CGFloat {
-        rowHeight + (card.activity.isEmpty ? 0 : activityHeight)
+        rowHeight + CGFloat(card.activityLines.count) * activityHeight
     }
 
     private func rowView(for card: Alert) -> NSView {
@@ -950,10 +957,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             view.translatesAutoresizingMaskIntoConstraints = false
             row.addSubview(view)
         }
-        if !card.activity.isEmpty {
-            let activity = NSTextField(labelWithString: card.activity)
+        for (index, line) in card.activityLines.enumerated() {
+            let activity = NSTextField(labelWithString: line)
             activity.font = .systemFont(ofSize: 11, weight: .semibold)
-            activity.textColor = .labelColor
+            activity.textColor = card.isCommit && index > 0 ? .secondaryLabelColor : .labelColor
             activity.lineBreakMode = .byTruncatingTail
             activity.toolTip = card.activity
             activity.translatesAutoresizingMaskIntoConstraints = false
@@ -961,7 +968,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             NSLayoutConstraint.activate([
                 activity.leadingAnchor.constraint(equalTo: title.leadingAnchor),
                 activity.trailingAnchor.constraint(equalTo: title.trailingAnchor),
-                activity.topAnchor.constraint(equalTo: title.bottomAnchor),
+                activity.topAnchor.constraint(equalTo: title.bottomAnchor, constant: CGFloat(index) * activityHeight),
                 activity.heightAnchor.constraint(equalToConstant: activityHeight)
             ])
         }

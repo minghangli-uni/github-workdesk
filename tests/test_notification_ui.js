@@ -109,6 +109,18 @@ test('saving other notification settings preserves opacity changed in the Mac po
 });
 
 
+test('inbox and desktop alerts prefer a comment or pinned commit over the PR overview', () => {
+  const sandbox = {};
+  vm.runInNewContext(app.slice(app.indexOf('function notificationTarget('),
+    app.indexOf('function renderNotificationInbox(')), sandbox);
+  const url = 'https://github.com/example/demo/pull/42';
+  const commit_url = url + '/commits/' + 'a'.repeat(40);
+  const comment_url = url + '#issuecomment-11';
+  assert.equal(sandbox.notificationTarget({url}), url);
+  assert.equal(sandbox.notificationTarget({url, commit_url}), commit_url);
+  assert.equal(sandbox.notificationTarget({url, commit_url, comment_url}), comment_url);
+});
+
 test('inbox filters combine and bulk read uses only visible unread threads', () => {
   const inbox = app.slice(app.indexOf('const notificationInboxFields ='),
     app.indexOf('function renderNotifications()'));

@@ -249,6 +249,105 @@ class TestNotifications(unittest.TestCase):
         self.assertEqual(self.monitor.poll(client)['new'], 0)
         self.assertEqual(client.lookups, [])
 
+    def test_pr_alert_pins_exact_head_and_distinguishes_opener_author_committer_and_fork_push(self):
+        self.monitor.poll(FakeClient())
+        self.advance()
+        sha = 'a' * 40
+        url = 'https://github.com/example/demo/pull/42'
+        item = thread(reason='subscribed')
+        item['subject'].pop('latest_comment_url')
+        pr = {'html_url': url, 'user': {'login': 'opener'},
+              'head': {'repo': {'full_name': 'fork/demo'}, 'ref': 'feature/test', 'sha': sha}}
+        client = FakeClient([item], detail={
+            '/repos/example/demo/pulls/42': pr,
+            '/repos/example/demo/commits': [{'sha': sha, 'author': {'login': 'writer'},
+                                             'committer': {'login': 'integrator'}}],
+            '/repos/fork/demo/activity': [
+                {'ref': 'refs/heads/other', 'activity_type': 'push', 'after': sha, 'actor': {'login': 'other'}},
+                {'ref': 'refs/heads/feature/test', 'activity_type': 'force_push', 'after': sha,
+                 'actor': {'login': 'publisher'}}],
+        })
+        self.assertEqual(self.monitor.poll(client)['new'], 1)
+        for record in (self.cards()[0], self.monitor.snapshot()['items'][0]):
+            self.assertEqual(record['url'], url)
+            self.assertEqual(record['comment_url'], '')
+            self.assertEqual(record['commit_url'], url + '/commits/' + sha)
+            self.assertEqual(record['activity'].splitlines(), [
+                'PR opened by @opener', 'Latest commit aaaaaaa by @writer',
+                'Committed by @integrator', 'Pushed by @publisher'])
+        self.assertIn(('/repos/example/demo/commits', {'sha': sha, 'per_page': 1}), client.lookups)
+        self.assertEqual(client.lookups[-1][1]['ref'], 'refs/heads/feature/test')
+        self.advance()
+        pr['head']['sha'] = 'b' * 40
+        item['updated_at'] = '2026-11-10T00:03:00Z'
+        self.assertEqual(self.monitor.poll(client)['new'], 1)
+        latest, previous = self.cards()
+        self.assertTrue(latest['commit_url'].endswith('b' * 40))
+        self.assertTrue(previous['commit_url'].endswith(sha))
+        self.assertNotIn('publisher', latest['activity'])
+        self.assertNotIn('writer', latest['activity'])
+
+    def test_stale_comment_does_not_hide_a_commit_or_reappear_on_an_overlapping_poll(self):
+        self.monitor.poll(FakeClient())
+        self.advance()
+        url = 'https://github.com/example/demo/pull/42'
+        item = thread(reason='comment')
+        comment = {'html_url': url + '#issuecomment-11', 'created_at': item['updated_at'], 'user': {'login': 'writer'}}
+        client = FakeClient([item], detail={
+            '/repos/example/demo/issues/comments/11': comment,
+            '/repos/example/demo/pulls/42': {'html_url': url, 'head': {'sha': 'c' * 40}},
+            '/repos/example/demo/commits': n.APIError('Commit unavailable'),
+        })
+        self.assertEqual(self.monitor.poll(client)['new'], 1)
+        self.assertEqual(self.cards()[0]['comment_url'], comment['html_url'])
+        self.advance()
+        item['updated_at'] = '2026-11-10T00:04:00Z'
+        self.assertEqual(self.monitor.poll(client)['new'], 1)
+        saved = self.cards()
+        self.assertEqual(saved[0]['commit_url'], url + '/commits/' + 'c' * 40)
+        self.assertEqual(saved[0]['comment_url'], '')
+        self.advance()
+        client.lookups.clear()
+        self.assertEqual(self.monitor.poll(client)['new'], 0)
+        self.assertEqual(client.lookups, [])
+        self.assertEqual(self.cards(), saved)
+        self.assertEqual(self.monitor.snapshot()['items'][0]['commit_url'], saved[0]['commit_url'])
+
+    def test_followed_pr_uses_cached_head_and_never_infers_push_from_git_or_branch_creation(self):
+        sha = 'd' * 40
+        item = n.normalize(thread(reason='contribution'))
+        item['followed_pr'] = {'html_url': item['url'], 'head': {
+            'sha': sha, 'repo': {'full_name': 'example/demo'}, 'ref': 'test'}}
+        client = FakeClient(detail={
+            '/repos/example/demo/commits': [{'sha': sha, 'commit': {'author': {'name': 'Test Writer'}}}],
+            '/repos/example/demo/activity': [
+                {'ref': 'refs/heads/test', 'activity_type': kind, 'after': sha, 'actor': {'login': 'someone'}}
+                for kind in ['branch_creation', 'push']],
+        })
+        label = n.notification_actors.Lookup(client, 'sample-user').activity(item)
+        self.assertIn('Test Writer (Git name)', label)
+        self.assertNotIn('Pushed by', label)
+        self.assertEqual(len(client.lookups), 2)
+        item = n.normalize(thread(reason='subscribed'))
+        item['comment_url'] = ''
+        client.detail['/repos/example/demo/pulls/42'] = {
+            'html_url': item['url'], 'head': {'sha': '../bad', 'ref': 'test'}}
+        n.notification_actors.Lookup(client, 'sample-user').activity(item)
+        self.assertEqual(item['commit_url'], '')
+        self.assertEqual(len(client.lookups), 4)
+
+    def test_current_comment_edit_keeps_its_anchor_even_for_an_old_pr(self):
+        item = n.normalize(thread(reason='comment'))
+        client = FakeClient(detail={
+            '/repos/example/demo/issues/comments/11': {
+                'html_url': item['comment_url'], 'created_at': '2026-10-01T00:00:00Z',
+                'updated_at': item['updated_at'], 'user': {'login': 'writer'}},
+        })
+        self.assertEqual(n.notification_actors.Lookup(client, 'sample-user').activity(item), 'Comment by @writer')
+        self.assertEqual(len(client.lookups), 1)
+        self.assertTrue(item['comment_url'].endswith('#issuecomment-11'))
+        self.assertFalse(item['commit_url'])
+
     def test_popup_identifies_issue_and_pr_closers_and_distinguishes_merges(self):
         self.monitor.poll(FakeClient())
         self.advance()
@@ -356,7 +455,7 @@ class TestNotifications(unittest.TestCase):
         self.assertEqual(self.cards(), [{
             'id': 7, 'username': '', 'title': 'Earlier notification', 'detail': 'example/demo',
             'url': 'https://github.com/example/demo/issues/42', 'mode': 'persistent',
-            'reason': '', 'kind': '', 'updated_at': '', 'comment_url': '', 'focus_number': None, 'activity': '',
+            'reason': '', 'kind': '', 'updated_at': '', 'comment_url': '', 'commit_url': '', 'focus_number': None, 'activity': '',
         }])
 
     def test_recent_link_upgrade_updates_same_revision_without_a_new_alert(self):
