@@ -57,7 +57,7 @@ def init_db(con):
             repo TEXT NOT NULL, kind TEXT NOT NULL, reason TEXT NOT NULL, url TEXT NOT NULL,
             updated_at TEXT NOT NULL, revision TEXT NOT NULL, unread INTEGER NOT NULL,
             alert_seq INTEGER NOT NULL DEFAULT 0, comment_url TEXT NOT NULL DEFAULT '',
-            activity TEXT NOT NULL DEFAULT '',
+            activity TEXT NOT NULL DEFAULT '', commit_url TEXT NOT NULL DEFAULT '',
             PRIMARY KEY(username, thread_id)
         );
         CREATE INDEX IF NOT EXISTS notifications_updated ON notifications(updated_at DESC);
@@ -76,6 +76,8 @@ def init_db(con):
         con.execute('INSERT OR IGNORE INTO notification_link_backfills SELECT username FROM notification_accounts')
     if 'activity' not in columns:
         con.execute("ALTER TABLE notifications ADD COLUMN activity TEXT NOT NULL DEFAULT ''")
+    if 'commit_url' not in columns:
+        con.execute("ALTER TABLE notifications ADD COLUMN commit_url TEXT NOT NULL DEFAULT ''")
     mac_alerts.init_db(con)
 
 
@@ -196,7 +198,7 @@ def normalize(raw):
             'repo': str((raw.get('repository') or {}).get('full_name') or ''),
             'kind': str(subject.get('type') or 'Thread'), 'reason': reason,
             'url': url, 'comment_url': latest_comment_link if reason not in ('review_requested', 'state_change') else '',
-            'latest_comment_link': latest_comment_link, 'updated_at': updated, 'activity': '',
+            'latest_comment_link': latest_comment_link, 'updated_at': updated, 'activity': '', 'commit_url': '',
             'followed_closed_at': raw.get('closed_at') if reason == 'contribution' else None,
             'revision': revision, 'unread': int(bool(raw.get('unread')))}
 
@@ -210,20 +212,26 @@ def use_followed_identity(item, routes):
 
 def refine_saved_item(con, item, username):
     """Improve the destination for the same saved revision without creating an alert."""
-    old = con.execute('''SELECT reason,comment_url,activity FROM notifications
+    old = con.execute('''SELECT reason,comment_url,commit_url,activity FROM notifications
                          WHERE username=? AND thread_id=? AND revision=? AND url=?''',
                       (username, item['thread_id'], item['revision'], item['url'])).fetchone()
-    if not old:
+    if not old or (item['reason'] == 'contribution' and old['reason'] != 'contribution'):
         return
     reason = item['reason'] if old['reason'] == 'contribution' else old['reason']
+    if old['commit_url'] and reason == old['reason']:
+        return
     link = item['comment_url']
-    if not link and (reason == old['reason'] or reason != 'review_requested'):
+    commit = item['commit_url']
+    if not link and not commit and not item['activity'] and (reason == old['reason'] or reason != 'review_requested'):
         link = old['comment_url']
-    activity = item['activity'] or (old['activity'] if (reason, link) == (old['reason'], old['comment_url']) else '')
-    if (reason, link, activity) != (old['reason'], old['comment_url'], old['activity']):
-        con.execute('UPDATE notifications SET reason=?,comment_url=?,activity=? WHERE username=? AND thread_id=?',
-                    (reason, link, activity, username, item['thread_id']))
-        mac_alerts.refine_notification(con, item, username, old['reason'], reason, link, activity)
+        commit = old['commit_url']
+    activity = item['activity']
+    if not activity and (commit or (reason, link) == (old['reason'], old['comment_url'])):
+        activity = old['activity']
+    if (reason, link, commit, activity) != (old['reason'], old['comment_url'], old['commit_url'], old['activity']):
+        con.execute('UPDATE notifications SET reason=?,comment_url=?,commit_url=?,activity=? WHERE username=? AND thread_id=?',
+                    (reason, link, commit, activity, username, item['thread_id']))
+        mac_alerts.refine_notification(con, item, username, old['reason'], reason, link, commit, activity)
 
 
 def same_comment(old, item):
@@ -314,7 +322,7 @@ class Monitor:
             watermark = stamp(parsedate_to_datetime(headers['Date'])) if headers.get('Date') else stamp(started)
             followed, follow_errors, follow_delay, followed_routes = contributions.followed_updates(self.db_conn, client, username)
             items = [normalize(item) for item in raw] if raw is not None else []
-            items.extend(normalize(item) for _, _, item in followed)
+            items.extend({**normalize(item), 'followed_pr': item.get('followed_pr')} for _, _, item in followed)
             # Both sources use one identity for a followed conversation, even if
             # GitHub's notification thread arrives in a later polling cycle.
             combined = {}
@@ -323,6 +331,8 @@ class Monitor:
                 old = combined.get(item['thread_id'])
                 if old is None or item['updated_at'] > old['updated_at']:
                     combined[item['thread_id']] = item
+                elif item.get('followed_pr') and item['updated_at'] == old['updated_at']:
+                    old['followed_pr'] = item['followed_pr']
             items = list(combined.values())
             if account and items:
                 actors = notification_actors.Lookup(client, username)
@@ -330,11 +340,11 @@ class Monitor:
                     for item in sorted(items, key=lambda item: item['updated_at'], reverse=True):
                         if not actors.available():
                             break
-                        old = con.execute('''SELECT updated_at,revision,reason,comment_url FROM notifications
+                        old = con.execute('''SELECT updated_at,revision,reason,comment_url,commit_url FROM notifications
                                              WHERE username=? AND thread_id=?''', (username, item['thread_id'])).fetchone()
                         if old and (old['updated_at'] > item['updated_at'] or
                                     (old['revision'] == item['revision'] and old['reason'] == item['reason']
-                                     and (not item['comment_url'] or old['comment_url'] == item['comment_url']))):
+                                     and (old['commit_url'] or not item['comment_url'] or old['comment_url'] == item['comment_url']))):
                             continue
                         item['activity'] = actors.activity(item)
             alerts = []
@@ -362,8 +372,8 @@ class Monitor:
                         item['unread'] = 1
                         alerts.append(item)
                     con.execute('''INSERT OR REPLACE INTO notifications
-                        (username,thread_id,title,repo,kind,reason,url,updated_at,revision,unread,alert_seq,comment_url,activity)
-                        VALUES (:username,:thread_id,:title,:repo,:kind,:reason,:url,:updated_at,:revision,:unread,:alert_seq,:comment_url,:activity)''',
+                        (username,thread_id,title,repo,kind,reason,url,updated_at,revision,unread,alert_seq,comment_url,commit_url,activity)
+                        VALUES (:username,:thread_id,:title,:repo,:kind,:reason,:url,:updated_at,:revision,:unread,:alert_seq,:comment_url,:commit_url,:activity)''',
                         {**item, 'username': username, 'alert_seq': alert_seq})
                 for item_id, updated, _ in followed:
                     con.execute('UPDATE contributions SET follow_updated_at=? WHERE username=? AND id=? AND followed=1',
