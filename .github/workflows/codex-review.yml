@@ -1,7 +1,7 @@
 name: Codex PR review
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, ready_for_review, synchronize]
 
 permissions: {}
@@ -11,9 +11,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  review:
+  eligibility:
+    name: Check Codex review eligibility
     # Match the PR author (minghangli-uni), regardless of who triggered the event.
-    if: github.event.pull_request.user.id == 24727729 && !github.event.pull_request.draft
+    if: >-
+      github.event.pull_request.user.id == 24727729 &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      ready: ${{ steps.credentials.outputs.ready }}
+    steps:
+      - name: Check OpenAI credentials
+        id: credentials
+        env:
+          HAS_API_KEY: ${{ secrets.OPENAI_API_KEY != '' }}
+        run: |
+          echo "ready=$HAS_API_KEY" >> "$GITHUB_OUTPUT"
+          if [[ "$HAS_API_KEY" != true ]]; then
+            echo '::notice::Codex review skipped because OPENAI_API_KEY is not configured.'
+            echo 'Codex review skipped. Set the `OPENAI_API_KEY` repository Actions secret to enable reviews.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  review:
+    needs: eligibility
+    if: needs.eligibility.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -22,27 +45,14 @@ jobs:
     outputs:
       feedback: ${{ steps.codex.outputs.final-message }}
     steps:
-      - name: Check OpenAI credentials
-        id: credentials
-        env:
-          HAS_API_KEY: ${{ secrets.OPENAI_API_KEY != '' }}
-        run: |
-          if [[ "$HAS_API_KEY" == true ]]; then
-            echo 'ready=true' >> "$GITHUB_OUTPUT"
-          else
-            echo '::notice::Add the OPENAI_API_KEY repository Actions secret to enable Codex reviews.'
-          fi
-
       # Use trusted base files for context. The proposed changes enter as a text diff.
       - name: Check out the base commit
-        if: steps.credentials.outputs.ready == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
 
       - name: Fetch the PR diff
-        if: steps.credentials.outputs.ready == 'true'
         id: diff
         env:
           GH_TOKEN: ${{ github.token }}

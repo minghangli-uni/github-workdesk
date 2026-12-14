@@ -30,9 +30,9 @@ GitHub Actions runs the Python and JavaScript tests and builds the optional host
 
 ## Codex PR reviews
 
-The **Codex PR review** workflow reviews non-draft PRs opened by `minghangli-uni` when they are opened, reopened, marked ready, or updated with new commits. It checks the PR author's GitHub account ID, then posts a comment review on the reviewed commit. It reads the PR diff and the base branch for context.
+The **Codex PR review** workflow uses the standard `pull_request` event. It checks the PR author's GitHub account ID and runs only for non-draft PRs from this repository opened by `minghangli-uni`. Opening, reopening, marking a PR ready, or pushing new commits triggers the check. Codex reads the PR diff and the base commit for context and posts a comment review on the reviewed commit.
 
-To enable it, add an OpenAI API key as the `OPENAI_API_KEY` repository secret under **Settings → Secrets and variables → Actions**. The workflow shows a notice and skips the review until that secret is configured. If GitHub's Codex integration also has automatic reviews enabled for this repository, turn those off to use only this author-filtered workflow.
+To enable it, add an OpenAI API key as the `OPENAI_API_KEY` repository secret under **Settings → Secrets and variables → Actions**. Without this secret, the eligibility check explains the skip in the run summary and both `review` and `publish` are skipped. If GitHub's Codex integration also has automatic reviews enabled for this repository, turn those off to use only this author-filtered workflow.
 
 ## Publishing a release
 
