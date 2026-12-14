@@ -48,6 +48,7 @@ class Lookup:
         self.client = client
         self.username = username
         self.teams = None
+        self.pull_requests = {}
         self.remaining = MAX_REQUESTS
         self.deadline = time.monotonic() + LOOKUP_SECONDS
 
@@ -189,12 +190,29 @@ class Lookup:
                 break
         return ''
 
-    def pr_activity(self, item, repo, number, updated):
+    def pull_request(self, item):
+        url = item['url']
+        match = WORK_LINK.fullmatch(url)
+        if not match or match[2] != 'pull' or any(part in ('.', '..') for part in match[1].split('/')):
+            return {}
         pr = item.get('followed_pr')
         if pr is None:
-            pr, _ = self.get(f'/repos/{repo}/pulls/{number}')
-        if not isinstance(pr, dict) or str(pr.get('html_url', '')).casefold() != item['url'].casefold():
-            return ''
+            if url in self.pull_requests:
+                return self.pull_requests[url]
+            pr, _ = self.get(f'/repos/{match[1]}/pulls/{match[3]}')
+        if not isinstance(pr, dict) or str(pr.get('html_url', '')).casefold() != url.casefold():
+            pr = {}
+        self.pull_requests[url] = pr
+        return pr
+
+    def with_opener(self, item, activity):
+        if not activity:
+            return activity
+        opener = login(self.pull_request(item).get('user'))
+        return f'PR opened by @{opener}\n{activity}' if opener else activity
+
+    def pr_activity(self, item, repo, updated):
+        pr = self.pull_request(item)
         opener = login(pr.get('user'))
         head = pr.get('head')
         sha = head.get('sha') if isinstance(head, dict) else None
@@ -229,31 +247,31 @@ class Lookup:
         updated = datetime.fromisoformat(item['updated_at'].replace('Z', '+00:00'))
         reason = item['reason']
         if reason == 'contribution' and time_distance(item.get('followed_closed_at'), updated) > EVENT_SKEW_SECONDS:
-            return self.pr_activity(item, repo, number, updated) if kind == 'pull' else ''
+            return self.pr_activity(item, repo, updated) if kind == 'pull' else ''
         link = item['comment_url']
         comment, distance = self.comment_activity(repo, number, link, updated) if link else ('', float('inf'))
         if distance == 0:
-            return comment
+            return self.with_opener(item, comment)
         events = self.issue_events(repo, number)
         closure = self.closing_activity(events, kind, updated, distance)
         if closure:
             item['comment_url'] = ''
-            return closure
+            return self.with_opener(item, closure)
         if reason in ('state_change', 'contribution'):
             return ''
         if kind == 'pull' and reason == 'review_requested':
             request = self.review_request(events, updated)
             if request:
-                return request
+                return self.with_opener(item, request)
             # GitHub can retain a review-request reason on a later reply.
             link = item['latest_comment_link']
             comment, distance = self.comment_activity(repo, number, link, updated) if link else ('', float('inf'))
             if comment and distance <= EVENT_SKEW_SECONDS:
                 item['comment_url'] = link
-                return comment
+                return self.with_opener(item, comment)
         # A push can carry the previous conversation's latest_comment_url.
         # Keep the original link if GitHub did not supply a usable comment timestamp.
         if kind != 'pull' or (link and (distance == float('inf') or distance <= EVENT_SKEW_SECONDS)):
-            return comment
-        activity = self.pr_activity(item, repo, number, updated)
-        return comment if item['comment_url'] else activity
+            return self.with_opener(item, comment)
+        activity = self.pr_activity(item, repo, updated)
+        return self.with_opener(item, comment) if item['comment_url'] else activity

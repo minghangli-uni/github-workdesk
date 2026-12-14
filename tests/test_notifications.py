@@ -241,13 +241,42 @@ class TestNotifications(unittest.TestCase):
                                                       'user': {'login': 'comment-author'}},
         })
         self.assertEqual(self.monitor.poll(client)['new'], 2)
-        labels = ['Comment by @comment-author', '@pr-author opened this PR']
+        labels = ['PR opened by @pr-author\nComment by @comment-author', '@pr-author opened this PR']
+        self.assertEqual(client.lookups.count(('/repos/example/demo/pulls/42', None)), 1)
         self.assertEqual([card['activity'] for card in self.cards()], labels)
         self.assertEqual([item['activity'] for item in self.monitor.snapshot()['items']], labels)
         self.advance()
         client.lookups.clear()
         self.assertEqual(self.monitor.poll(client)['new'], 0)
         self.assertEqual(client.lookups, [])
+
+    def test_review_comments_replies_and_reviews_include_the_opener_without_changing_the_anchor(self):
+        for route, anchor, label, reply in [
+            ('pulls/comments/31', 'discussion_r31', 'Review comment by', False),
+            ('pulls/comments/32', 'discussion_r32', 'Reply by', True),
+            ('pulls/42/reviews/33', 'pullrequestreview-33', 'PR review by', False),
+        ]:
+            with self.subTest(route=route):
+                item = n.normalize(thread())
+                link = item['url'] + '#' + anchor
+                item['comment_url'] = link
+                item['followed_pr'] = {'html_url': item['url'], 'user': {'login': 'creator'}}
+                client = FakeClient(detail={'/repos/example/demo/' + route: {
+                    'html_url': link, 'user': {'login': 'reviewer'}, 'created_at': item['updated_at'],
+                    'in_reply_to_id': 31 if reply else None}})
+                activity = n.notification_actors.Lookup(client, 'sample-user').activity(item)
+                self.assertEqual(activity, f'PR opened by @creator\n{label} @reviewer')
+                self.assertEqual(item['comment_url'], link)
+                self.assertEqual(len(client.lookups), 1)
+
+    def test_opener_requires_matching_pr_and_never_overwrites_the_commenter(self):
+        item = n.normalize(thread())
+        client = FakeClient(detail={'/repos/example/demo/pulls/42': {
+            'html_url': 'https://github.com/example/demo/pull/99', 'user': {'login': 'other'}}})
+        lookup = n.notification_actors.Lookup(client, 'sample-user')
+        for url in (item['url'], 'https://github.com/example/demo/issues/42'):
+            self.assertEqual(lookup.with_opener({'url': url}, 'Comment by @writer'), 'Comment by @writer')
+        self.assertEqual(len(client.lookups), 1)
 
     def test_pr_alert_pins_exact_head_and_distinguishes_opener_author_committer_and_fork_push(self):
         self.monitor.poll(FakeClient())
@@ -344,7 +373,7 @@ class TestNotifications(unittest.TestCase):
                 'updated_at': item['updated_at'], 'user': {'login': 'writer'}},
         })
         self.assertEqual(n.notification_actors.Lookup(client, 'sample-user').activity(item), 'Comment by @writer')
-        self.assertEqual(len(client.lookups), 1)
+        self.assertEqual(len(client.lookups), 2)
         self.assertTrue(item['comment_url'].endswith('#issuecomment-11'))
         self.assertFalse(item['commit_url'])
 
@@ -414,6 +443,7 @@ class TestNotifications(unittest.TestCase):
         timestamp = '2026-11-10T00:04:00Z'
         link = 'https://github.com/example/demo/pull/42#issuecomment-11'
         client = FakeClient([thread(updated=timestamp, reason='review_requested')], detail={
+            '/repos/example/demo/pulls/42': {'html_url': link.split('#')[0], 'user': {'login': 'opener'}},
             '/repos/example/demo/issues/42/events': [{'event': 'review_requested',
                  'created_at': '2026-11-10T00:01:00Z', 'actor': {'login': 'old-requester'},
                  'requested_reviewer': {'login': 'sample-user'}}],
@@ -421,7 +451,7 @@ class TestNotifications(unittest.TestCase):
                                                       'user': {'login': 'person-replying'}},
         })
         self.assertEqual(self.monitor.poll(client)['new'], 1)
-        self.assertEqual(self.cards()[0]['activity'], 'Comment by @person-replying')
+        self.assertEqual(self.cards()[0]['activity'], 'PR opened by @opener\nComment by @person-replying')
         self.assertEqual(self.cards()[0]['comment_url'], link)
         self.advance()
         self.assertEqual(self.monitor.poll(client)['new'], 0)
