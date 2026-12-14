@@ -371,19 +371,26 @@ struct Alert: Equatable {
         }
     }
 
+    private var githubItem: (type: String, number: String)? {
+        guard let address = URL(string: url), address.host == "github.com" else { return nil }
+        let parts = address.pathComponents
+        guard parts.count >= 5, let number = Int(parts[4]), number > 0 else { return nil }
+        return (parts[3], parts[4])
+    }
+
+    var prLabel: String? {
+        guard let item = githubItem, item.type == "pull" else { return nil }
+        return "PR #\(item.number)"
+    }
+
     var contextLabel: String {
         if isWorkdesk { return detail }
-        let segments = URL(string: url)?.pathComponents.dropFirst().prefix(4) ?? []
         let item: String
-        if segments.count == 4, let number = segments.last, Int(number) != nil {
-            switch segments[segments.startIndex + 2] {
-            case "pull": item = "PR #\(number)"
-            case "issues": item = "Issue #\(number)"
-            case "discussions": item = "Discussion #\(number)"
-            default: item = kind
-            }
-        } else {
-            item = kind == "PullRequest" ? "Pull request" : kind == "Thread" ? "" : kind
+        switch githubItem {
+        case ("pull", _)?: return detail
+        case ("issues", let number)?: item = "Issue #\(number)"
+        case ("discussions", let number)?: item = "Discussion #\(number)"
+        default: item = kind == "PullRequest" ? "Pull request" : kind == "Thread" ? "" : kind
         }
         return [detail, item].filter { !$0.isEmpty }.joined(separator: " · ")
     }
@@ -919,18 +926,27 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         time.setContentCompressionResistancePriority(.required, for: .horizontal)
         if date != nil { time.setAccessibilityLabel("Updated " + time.stringValue) }
 
-        let title = AlertButton(card.title) { [weak self] in self?.open(card.url) }
-        title.isBordered = false
-        title.alignment = .left
-        title.cell?.wraps = true
-        title.lineBreakMode = .byTruncatingTail
-        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        title.attributedTitle = NSAttributedString(string: card.title, attributes: [
+        let heading = NSMutableAttributedString()
+        let prLabel = card.prLabel
+        if let label = prLabel {
+            heading.append(NSAttributedString(string: label + "  ", attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 15, weight: .bold),
+                .foregroundColor: NSColor.systemBlue
+            ]))
+        }
+        heading.append(NSAttributedString(string: card.title, attributes: [
             .font: NSFont.systemFont(ofSize: 15, weight: .semibold),
             .foregroundColor: NSColor.labelColor
-        ])
-        title.toolTip = card.title + "\n" + card.openLabel
-        title.setAccessibilityLabel("Open " + card.title)
+        ]))
+        let title = AlertButton(heading.string) { [weak self] in self?.open(card.url) }
+        title.isBordered = false
+        title.alignment = .left
+        title.cell?.wraps = prLabel == nil
+        title.lineBreakMode = prLabel == nil ? .byTruncatingTail : .byTruncatingMiddle
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        title.attributedTitle = heading
+        title.toolTip = heading.string + "\n" + card.openLabel
+        title.setAccessibilityLabel("Open " + heading.string)
 
         let detail = NSTextField(labelWithString: card.contextLabel)
         detail.font = .systemFont(ofSize: 11)
@@ -951,7 +967,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
         close.imagePosition = .imageOnly
         close.contentTintColor = .secondaryLabelColor
-        close.setAccessibilityLabel("Dismiss " + card.title)
+        close.setAccessibilityLabel("Dismiss " + heading.string)
         close.toolTip = "Dismiss this notification"
         for view in [badge, time, title, detail, open, close] {
             view.translatesAutoresizingMaskIntoConstraints = false
