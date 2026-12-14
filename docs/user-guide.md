@@ -51,7 +51,7 @@ In Workdesk, choose **Continue with ChatGPT** and select a model.
 
 Ask a free-form question or choose a starter for a recap, pull request overview, notifications, or annual report. Use **Extra context** to attach sources and dates to a message. Attachments contain selected titles, statuses, timestamps, and links. Open pull requests and issues reflect current state. When an attachment reaches its size limit, Workdesk includes record counts and as many recent rows as fit.
 
-Ask AI can look up your GitHub activity for annual reports, project recaps and follow-up questions. The model understands the requested scope and date range from the conversation. Workdesk verifies the GitHub account and repository visibility before sharing relevant public evidence, including dates, activity counts, titles and links. Extra context lets you explicitly share other saved records, such as private work or manual Daily Work entries.
+Ask AI can look up your GitHub activity for annual reports, project recaps and follow-up questions. Ask for a few outcomes or name the integrations you want to highlight. Workdesk checks saved contributions and searches public GitHub discussions involving your verified account. It sends short topic queries to GitHub and shares public titles, links, descriptions and dated excerpts with your model. A discussion can provide context even when someone else opened it. Use **Extra context** to share other saved records, such as private work or manual Daily Work entries.
 
 For reports, Ask AI checks unclear project names against verified public repositories. It can suggest a correction for a misheard name and ask you to confirm when the intended project is unclear.
 

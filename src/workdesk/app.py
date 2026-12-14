@@ -358,15 +358,17 @@ def build_ai_work_profile(plan, messages, zulip_lookup):
 
 def build_ai_work_report(plan):
     client = None
+    verified_login = None
 
     def verified_client(account):
-        nonlocal client
+        nonlocal client, verified_login
         if not account or not chat_lookup.valid(account, chat_lookup.ORG):
             return None
         try:
             client = client or GitHubClient(github_token(), timeout=8)
-            profile = client.get('/user')
-            return client if str(profile.get('login', '')).lower() == account else None
+            if verified_login is None:
+                verified_login = str(client.get('/user').get('login', '')).lower()
+            return client if verified_login == account else None
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
             return None
 
@@ -419,8 +421,12 @@ def build_ai_work_report(plan):
                 partial = True
         return list(selected.values()), 'Partial public issue search.' if partial else 'Public issue search completed.'
 
+    def discussions(account, orgs, repos, start, end, zone, topics):
+        return work_profile.report_discussions(verified_client(account), account, orgs, repos, start, end, zone, topics)
+
     with closing(db_conn()) as con:
-        return ai_work_report.build(con, get_settings(con), plan, public_repositories, public_issues)
+        return ai_work_report.build(con, get_settings(con), plan, public_repositories, public_issues,
+                                    discussions=discussions)
 
 
 def normalize_gh(item, role, client=None):
@@ -1584,13 +1590,17 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
             if 'work_item' in payload:
                 return self.send_json(AI.chat(payload, save_daily_work_from_chat))
             if 'chat_id' in payload:
+                with closing(db_conn()) as con:
+                    settings = get_settings(con)
+                today = datetime.now(ai_work_report.workspace_zone(settings)).date()
+
                 def search_zulip(plan):
-                    with closing(db_conn()) as con:
-                        zone = get_settings(con).get('workspace_timezone', '')
+                    zone = settings.get('workspace_timezone', '')
                     return zulip_search.search(ZULIP, payload.get('zulip_connection'), plan, zone)
 
                 return self.send_json(AI.chat(payload, lookup=lookup_public_github, work_report=build_ai_work_report,
-                                              zulip_lookup=search_zulip, profile_lookup=build_ai_work_profile))
+                                              zulip_lookup=search_zulip, profile_lookup=build_ai_work_profile,
+                                              today=today))
             return self.send_json(AI.chat(payload))
         return self.send_json({'error': 'Not found'}, 404)
 
