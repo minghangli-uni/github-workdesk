@@ -78,6 +78,19 @@ def clean(text):
     return ' '.join(text.split())[:200] if isinstance(text, str) else ''
 
 
+def private_chat_label(message, user_id):
+    recipients = message.get('display_recipient')
+    if not isinstance(recipients, list) or not all(
+            isinstance(person, dict) and reader.message_id(person.get('id')) for person in recipients):
+        return 'Private chat'
+    others = {person['id'] for person in recipients} - {user_id}
+    if len(others) > 1:
+        return 'Group DM'
+    if others == {message.get('sender_id')}:
+        return '1:1 DM'
+    return 'Private chat'
+
+
 def alerts(connection, messages):
     groups = None
     for message in messages:
@@ -106,8 +119,8 @@ def alerts(connection, messages):
         sender = clean(view['sender']) or 'Someone'
         location = clean(view['conversation'])
         if view['direct']:
-            channel = 'Group DM' if len(message.get('display_recipient', [])) > 2 else 'Direct message'
-            topic = location
+            channel = private_chat_label(message, connection['user_id'])
+            topic = location if channel == 'Group DM' else ''
         else:
             channel = '#' + location
             topic = clean(view['topic']) or 'No topic'

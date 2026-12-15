@@ -107,6 +107,28 @@ class TestZulipMentions(unittest.TestCase):
         with app.db_conn() as con:
             self.assertEqual(con.execute('SELECT COUNT(*) FROM visible_mac_alerts').fetchone()[0], len(items))
 
+    def test_personal_mentions_distinguish_private_participants_from_channels(self):
+        self.poll([])
+        owner = {'id': 7, 'full_name': 'Owner'}
+        peer = {'id': 8, 'full_name': 'Example Peer'}
+        other = {'id': 9, 'full_name': 'Example Peer'}
+        self.poll([
+            message(1),
+            message(2, type='private', display_recipient=[owner, peer]),
+            message(3, type='private', display_recipient=[owner, peer, other]),
+            message(4, type='private', display_recipient=[peer, other]),
+            message(5, type='private', display_recipient=[]),
+        ])
+        items = self.monitor.snapshot()['items']
+        self.assertEqual([i['repo'] for i in reversed(items)],
+                         ['#science', '1:1 DM', 'Group DM', 'Group DM', 'Private chat'])
+        self.assertTrue(all(i['reason'] == 'zulip_direct' for i in items))
+        self.assertTrue(items[-2]['url'].endswith('/dm/8/near/2'))
+        self.assertEqual(items[-2]['activity'], '')
+        with app.db_conn() as con:
+            labels = con.execute("SELECT detail FROM visible_mac_alerts ORDER BY updated_at DESC")
+            self.assertEqual([r[0] for r in labels], [i['repo'] for i in items])
+
     def test_focus_group_dm_and_disconnect_isolate_alerts(self):
         self.poll([])
         with app.db_conn() as con:
