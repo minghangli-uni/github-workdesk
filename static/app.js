@@ -384,6 +384,13 @@ function notificationKindLabel(kind) {
   return Object.hasOwn(notificationKindLabels, kind) ? notificationKindLabels[kind] : kind;
 }
 
+function notificationHeading(item) {
+  const context = item.kind === 'Zulip'
+    ? (item.repo.startsWith('#') ? 'Channel' : item.repo)
+    : notificationKindLabel(item.kind);
+  return notificationReasonLabel(item.reason) + ' · ' + context;
+}
+
 function notificationInboxFilters() {
   return Object.fromEntries(notificationInboxFields.map(field => [field, $('notification-filter-' + field).value]));
 }
@@ -445,11 +452,11 @@ function renderNotificationInbox() {
   list.innerHTML = visible.map(item => `
     <article class="notification-item ${item.unread ? 'unread' : ''} ${item.kind === 'Zulip' ? 'zulip-mention' : ''}">
       <div class="notification-content">
-        <div class="notification-reason">${esc(notificationReasonLabel(item.reason))} · ${esc(notificationKindLabel(item.kind))}</div>
+        <div class="notification-reason">${esc(notificationHeading(item))}</div>
         <a href="${esc(notificationTarget(item))}" target="_blank" rel="noopener noreferrer"
           title="${item.kind === 'Zulip' ? 'Open in Zulip' : item.comment_url ? 'Open comment on GitHub' : item.commit_url ? 'Open commit on GitHub' : 'Open on GitHub'}">${esc(item.title)}</a>
         ${item.activity ? `<div class="event-meta">${esc(item.activity).replaceAll('\n', '<br>')}</div>` : ''}
-        <div class="event-meta">${esc(item.repo)} · ${esc(formatTime(item.updated_at))}</div>
+        <div class="event-meta">${item.kind === 'Zulip' && !item.repo.startsWith('#') ? '' : esc(item.repo) + ' · '}${esc(formatTime(item.updated_at))}</div>
       </div>
       ${item.unread ? `<button class="button button-quiet" data-notification-read="${esc(item.thread_id)}">Mark read</button>`
         : '<span class="muted-small">Read</span>'}
@@ -501,7 +508,15 @@ function mergeZulipMentions(next, previous, inbox) {
   if (!inbox?.connection) return [];
   next.zulipConnection = inbox.connection;
   next.zulipLatest = inbox.latest;
-  const items = inbox.items.map(row => ({...row, kind:'Zulip', thread_id:'zulip:' + row.id}));
+  const items = inbox.items.map(row => {
+    const item = {...row, kind:'Zulip', thread_id:'zulip:' + row.id};
+    // Older direct alerts repeat the sender on the activity line.
+    if (item.repo === 'Direct message') {
+      item.repo = '1:1 DM';
+      item.activity = '';
+    }
+    return item;
+  });
   next.unread += items.filter(item => item.unread).length;
   next.items = [...next.items, ...items].sort((a,b) => b.unread - a.unread || b.updated_at.localeCompare(a.updated_at));
   if (!inbox.enabled || previous?.zulipConnection !== inbox.connection || previous.zulipLatest == null) return [];
@@ -519,7 +534,7 @@ async function fetchNotificationSnapshot(){
     notificationFetchError='';notificationData=next;renderNotifications();
     if(fresh.length&&!(supportsMacFocus()&&next.focus?.enabled)){
       const [first]=fresh;
-      const description = (first.kind === 'Zulip' ? ['Zulip',first.title,first.repo,first.activity] :
+      const description = (first.kind === 'Zulip' ? ['Zulip',first.repo,first.title,first.activity] :
         [first.activity, short(first.title,100)]).filter(Boolean).join(' · ');
       toast(fresh.length===1 ? description : `${fresh.length} new updates · ${description}`);
       if(!state.data?.hosted&&!state.data?.phone_access?.remote&&next.desktop&&state.data?.platform!=='darwin'&&'Notification' in window&&Notification.permission==='granted'){

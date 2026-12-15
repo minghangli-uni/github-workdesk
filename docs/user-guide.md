@@ -85,6 +85,8 @@ Workdesk reads one organization at a time using your existing account permission
 
 **Zulip @mentions** are enabled when you connect. The first successful check sets a starting point quietly. New alerts show the sender, channel and topic or direct chat. Workdesk checks your group membership for team mentions. Channel broadcasts (`@everyone`, `@channel`, `@all`) and `@topic` appear when Zulip flags them for your account. One card lists all applicable targets, even if someone mentions you and your team alongside a broadcast. Your own messages stay quiet. Filter **Notifications → Type → Zulip** to see recent mentions.
 
+The **Personal** badge means someone mentioned you directly. Check the conversation label to see where it happened. **1:1 DM** is a private conversation with one other person. **Group DM** lists the other participants. **Channel** shows the channel name and topic. If Zulip provides insufficient participant details, Workdesk shows **Private chat**.
+
 On Mac, teal cards follow your desktop alert, opacity and Focus Mode settings. **Open in Zulip** opens the original message in a registered Zulip desktop link handler when available. If your installed version cannot handle message links, Workdesk opens the message in your browser. You may need to sign in there.
 
 Use **Settings & backup → Zulip** to pause or resume mention checks. Checks follow the notification interval and run independently of GitHub sign-in. On Mac the background watcher also checks Zulip. The local inbox keeps the latest 200 mentions. **Disconnect** removes the saved key, mention list and pending Zulip cards from this workspace.

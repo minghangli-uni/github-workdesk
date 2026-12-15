@@ -346,7 +346,10 @@ struct Alert: Equatable {
     var isQueued: Bool { focusNumber == 0 }
     var isWorkdesk: Bool { workdeskLinks.contains(url) }
     var isZulip: Bool { kind == "Zulip" && reason.hasPrefix("zulip_") }
-    var activityLines: [String] { activity.split(separator: "\n").map(String.init) }
+    var activityLines: [String] {
+        if isZulip && detail == "Direct message" { return [] }
+        return activity.split(separator: "\n").map(String.init)
+    }
     var isCommit: Bool {
         guard let parts = URL(string: url)?.pathComponents else { return false }
         return parts.count == 7 && parts[3] == "pull" && parts[5] == "commits"
@@ -414,8 +417,19 @@ struct Alert: Equatable {
         return "PR #\(item.number)"
     }
 
+    var zulipChat: (label: String, symbol: String)? {
+        guard isZulip else { return nil }
+        switch detail {
+        case "Direct message", "1:1 DM": return ("1:1 DM", "person.fill")
+        case "Group DM": return ("Group DM", "person.2.fill")
+        case let name where name.hasPrefix("#"): return ("Channel · " + name, "number")
+        default: return ("Private chat", "bubble.left.fill")
+        }
+    }
+
     var contextLabel: String {
-        if isWorkdesk || isZulip { return detail }
+        if let chat = zulipChat { return chat.label }
+        if isWorkdesk { return detail }
         let item: String
         switch githubItem {
         case ("pull", _)?: return detail
@@ -1104,6 +1118,21 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             view.translatesAutoresizingMaskIntoConstraints = false
             row.addSubview(view)
         }
+        var detailLeading = detail.leadingAnchor.constraint(equalTo: title.leadingAnchor)
+        if let chat = card.zulipChat {
+            let icon = symbol(chat.symbol, tint: zulipTint)
+            icon.translatesAutoresizingMaskIntoConstraints = false
+            row.addSubview(icon)
+            NSLayoutConstraint.activate([
+                icon.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+                icon.centerYAnchor.constraint(equalTo: detail.centerYAnchor),
+                icon.widthAnchor.constraint(equalToConstant: 14),
+                icon.heightAnchor.constraint(equalToConstant: 14)
+            ])
+            detailLeading = detail.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 5)
+            detail.font = .systemFont(ofSize: 12, weight: .semibold)
+            detail.textColor = zulipTint
+        }
         for (index, line) in card.activityLines.enumerated() {
             let activity = NSTextField(labelWithString: line)
             activity.font = .systemFont(ofSize: 11, weight: .semibold)
@@ -1159,7 +1188,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             title.trailingAnchor.constraint(equalTo: close.trailingAnchor),
             title.topAnchor.constraint(equalTo: close.bottomAnchor),
             title.heightAnchor.constraint(equalToConstant: 39),
-            detail.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            detailLeading,
             detail.trailingAnchor.constraint(lessThanOrEqualTo: open.leadingAnchor, constant: -8),
             detail.centerYAnchor.constraint(equalTo: open.centerYAnchor),
             open.trailingAnchor.constraint(equalTo: close.trailingAnchor),

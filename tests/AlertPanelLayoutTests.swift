@@ -1,6 +1,17 @@
 import Foundation
 
 func testAlertPanelLayout() throws {
+    for (location, expected, icon) in [
+        ("Direct message", "1:1 DM", "person.fill"), ("1:1 DM", "1:1 DM", "person.fill"),
+        ("Group DM", "Group DM", "person.2.fill"), ("#science", "Channel · #science", "number"),
+        ("Private chat", "Private chat", "bubble.left.fill")
+    ] {
+        let card = Alert(id: 1, title: "Example Peer mentioned you", detail: location, url: "https://example.test",
+                         brief: false, reason: "zulip_direct", kind: "Zulip", updatedAt: "", focusNumber: nil, activity: "")
+        precondition(card.reasonLabel == "Zulip · Personal")
+        precondition(card.contextLabel == expected && card.zulipChat?.symbol == icon)
+    }
+
     let minimum = NSSize(width: 340, height: 174)
     let desktop = NSRect(x: 0, y: 0, width: 1600, height: 1000)
     let laptop = NSRect(x: -1200, y: -100, width: 1200, height: 801)

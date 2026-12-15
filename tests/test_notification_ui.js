@@ -141,6 +141,20 @@ test('Zulip mentions use their own cursor and never replay on account changes', 
   }
 });
 
+test('Zulip headings keep the mention target separate from the chat location', () => {
+  const sandbox = {};
+  vm.runInNewContext(app.slice(app.indexOf('const notificationInboxFields ='),
+    app.indexOf('function renderNotifications()')) + app.slice(app.indexOf('function mergeZulipMentions('),
+    app.indexOf('async function fetchNotificationSnapshot(')), sandbox);
+  const next = {items:[], unread:0};
+  const items = ['Direct message','1:1 DM','Group DM','#science'].map((repo, id) =>
+    ({id, repo, reason:'zulip_direct', unread:1, updated_at:'2026-01-01'}));
+  sandbox.mergeZulipMentions(next, null, {connection:'test', items});
+  assert.deepEqual(Array.from(next.items, sandbox.notificationHeading),
+    ['1:1 DM','1:1 DM','Group DM','Channel'].map(room => 'Zulip · Personal mention · ' + room));
+  assert.equal(sandbox.visibleNotificationItems(next.items, {repo:'1:1 DM'}).length, 2);
+});
+
 test('inbox filters combine and bulk read uses only visible unread threads', () => {
   const inbox = app.slice(app.indexOf('const notificationInboxFields ='),
     app.indexOf('function renderNotifications()'));
