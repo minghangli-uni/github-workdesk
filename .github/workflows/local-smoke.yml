@@ -24,3 +24,9 @@ jobs:
           python-version: '3.12'
       - name: Verify the local application
         run: python -m unittest discover -s tests -p smoke_local.py -v
+      - name: Verify notification panel sizing
+        if: runner.os == 'macOS'
+        run: |
+          cp macos/NotificationPanel.swift "$RUNNER_TEMP/main.swift"
+          xcrun swiftc -D PANEL_LAYOUT_TESTS "$RUNNER_TEMP/main.swift" tests/AlertPanelLayoutTests.swift -lsqlite3 -o "$RUNNER_TEMP/panel-tests"
+          "$RUNNER_TEMP/panel-tests"
