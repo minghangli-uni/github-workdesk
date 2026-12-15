@@ -158,7 +158,7 @@ def open_github_link(data_dir, url):
     open_web_link(data_dir, url, github_only=True)
 
 
-def open_web_link(data_dir, url, *, github_only=False):
+def open_web_link(data_dir, url, *, github_only=False, zulip_site=None):
     if (not isinstance(url, str) or not 0 < len(url) <= 4096 or '\\' in url
             or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in url)):
         raise ValueError('Choose a valid web link.')
@@ -171,6 +171,11 @@ def open_web_link(data_dir, url, *, github_only=False):
     folder = data_dir / 'notification-panel'
     folder.mkdir(mode=0o700, exist_ok=True)
     try:
+        # The desktop search may need a user decision. Do not time out a permission
+        # dialog and trigger a second, browser-based attempt from the dashboard.
+        if not github_only and zulip_site and url.startswith(zulip_site + '/#narrow/'):
+            launch(build(folder), '--open-zulip-link', url)
+            return
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
             result = Path(tmp) / 'opened'
             command = '--open-github-link' if github_only else '--open-web-link'

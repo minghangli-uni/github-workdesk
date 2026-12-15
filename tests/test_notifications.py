@@ -98,6 +98,18 @@ class TestNotifications(unittest.TestCase):
             build.assert_not_called()
             mac_alerts.open_web_link(Path(self.temp.name), target)
 
+    def test_only_connected_zulip_message_links_launch_the_desktop_helper(self):
+        origin = 'https://chat.example.test'
+        helper = Path('/tmp/Workdesk Notifications.app/Contents/MacOS/workdesk-notifications')
+        url = origin + '/#narrow/dm/1,2/near/42'
+        with patch.object(mac_alerts, 'build', return_value=helper), patch.object(mac_alerts, 'launch') as launch:
+            mac_alerts.open_web_link(Path(self.temp.name), url, zulip_site=origin)
+            launch.assert_called_once_with(helper, '--open-zulip-link', url)
+            for other in [url.replace(origin, origin + '.other.test'), origin + '/help', origin + '/#settings']:
+                with self.assertRaises(RuntimeError):
+                    mac_alerts.open_web_link(Path(self.temp.name), other, zulip_site=origin)
+                self.assertEqual(launch.call_args.args[1], '--open-web-link')
+
     def test_github_opener_reports_failure_when_app_exits_without_reusing_a_tab(self):
         helper = Path('/tmp/Workdesk Notifications.app/Contents/MacOS/workdesk-notifications')
         with patch.object(mac_alerts, 'build', return_value=helper), patch.object(mac_alerts.subprocess, 'run'):

@@ -87,7 +87,11 @@ Workdesk reads one organization at a time using your existing account permission
 
 The **Personal** badge means someone mentioned you directly. Check the conversation label to see where it happened. **1:1 DM** is a private conversation with one other person. **Group DM** lists the other participants. **Channel** shows the channel name and topic. If Zulip provides insufficient participant details, Workdesk shows **Private chat**.
 
-On Mac, teal cards follow your desktop alert, opacity and Focus Mode settings. **Open in Zulip** opens the original message in a registered Zulip desktop link handler when available. If your installed version cannot handle message links, Workdesk opens the message in your browser. You may need to sign in there.
+On Mac, teal cards follow your desktop alert, opacity and Focus Mode settings. **Open in Zulip** and message links for your connected organization in local Workdesk prefer the desktop app. If the app is unavailable, Workdesk opens the web link. Option-click a floating alert to use the browser directly.
+
+If your Zulip version cannot handle external links, select the organization in Zulip first. Choose **Set Up Accessibility** on the first click, enable **Workdesk Notifications** under **System Settings → Privacy & Security → Accessibility**, then click the link again. Workdesk uses the Zulip search box to find the conversation by message ID. macOS may ask again after a helper update.
+
+If you prefer to skip this permission or Workdesk cannot confirm the destination, choose **Copy Search**. In Zulip, press **⌘K**, paste and press **Return**. You can also choose **Open in Browser**.
 
 Use **Settings & backup → Zulip** to pause or resume mention checks. Checks follow the notification interval and run independently of GitHub sign-in. On Mac the background watcher also checks Zulip. The local inbox keeps the latest 200 mentions. **Disconnect** removes the saved key, mention list and pending Zulip cards from this workspace.
 

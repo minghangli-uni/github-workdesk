@@ -1,6 +1,24 @@
 import Foundation
 
 func testAlertPanelLayout() throws {
+    let origin = "https://chat.example.test/"
+    for path in ["id/42", "channel/123/topic/Two.20words/near/42", "dm/8,9/near/42"] {
+        let url = URL(string: origin + "#narrow/" + path)!
+        let link = ZulipMessageLink(url)!
+        precondition(link.query == "with:42 near:42")
+        precondition(link.matches(url))
+        precondition(link.matches(URL(string: origin + "#narrow/with/42/near/42")!))
+        precondition(!link.matches(URL(string: origin + "#narrow/id/420")!))
+        precondition(!link.matches(URL(string: origin + "#narrow/channel/1/topic/near/42")!))
+        precondition(!link.sameOrganization(URL(string: "https://chat.example.test.other.test/")!))
+        precondition(!link.sameOrganization(URL(string: "https://chat.example.test:444/")!))
+    }
+    for invalid in ["http://chat.example.test/#narrow/id/42", "https://name@chat.example.test/#narrow/id/42",
+                    origin + "#narrow/id/0", origin + "#narrow/id/42%0A", origin + "#narrow/search/42",
+                    origin + "#narrow/dm/8/near/42/extra", origin + "#narrow/id/9007199254740992"] {
+        precondition(ZulipMessageLink(URL(string: invalid)!) == nil)
+    }
+
     for (location, expected, icon) in [
         ("Direct message", "1:1 DM", "person.fill"), ("1:1 DM", "1:1 DM", "person.fill"),
         ("Group DM", "Group DM", "person.2.fill"), ("#science", "Channel · #science", "number"),
