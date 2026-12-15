@@ -279,6 +279,22 @@ private func saveBrowserSearch(_ search: BrowserSearch, outcome: String, fromPan
         .write(to: reportURL, atomically: true, encoding: .utf8)
 }
 
+// An installed desktop client may only activate its window and ignore incoming links.
+// Prefer it only when Launch Services advertises a matching URL handler.
+private func zulipDestination(_ web: URL, handlers: (URL) -> [URL]) -> (URL, URL)? {
+    guard var parts = URLComponents(url: web, resolvingAgainstBaseURL: false),
+          parts.scheme == "https", parts.host != nil, parts.user == nil, parts.password == nil,
+          parts.path == "/", parts.fragment?.hasPrefix("narrow/") == true else { return nil }
+    for scheme in ["https", "zulip"] {
+        parts.scheme = scheme
+        guard let target = parts.url else { continue }
+        for app in handlers(target) where Bundle(url: app)?.bundleIdentifier == "org.zulip.zulip-electron" {
+            return (target, app)
+        }
+    }
+    return nil
+}
+
 // A nil result means the browser took the link.
 private func openWorkdeskLink(_ value: String, allowLocal: Bool = false, allowWeb: Bool = false) -> String? {
     guard let url = URL(string: value), let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -300,7 +316,8 @@ private func openWorkdeskLink(_ value: String, allowLocal: Bool = false, allowWe
         saveBrowserSearch(search, outcome: outcome, fromPanel: allowLocal)
         return nil
     }
-    if search.mayHaveWindows {
+    // For a Zulip card, still open the web link if browser scripting is unavailable.
+    if search.mayHaveWindows && !(allowLocal && allowWeb) {
         saveBrowserSearch(search, outcome: "Could not reuse an existing page or open a tab.", fromPanel: allowLocal)
         if let browser = search.blockedBrowser {
             let name = browser == .chrome ? "Google Chrome" : "Safari"
@@ -328,6 +345,7 @@ struct Alert: Equatable {
 
     var isQueued: Bool { focusNumber == 0 }
     var isWorkdesk: Bool { workdeskLinks.contains(url) }
+    var isZulip: Bool { kind == "Zulip" && reason.hasPrefix("zulip_") }
     var activityLines: [String] { activity.split(separator: "\n").map(String.init) }
     var isCommit: Bool {
         guard let parts = URL(string: url)?.pathComponents else { return false }
@@ -335,6 +353,12 @@ struct Alert: Equatable {
     }
     var reasonLabel: String {
         switch reason {
+        case "zulip_direct": return "Zulip · Personal"
+        case "zulip_team": return "Zulip · Team"
+        case "zulip_both": return "Zulip · You + team"
+        case "zulip_channel": return "Zulip · Channel"
+        case "zulip_topic": return "Zulip · Topic"
+        case "zulip_mention": return "Zulip · Mention"
         case "review_requested": return "Reviewer · Requested"
         case "assign": return "Assigned to you"
         case "mention": return "Direct @mention"
@@ -353,6 +377,13 @@ struct Alert: Equatable {
     }
 
     var reasonStyle: (symbol: String, tint: NSColor, help: String) {
+        if isZulip {
+            if reason == "zulip_channel" || reason == "zulip_topic" {
+                return ("megaphone.fill", zulipTint, reasonLabel)
+            }
+            let team = reason == "zulip_team" || reason == "zulip_both"
+            return (team ? "person.2.fill" : "at", zulipTint, reasonLabel)
+        }
         switch reason {
         case "mention":
             return ("at", .systemPink, "GitHub lists a direct mention of your account as the reason for this thread.")
@@ -384,7 +415,7 @@ struct Alert: Equatable {
     }
 
     var contextLabel: String {
-        if isWorkdesk { return detail }
+        if isWorkdesk || isZulip { return detail }
         let item: String
         switch githubItem {
         case ("pull", _)?: return detail
@@ -397,6 +428,7 @@ struct Alert: Equatable {
 
     var openLabel: String {
         if isWorkdesk { return "Open Workdesk" }
+        if isZulip { return "Open in Zulip" }
         if isCommit { return "Open commit" }
         if URL(string: url)?.fragment != nil { return "Open comment" }
         if url == "https://github.com/notifications" { return "Open GitHub inbox" }
@@ -416,6 +448,18 @@ private let alertTimeFormatter: DateFormatter = {
     formatter.timeStyle = .medium
     return formatter
 }()
+private let zulipTint = NSColor(name: nil) { appearance in
+    appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        ? NSColor(srgbRed: 0.39, green: 0.84, blue: 0.78, alpha: 1)
+        : NSColor(srgbRed: 0.02, green: 0.40, blue: 0.38, alpha: 1)
+}
+
+private let zulipFill = NSColor(name: nil) { appearance in
+    appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        ? NSColor(srgbRed: 0.12, green: 0.20, blue: 0.21, alpha: 1)
+        : NSColor(srgbRed: 0.92, green: 0.975, blue: 0.97, alpha: 1)
+}
+
 private let metadataColor = NSColor(name: nil) { appearance in
     let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
     return dark ? NSColor(srgbRed: 0.67, green: 0.71, blue: 0.76, alpha: 1)
@@ -903,12 +947,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func rowView(for card: Alert) -> NSView {
-        let row = AlertSurface(fill: .controlBackgroundColor, radius: 13, outline: .separatorColor)
+        let row = AlertSurface(fill: card.isZulip ? zulipFill : .controlBackgroundColor, radius: 13,
+                               outline: card.isZulip ? zulipTint.withAlphaComponent(0.3) : .separatorColor)
         let style = card.reasonStyle
         let badge = AlertSurface(fill: style.tint.withAlphaComponent(0.14), radius: 7)
         badge.toolTip = style.help
         let glyph = symbol(style.symbol, tint: style.tint)
         let reason = NSTextField(labelWithString: card.reasonLabel)
+        if card.isZulip { reason.textColor = zulipTint }
         reason.font = .systemFont(ofSize: 11, weight: .semibold)
         reason.lineBreakMode = .byTruncatingTail
         reason.toolTip = style.help
@@ -938,11 +984,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             .font: NSFont.systemFont(ofSize: 15, weight: .semibold),
             .foregroundColor: NSColor.labelColor
         ]))
-        let title = AlertButton(heading.string) { [weak self] in self?.open(card.url) }
+        let title = AlertButton(heading.string) { [weak self] in self?.open(card) }
         title.isBordered = false
         title.alignment = .left
-        title.cell?.wraps = prLabel == nil
-        title.lineBreakMode = prLabel == nil ? .byTruncatingTail : .byTruncatingMiddle
+        let keepBothEnds = prLabel != nil || card.isZulip
+        title.cell?.wraps = !keepBothEnds
+        title.lineBreakMode = keepBothEnds ? .byTruncatingMiddle : .byTruncatingTail
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         title.attributedTitle = heading
         title.toolTip = heading.string + "\n" + card.openLabel
@@ -953,10 +1000,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         detail.lineBreakMode = .byTruncatingTail
         detail.textColor = metadataColor
         detail.toolTip = card.contextLabel
-        let open = AlertButton(card.openLabel + " ↗") { [weak self] in self?.open(card.url) }
+        let open = AlertButton(card.openLabel + " ↗") { [weak self] in self?.open(card) }
         open.isBordered = false
         open.font = .systemFont(ofSize: 11, weight: .semibold)
-        open.contentTintColor = .linkColor
+        open.contentTintColor = card.isZulip ? zulipTint : .linkColor
         open.setContentCompressionResistancePriority(.required, for: .horizontal)
         let close = AlertButton("×") { [weak self] in
             self?.store.dismiss([card.id])
@@ -1038,8 +1085,22 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return row
     }
 
-    private func open(_ value: String) {
-        guard let message = openWorkdeskLink(value, allowLocal: true) else { return }
+    private func open(_ card: Alert) {
+        let workspace = NSWorkspace.shared
+        if card.isZulip, let web = URL(string: card.url),
+           let (target, app) = zulipDestination(web, handlers: { workspace.urlsForApplications(toOpen: $0) }) {
+            workspace.open([target], withApplicationAt: app, configuration: .init()) { [weak self] _, error in
+                if error != nil { DispatchQueue.main.async { self?.openInBrowser(card) } }
+            }
+            return
+        }
+        openInBrowser(card)
+    }
+
+    private func openInBrowser(_ card: Alert) {
+        let value = card.url
+        let zulip = card.isZulip && value.hasPrefix("https://") && URL(string: value)?.fragment?.hasPrefix("narrow/") == true
+        guard let message = openWorkdeskLink(value, allowLocal: true, allowWeb: zulip) else { return }
         let alert = NSAlert()
         alert.messageText = "Couldn’t open this link"
         alert.informativeText = message

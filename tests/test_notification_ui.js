@@ -121,6 +121,26 @@ test('inbox and desktop alerts prefer a comment or pinned commit over the PR ove
   assert.equal(sandbox.notificationTarget({url, commit_url, comment_url}), comment_url);
 });
 
+test('Zulip mentions use their own cursor and never replay on account changes', () => {
+  const sandbox = {};
+  vm.runInNewContext(app.slice(app.indexOf('function mergeZulipMentions('),
+    app.indexOf('async function fetchNotificationSnapshot(')), sandbox);
+  const next = {latest:999, unread:1, items:[{unread:1, updated_at:'2026-01-01'}]};
+  const inbox = {connection:'current', enabled:true, latest:13, items:[
+    {id:13, unread:1, updated_at:'2026-01-03'}, {id:11, unread:0, updated_at:'2026-01-02'}]};
+  const fresh = sandbox.mergeZulipMentions(next, {zulipConnection:'current', zulipLatest:11}, inbox);
+  assert.equal(next.latest, 999);
+  assert.equal(next.zulipLatest, 13);
+  assert.equal(next.unread, 2);
+  assert.equal(next.items[0].thread_id, 'zulip:13');
+  assert.equal(next.items[1].updated_at, '2026-01-01');
+  assert.equal(fresh.length, 1);
+  assert.equal(fresh[0].kind, 'Zulip');
+  for (const previous of [null, next, {zulipConnection:'another', zulipLatest:2}]) {
+    assert.equal(sandbox.mergeZulipMentions({items:[], unread:0}, previous, inbox).length, 0);
+  }
+});
+
 test('inbox filters combine and bulk read uses only visible unread threads', () => {
   const inbox = app.slice(app.indexOf('const notificationInboxFields ='),
     app.indexOf('function renderNotifications()'));

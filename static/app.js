@@ -372,6 +372,11 @@ const notificationKindLabels = {
 };
 
 function notificationReasonLabel(reason) {
+  const mentions = {
+    zulip_direct:'Personal mention', zulip_team:'Team mention', zulip_both:'You and your team',
+    zulip_channel:'Channel mention', zulip_topic:'Topic mention', zulip_mention:'Mention',
+  };
+  if (Object.hasOwn(mentions, reason)) return 'Zulip · ' + mentions[reason];
   return Object.hasOwn(notificationReasons, reason) ? notificationReasons[reason] : reason.replaceAll('_', ' ');
 }
 
@@ -415,6 +420,10 @@ function renderNotificationInbox() {
   const {items} = notificationData;
   updateNotificationFilterOptions('reason', items, notificationReasonLabel);
   updateNotificationFilterOptions('kind', items, notificationKindLabel);
+  const hasZulip = !!notificationData.zulipConnection;
+  $('notification-sources').textContent = hasZulip ? 'GITHUB & ZULIP' : 'GITHUB UPDATES';
+  $('notification-location-label').textContent = hasZulip ? 'Repository or chat' : 'Repository';
+  $('notification-filter-repo').options[0].textContent = hasZulip ? 'All locations' : 'All repositories';
   updateNotificationFilterOptions('repo', items, value => value);
 
   const filters = notificationInboxFilters();
@@ -434,11 +443,11 @@ function renderNotificationInbox() {
     return;
   }
   list.innerHTML = visible.map(item => `
-    <article class="notification-item ${item.unread ? 'unread' : ''}">
+    <article class="notification-item ${item.unread ? 'unread' : ''} ${item.kind === 'Zulip' ? 'zulip-mention' : ''}">
       <div class="notification-content">
         <div class="notification-reason">${esc(notificationReasonLabel(item.reason))} · ${esc(notificationKindLabel(item.kind))}</div>
         <a href="${esc(notificationTarget(item))}" target="_blank" rel="noopener noreferrer"
-          title="${item.comment_url ? 'Open comment on GitHub' : item.commit_url ? 'Open commit on GitHub' : 'Open on GitHub'}">${esc(item.title)}</a>
+          title="${item.kind === 'Zulip' ? 'Open in Zulip' : item.comment_url ? 'Open comment on GitHub' : item.commit_url ? 'Open commit on GitHub' : 'Open on GitHub'}">${esc(item.title)}</a>
         ${item.activity ? `<div class="event-meta">${esc(item.activity).replaceAll('\n', '<br>')}</div>` : ''}
         <div class="event-meta">${esc(item.repo)} · ${esc(formatTime(item.updated_at))}</div>
       </div>
@@ -470,7 +479,7 @@ function renderNotifications(){
   $('nav-notifications').textContent=data.unread;
   $('notification-count').textContent=data.unread;
   updatePageTitle();
-  const last = data.status.checked_at ? 'Last successful check: ' + formatTime(data.status.checked_at) + '.'
+  const last = data.status.checked_at ? 'Last successful GitHub check: ' + formatTime(data.status.checked_at) + '.'
     : 'No successful GitHub check yet.';
   const count = data.status.last_new_count;
   const result = count == null ? '' : count === 0 ? ' No new alerts in that check.'
@@ -488,21 +497,34 @@ function refreshNotifications() {
   }
   return notificationRequest;
 }
+function mergeZulipMentions(next, previous, inbox) {
+  if (!inbox?.connection) return [];
+  next.zulipConnection = inbox.connection;
+  next.zulipLatest = inbox.latest;
+  const items = inbox.items.map(row => ({...row, kind:'Zulip', thread_id:'zulip:' + row.id}));
+  next.unread += items.filter(item => item.unread).length;
+  next.items = [...next.items, ...items].sort((a,b) => b.unread - a.unread || b.updated_at.localeCompare(a.updated_at));
+  if (!inbox.enabled || previous?.zulipConnection !== inbox.connection || previous.zulipLatest == null) return [];
+  return items.filter(item => item.id > previous.zulipLatest);
+}
+
 async function fetchNotificationSnapshot(){
   const focusVersion=notificationFocusVersion;
   try{
-    const next=await request('/api/notifications');
+    const [next, mentions] = await Promise.all([request('/api/notifications'), loadZulipMentions()]);
     if(focusVersion!==notificationFocusVersion)next.focus=notificationData.focus;
-    const fresh=notificationData&&next.username===notificationData.username?next.items.filter(n=>n.alert_seq>notificationData.latest):[];
-    if (notificationData?.username !== next.username) resetNotificationInboxFilters();
+    const fresh=next.enabled&&notificationData&&next.username===notificationData.username?next.items.filter(n=>n.alert_seq>notificationData.latest):[];
+    if (mentions?.connection === zulipView.connection?.id) fresh.push(...mergeZulipMentions(next, notificationData, mentions));
+    if (notificationData?.username !== next.username || notificationData?.zulipConnection !== next.zulipConnection) resetNotificationInboxFilters();
     notificationFetchError='';notificationData=next;renderNotifications();
-    if(next.enabled&&fresh.length&&!(supportsMacFocus()&&next.focus?.enabled)){
+    if(fresh.length&&!(supportsMacFocus()&&next.focus?.enabled)){
       const [first]=fresh;
-      const description = [first.activity, short(first.title,100)].filter(Boolean).join(' · ');
-      toast(fresh.length===1 ? description : `${fresh.length} new GitHub updates · ${description}`);
+      const description = (first.kind === 'Zulip' ? ['Zulip',first.title,first.repo,first.activity] :
+        [first.activity, short(first.title,100)]).filter(Boolean).join(' · ');
+      toast(fresh.length===1 ? description : `${fresh.length} new updates · ${description}`);
       if(!state.data?.hosted&&!state.data?.phone_access?.remote&&next.desktop&&state.data?.platform!=='darwin'&&'Notification' in window&&Notification.permission==='granted'){
         try {
-          const alert=new Notification('GitHub Workdesk',{body:fresh.length===1?[first.activity || first.repo, first.title].filter(Boolean).join(' · '):`${fresh.length} new updates in your notification inbox.`,tag:'workdesk-'+next.latest});
+          const alert=new Notification('GitHub Workdesk',{body:fresh.length===1?description:`${fresh.length} new updates in your notification inbox.`,tag:'workdesk-'+next.latest+'-'+(next.zulipLatest || 0)});
           alert.onclick=()=>{
             if(fresh.length===1) window.open(notificationTarget(first),'_blank','noopener,noreferrer');
             else {window.focus();switchView('notifications')}
@@ -561,7 +583,13 @@ async function checkNotificationsNow() {
   }
 }
 async function markNotificationsRead(items){
-  try{await request('/api/notifications/read',{method:'POST',body:JSON.stringify({username:notificationData.username,items:items.map(n=>({thread_id:n.thread_id,revision:n.revision}))})});await refreshNotifications()}
+  const mentions = items.filter(n=>n.kind === 'Zulip');
+  const github = items.filter(n=>n.kind !== 'Zulip');
+  try {
+    if (mentions.length) await zulipPost('mentions/read', {connection:notificationData.zulipConnection, ids:mentions.map(n=>n.id)});
+    if (github.length) await request('/api/notifications/read',{method:'POST',body:JSON.stringify({username:notificationData.username,items:github.map(n=>({thread_id:n.thread_id,revision:n.revision}))})});
+    await refreshNotifications();
+  }
   catch(e){toast(e.message,true)}
 }
 function updateAlertOpacityLabel() {

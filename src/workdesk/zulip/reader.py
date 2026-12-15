@@ -108,15 +108,17 @@ def message_url(item, connection):
         if ids:
             others = ','.join(map(str, sorted((ids - {connection['user_id']}) or ids)))
             destination = f'dm/{others}/near/{message}'
-    elif message_id(item.get('stream_id')) and isinstance(item.get('subject'), str):
+    elif message_id(item.get('stream_id')) and isinstance(item.get('subject'), str) and item['subject']:
         topic = quote(item['subject'], safe='').replace('.', '%2E').replace('%', '.')
         destination = f'channel/{item["stream_id"]}/topic/{topic}/near/{message}'
     return f'{connection["site"]}/#narrow/{destination}'
 
 
-def fetch_messages(connection, narrow, *, anchor='newest', before=PAGE_SIZE, after=0, include=False, anchor_date=None):
+def fetch_messages(connection, narrow, *, anchor='newest', before=PAGE_SIZE, after=0, include=False, anchor_date=None,
+                   rendered=False):
     params = {'anchor': anchor, 'num_before': before, 'num_after': after,
-              'narrow': json.dumps(narrow), 'apply_markdown': 'false', 'include_anchor': 'true' if include else 'false'}
+              'narrow': json.dumps(narrow), 'apply_markdown': 'true' if rendered else 'false',
+              'include_anchor': 'true' if include else 'false'}
     if anchor_date:
         params['anchor_date'] = anchor_date
     data = get_json(connection, 'messages', params)
