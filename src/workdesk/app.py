@@ -1647,8 +1647,12 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
                     if self.headers.get_all('Origin') != [f'http://{self.headers.get("Host")}']:
                         return self.send_json({'error': 'This action requires a local Workdesk page.'}, 403)
                     payload = self.read_payload()
-                    opener = mac_alerts.open_github_link if path == '/api/open-github-link' else mac_alerts.open_web_link
-                    opener(default_data_dir(), payload.get('url') if isinstance(payload, dict) else None)
+                    url = payload.get('url') if isinstance(payload, dict) else None
+                    if path == '/api/open-github-link':
+                        mac_alerts.open_github_link(default_data_dir(), url)
+                    else:
+                        connection = ZULIP.read() if isinstance(url, str) and '/#narrow/' in url else None
+                        mac_alerts.open_web_link(default_data_dir(), url, zulip_site=connection and connection['site'])
                     return self.send_json({'ok': True})
                 payload = self.read_payload()
                 if path == '/api/notification-focus':

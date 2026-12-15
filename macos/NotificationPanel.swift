@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Darwin
 import SQLite3
 
@@ -279,6 +280,47 @@ private func saveBrowserSearch(_ search: BrowserSearch, outcome: String, fromPan
         .write(to: reportURL, atomically: true, encoding: .utf8)
 }
 
+private let zulipBundleID = "org.zulip.zulip-electron"
+
+struct ZulipMessageLink {
+    let web: URL
+    let id: String
+
+    init?(_ url: URL) {
+        guard url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
+              url.path == "/", url.query == nil, let fragment = url.fragment else { return nil }
+        let parts = fragment.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.first == "narrow", parts.count >= 3, let last = parts.last,
+              last.first != "0", last.utf8.allSatisfy({ (48...57).contains($0) }),
+              let number = Int64(last), number > 0, number <= 9_007_199_254_740_991 else { return nil }
+        switch (parts[1], parts.count) {
+        case ("id", 3): break
+        case ("dm", 5) where parts[3] == "near": break
+        case ("channel", 7) where parts[3] == "topic" && parts[5] == "near": break
+        default: return nil
+        }
+        web = url
+        id = String(last)
+    }
+
+    // Resolve the conversation by message ID, even if its topic was renamed.
+    var query: String { "with:\(id) near:\(id)" }
+
+    func sameOrganization(_ url: URL) -> Bool {
+        url.scheme == "https" && url.user == nil && url.password == nil &&
+        url.host?.lowercased() == web.host?.lowercased() && (url.port ?? 443) == (web.port ?? 443)
+    }
+
+    func matches(_ url: URL) -> Bool {
+        guard sameOrganization(url), let fragment = url.fragment else { return false }
+        let parts = fragment.split(separator: "/")
+        guard parts.first == "narrow" else { return false }
+        return stride(from: 1, to: parts.count - 1, by: 2).contains { index in
+            (parts[index] == "near" || parts[index] == "id") && parts[index + 1] == id
+        }
+    }
+}
+
 // An installed desktop client may only activate its window and ignore incoming links.
 // Prefer it only when Launch Services advertises a matching URL handler.
 private func zulipDestination(_ web: URL, handlers: (URL) -> [URL]) -> (URL, URL)? {
@@ -288,11 +330,195 @@ private func zulipDestination(_ web: URL, handlers: (URL) -> [URL]) -> (URL, URL
     for scheme in ["https", "zulip"] {
         parts.scheme = scheme
         guard let target = parts.url else { continue }
-        for app in handlers(target) where Bundle(url: app)?.bundleIdentifier == "org.zulip.zulip-electron" {
+        for app in handlers(target) where Bundle(url: app)?.bundleIdentifier == zulipBundleID {
             return (target, app)
         }
     }
     return nil
+}
+
+// Older Electron builds have no external link handler. Use only the focused
+// organization's search box. Never paste into an arbitrary focused control.
+private final class ZulipSearch {
+    let app: NSRunningApplication
+    let message: ZulipMessageLink
+    private let root: AXUIElement
+
+    init(app: NSRunningApplication, message: ZulipMessageLink) {
+        self.app = app
+        self.message = message
+        root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.3)
+        AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    }
+
+    private func attribute(_ element: AXUIElement, _ key: String) -> AnyObject? {
+        var result: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, key as CFString, &result) == .success else { return nil }
+        return result
+    }
+
+    private func element(_ parent: AXUIElement, _ key: String) -> AXUIElement? {
+        guard let value = attribute(parent, key), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    private func page(of field: AXUIElement) -> URL? {
+        var current = field
+        for _ in 0..<32 {
+            if attribute(current, "AXRole") as? String == "AXWebArea" {
+                let value = attribute(current, "AXURL")
+                if let url = value as? URL { return url }
+                return (value as? String).flatMap(URL.init(string:))
+            }
+            guard let parent = element(current, "AXParent") else { break }
+            current = parent
+        }
+        return nil
+    }
+
+    private func key(_ code: CGKeyCode, flags: CGEventFlags = []) -> Bool {
+        guard app.isActive, !app.isTerminated, app.bundleIdentifier == zulipBundleID,
+              let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
+              let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else { return false }
+        down.flags = flags
+        up.flags = flags
+        down.postToPid(app.processIdentifier)
+        up.postToPid(app.processIdentifier)
+        return true
+    }
+
+    private func searchField() -> AXUIElement? {
+        guard app.isActive, let field = element(root, "AXFocusedUIElement"),
+              ["AXDOMIdentifier", "AXIdentifier"].contains(where: { attribute(field, $0) as? String == "search_query" }),
+              let url = page(of: field), message.sameOrganization(url) else { return nil }
+        return field
+    }
+
+    func navigate(attempts: Int = 24, completion: @escaping (Bool) -> Void) {
+        guard app.isActive, let focused = element(root, "AXFocusedUIElement") else {
+            if attempts > 1 && !app.isTerminated {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [self] in
+                    navigate(attempts: attempts - 1, completion: completion)
+                }
+            } else { completion(false) }
+            return
+        }
+        if let url = page(of: focused) {
+            guard message.sameOrganization(url) else { completion(false); return }
+            if message.matches(url) { completion(true); return }
+        }
+        // Cmd-K starts a fresh search, clearing any previous search filters.
+        guard key(40, flags: .maskCommand) else { completion(false); return }
+        waitForSearch(attempts: 12, completion: completion)
+    }
+
+    private func waitForSearch(attempts: Int, completion: @escaping (Bool) -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [self] in
+            guard let field = searchField() else {
+                if app.isActive && attempts > 1 {
+                    waitForSearch(attempts: attempts - 1, completion: completion)
+                } else { completion(false) }
+                return
+            }
+            guard (attribute(field, "AXValue") as? String)?.isEmpty == true,
+                  AXUIElementSetAttributeValue(field, "AXValue" as CFString, message.query as CFString) == .success else {
+                completion(false)
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [self] in
+                guard let current = searchField(), CFEqual(current, field),
+                      attribute(current, "AXValue") as? String == message.query, key(36) else {
+                    completion(false)
+                    return
+                }
+                waitForMessage(attempts: 12, completion: completion)
+            }
+        }
+    }
+
+    private func waitForMessage(attempts: Int, completion: @escaping (Bool) -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [self] in
+            if let focused = element(root, "AXFocusedUIElement"), let url = page(of: focused), message.matches(url) {
+                completion(true)
+            } else if app.isActive && attempts > 1 {
+                waitForMessage(attempts: attempts - 1, completion: completion)
+            } else { completion(false) }
+        }
+    }
+}
+
+private struct ZulipOpener {
+    enum Outcome { case handled, browser }
+    let message: ZulipMessageLink
+    let finish: (Outcome) -> Void
+
+    func open() {
+        let workspace = NSWorkspace.shared
+        if let (target, app) = zulipDestination(message.web, handlers: { workspace.urlsForApplications(toOpen: $0) }) {
+            workspace.open([target], withApplicationAt: app, configuration: .init()) { _, error in
+                DispatchQueue.main.async {
+                    if error == nil { finish(.handled) }
+                    else { search() }
+                }
+            }
+        } else {
+            search()
+        }
+    }
+
+    private func search() {
+        let workspace = NSWorkspace.shared
+        guard let installed = workspace.urlForApplication(withBundleIdentifier: zulipBundleID) else {
+            finish(.browser)
+            return
+        }
+        guard AXIsProcessTrusted() else {
+            options(installed, needsPermission: true)
+            return
+        }
+        workspace.openApplication(at: installed, configuration: .init()) { app, _ in
+            DispatchQueue.main.async {
+                guard let app, app.bundleIdentifier == zulipBundleID else {
+                    finish(.browser)
+                    return
+                }
+                ZulipSearch(app: app, message: message).navigate { success in
+                    if success { finish(.handled) }
+                    else { options(installed, needsPermission: false) }
+                }
+            }
+        }
+    }
+
+    private func options(_ installed: URL, needsPermission: Bool) {
+        let alert = NSAlert()
+        alert.messageText = needsPermission ? "Find messages in the Zulip app?" : "Couldn’t confirm the message in Zulip"
+        let help = "Copy Search opens Zulip. Press ⌘K, paste the search and press Return."
+        if needsPermission {
+            alert.informativeText = "This version of Zulip cannot open message links directly. To let Workdesk search by message ID, enable Workdesk Notifications in System Settings → Privacy & Security → Accessibility, then click the message link again.\n\n" + help
+            alert.addButton(withTitle: "Set Up Accessibility")
+        } else {
+            alert.informativeText = "Check that \(message.web.host ?? "your organization") is active in Zulip.\n\n" + help
+        }
+        alert.addButton(withTitle: "Copy Search")
+        alert.addButton(withTitle: "Open in Browser")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        NSApp.activate(ignoringOtherApps: true)
+        let index = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        if needsPermission && index == 0 {
+            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(options)
+        } else if index == (needsPermission ? 1 : 0) {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(message.query, forType: .string)
+            NSWorkspace.shared.openApplication(at: installed, configuration: .init())
+        } else if index == (needsPermission ? 2 : 1) {
+            finish(.browser)
+            return
+        }
+        finish(.handled)
+    }
 }
 
 // A nil result means the browser took the link.
@@ -710,6 +936,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var applyingFrame = false
     private var resizeStart: NSSize?
     private var pendingMove = false
+    private var navigatingZulip = false
     private var minimumSize: NSSize { NSSize(width: 340, height: headerHeight + rowHeight + 12) }
     private let panel = AlertPanel(contentRect: NSRect(x: 0, y: 0, width: 416, height: 174),
                                    styleMask: [.titled, .closable, .resizable, .utilityWindow, .nonactivatingPanel, .fullSizeContentView],
@@ -1102,6 +1329,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         open.isBordered = false
         open.font = .systemFont(ofSize: 11, weight: .semibold)
         open.contentTintColor = card.isZulip ? zulipTint : .linkColor
+        if card.isZulip { open.toolTip = "Open in Zulip. Option-click to open in your browser." }
         open.setContentCompressionResistancePriority(.required, for: .horizontal)
         let close = AlertButton("×") { [weak self] in
             self?.store.dismiss([card.id])
@@ -1199,15 +1427,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func open(_ card: Alert) {
-        let workspace = NSWorkspace.shared
-        if card.isZulip, let web = URL(string: card.url),
-           let (target, app) = zulipDestination(web, handlers: { workspace.urlsForApplications(toOpen: $0) }) {
-            workspace.open([target], withApplicationAt: app, configuration: .init()) { [weak self] _, error in
-                if error != nil { DispatchQueue.main.async { self?.openInBrowser(card) } }
-            }
+        guard card.isZulip, !NSEvent.modifierFlags.contains(.option),
+              let web = URL(string: card.url), let message = ZulipMessageLink(web) else {
+            openInBrowser(card)
             return
         }
-        openInBrowser(card)
+        guard !navigatingZulip else { return }
+        navigatingZulip = true
+        ZulipOpener(message: message) { [weak self] result in
+            self?.navigatingZulip = false
+            if result == .browser { self?.openInBrowser(card) }
+        }.open()
     }
 
     private func openInBrowser(_ card: Alert) {
@@ -1247,6 +1477,19 @@ try testAlertPanelLayout()
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
 let arguments = CommandLine.arguments
+if arguments.count == 3, arguments[1] == "--open-zulip-link", let url = URL(string: arguments[2]) {
+    DispatchQueue.main.async {
+        guard let link = ZulipMessageLink(url) else {
+            _ = openWorkdeskLink(arguments[2], allowWeb: true)
+            exit(0)
+        }
+        ZulipOpener(message: link) { result in
+            if result == .browser { _ = openWorkdeskLink(arguments[2], allowWeb: true) }
+            exit(0)
+        }.open()
+    }
+    application.run()
+}
 if arguments.count == 4, ["--open-github-link", "--open-web-link"].contains(arguments[1]) {
     guard openWorkdeskLink(arguments[2], allowWeb: arguments[1] == "--open-web-link") == nil else { exit(1) }
     do {

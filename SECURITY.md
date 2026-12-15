@@ -28,6 +28,8 @@ and vulnerability details out of public issues.
   backups and exports.
 - The optional Zulip reader sends authenticated GET requests to the HTTPS organization you configure. A personal API key acts as your Zulip account. Workdesk keeps the key in a separate local credentials file, outside workspace exports and backups, and removes the saved key when you disconnect. Mention checks use the personal mention feed and look up group membership to identify teams. The local workspace and SQLite backups can contain alert metadata including names, topics, recipients and links. Background checks do not store message bodies, mark messages read, or send mentions to AI. Disconnecting removes the active alert data but does not change earlier backups. When you enable **Search Zulip** in Ask AI, the selected AI provider receives all results from the bounded lookup, including matching private messages. Displayed quotes and links are part of local AI chat history. Workdesk keeps the Zulip key out of model requests.
 
+On macOS, opening a Zulip message can optionally use Accessibility access for Workdesk Notifications. This is a broad macOS permission. Workdesk uses it to open search in the active Zulip desktop app, verify the organization and search field, enter a numeric message lookup and check the resulting URL. Only the explicit **Copy Search** action replaces clipboard contents. You can leave access off or revoke it in System Settings and use manual search or browser links.
+
 ## Automated checks
 
 GitHub CodeQL analyzes the Python and JavaScript source on changes to `main`,
