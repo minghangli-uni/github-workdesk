@@ -611,6 +611,7 @@ private final class AlertOpacitySlider: NSSlider {
 
 final class AlertPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+    override func animationResizeTime(_ newFrame: NSRect) -> TimeInterval { 0.14 }
 }
 
 final class AlertSurface: NSView {
@@ -643,14 +644,39 @@ final class AlertDocument: NSView {
     override var isFlipped: Bool { true }
 }
 
-private struct AlertPanelLayout: Codable {
+struct AlertPanelLayout: Codable {
     var topLeft: NSPoint?
+    // Keep the last manual size intact while the content grows and shrinks.
     var size: NSSize?
+    private var widthOnly: CGFloat?
+    private var fixedHeight: Bool?
 
-    func frame(in screen: NSRect, automaticSize: NSSize, minimumSize: NSSize) -> NSRect {
-        let requested = size ?? automaticSize
-        let width = min(screen.width, max(minimumSize.width, requested.width))
-        let height = min(screen.height, max(minimumSize.height, requested.height))
+    var isAutomatic: Bool { fixedHeight != true }
+
+    mutating func toggleHeight(current: NSSize) {
+        if size == nil {
+            size = current
+            widthOnly = nil
+        }
+        fixedHeight = isAutomatic
+    }
+
+    mutating func resize(from initial: NSSize, to final: NSSize) {
+        if abs(final.height - initial.height) >= 1 {
+            size = final
+            widthOnly = nil
+            fixedHeight = true
+        } else if final.width != initial.width {
+            if size == nil { widthOnly = final.width }
+            else { size?.width = final.width }
+        }
+    }
+
+    func frame(in screen: NSRect, contentHeight: CGFloat, minimumSize: NSSize) -> NSRect {
+        let width = min(screen.width, max(minimumSize.width, size?.width ?? widthOnly ?? 416))
+        let fitted = min(contentHeight, floor(screen.height * 0.5))
+        let requested = isAutomatic ? fitted : (size?.height ?? fitted)
+        let height = min(screen.height, max(minimumSize.height, requested))
         let left = topLeft?.x ?? screen.maxX - width - 16
         let top = topLeft?.y ?? screen.maxY - 16
         return NSRect(x: min(max(left, screen.minX), screen.maxX - width),
@@ -668,12 +694,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let layoutURL: URL
     private var layout: AlertPanelLayout
     private var applyingFrame = false
+    private var resizeStart: NSSize?
+    private var pendingMove = false
     private var minimumSize: NSSize { NSSize(width: 340, height: headerHeight + rowHeight + 12) }
     private let panel = AlertPanel(contentRect: NSRect(x: 0, y: 0, width: 416, height: 174),
                                    styleMask: [.titled, .closable, .resizable, .utilityWindow, .nonactivatingPanel, .fullSizeContentView],
                                    backing: .buffered, defer: false)
     private let scroll = NSScrollView()
     private let stack = NSStackView()
+    private let sizingButton = AlertButton(frame: .zero)
     private let opacitySlider = AlertOpacitySlider(frame: .zero)
     private let opacityValue = NSTextField(labelWithString: "")
     private var savedOpacity = defaultAlertOpacity
@@ -754,7 +783,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func makeHeader() -> NSView {
         let header = NSView()
-        header.toolTip = "Drag to move the panel. Drag an edge or corner to resize it."
+        header.toolTip = "Drag to move. Resize vertically to fix the height, or change just the width to keep Auto."
         let title = NSTextField(labelWithString: "Workdesk")
         title.font = .systemFont(ofSize: 13, weight: .semibold)
         let icon = symbol("bell.badge", tint: .systemTeal)
@@ -763,26 +792,56 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         clear.contentTintColor = metadataColor
         clear.font = .systemFont(ofSize: 11, weight: .medium)
         clear.toolTip = "Dismiss all displayed notification cards"
+        sizingButton.isBordered = false
+        sizingButton.font = .systemFont(ofSize: 11, weight: .medium)
+        sizingButton.imagePosition = .imageLeading
+        sizingButton.target = self
+        sizingButton.action = #selector(togglePanelHeight)
+        updateSizingButton()
         let opacity = makeOpacityControl()
-        for view in [icon, title, opacity, clear] {
+        for view in [icon, title, sizingButton, opacity, clear] {
             view.translatesAutoresizingMaskIntoConstraints = false
             header.addSubview(view)
         }
         NSLayoutConstraint.activate([
-            icon.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 19),
+            icon.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 13),
             icon.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: 17),
             icon.heightAnchor.constraint(equalToConstant: 17),
-            title.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
+            title.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 5),
             title.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
-            opacity.leadingAnchor.constraint(greaterThanOrEqualTo: title.trailingAnchor, constant: 10),
-            opacity.trailingAnchor.constraint(equalTo: clear.leadingAnchor, constant: -14),
+            sizingButton.leadingAnchor.constraint(greaterThanOrEqualTo: title.trailingAnchor, constant: 6),
+            sizingButton.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
+            sizingButton.heightAnchor.constraint(equalToConstant: 26),
+            sizingButton.widthAnchor.constraint(equalToConstant: 52),
+            opacity.leadingAnchor.constraint(equalTo: sizingButton.trailingAnchor, constant: 8),
+            opacity.trailingAnchor.constraint(equalTo: clear.leadingAnchor, constant: -10),
             opacity.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            clear.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -19),
+            clear.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -13),
             clear.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
             clear.heightAnchor.constraint(equalToConstant: 26)
         ])
         return header
+    }
+
+    private func updateSizingButton() {
+        let auto = layout.isAutomatic
+        sizingButton.title = auto ? "Auto" : "Fixed"
+        sizingButton.image = NSImage(systemSymbolName: auto ? "arrow.up.and.down" : "lock.fill",
+                                     accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
+        sizingButton.contentTintColor = auto ? .systemTeal : metadataColor
+        sizingButton.toolTip = auto ? "Fit alerts up to half the screen height. Click to restore a fixed height."
+                                    : "Height locked. Click to fit the panel to your alerts."
+        sizingButton.setAccessibilityLabel(auto ? "Automatic height. Switch to fixed height" :
+                                                 "Fixed height. Switch to automatic height")
+    }
+
+    @objc private func togglePanelHeight() {
+        layout.toggleHeight(current: panel.frame.size)
+        updateSizingButton()
+        savePanelLayout()
+        applyPanelFrame(animated: true)
     }
 
     private func makeOpacityControl() -> NSView {
@@ -805,10 +864,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         controls.orientation = .horizontal
         controls.alignment = .centerY
         controls.spacing = 5
+        let preferredWidth = opacitySlider.widthAnchor.constraint(equalToConstant: 76)
+        preferredWidth.priority = .defaultLow
+        opacitySlider.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         NSLayoutConstraint.activate([
             icon.widthAnchor.constraint(equalToConstant: 13),
             icon.heightAnchor.constraint(equalToConstant: 13),
-            opacitySlider.widthAnchor.constraint(equalToConstant: 76),
+            opacitySlider.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            preferredWidth,
             opacityValue.widthAnchor.constraint(equalToConstant: 35)
         ])
         return controls
@@ -852,6 +915,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func refresh() {
+        // Wait for the drag to finish before fitting to a different display.
+        if pendingMove {
+            guard NSEvent.pressedMouseButtons & 1 == 0 else { return }
+            pendingMove = false
+            if panel.isVisible { applyPanelFrame() }
+        }
         if !opacitySlider.isTrackingMouse, let opacity = store.opacity(), opacity != savedOpacity {
             savedOpacity = opacity
             displayOpacity(opacity)
@@ -899,14 +968,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         guard !cards.isEmpty else { return }
         let wasVisible = panel.isVisible
-        applyPanelFrame()
+        applyPanelFrame(animated: wasVisible)
         panel.contentView?.layoutSubtreeIfNeeded()
         scroll.contentView.scroll(to: .zero)
         scroll.reflectScrolledClipView(scroll.contentView)
         if !wasVisible { panel.orderFrontRegardless() }
     }
 
-    private func applyPanelFrame() {
+    private func applyPanelFrame(animated: Bool = false) {
         guard !panel.inLiveResize else { return }
         let savedScreen = layout.topLeft.flatMap { point in
             NSScreen.screens.first { $0.frame.contains(NSPoint(x: point.x + 1, y: point.y - 1)) }
@@ -915,9 +984,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
         let contentHeight = cards.reduce(CGFloat(0)) { $0 + height(for: $1) }
             + CGFloat(max(cards.count - 1, 0)) * rowSpacing + 12
-        let automaticSize = NSSize(width: 416, height: headerHeight + min(contentHeight, 520))
+        let target = layout.frame(in: visible, contentHeight: headerHeight + contentHeight, minimumSize: minimumSize)
+        guard target != panel.frame else { return }
+        let animate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         applyingFrame = true
-        panel.setFrame(layout.frame(in: visible, automaticSize: automaticSize, minimumSize: minimumSize), display: false)
+        panel.setFrame(target, display: true, animate: animate)
         applyingFrame = false
     }
 
@@ -927,16 +998,29 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func windowDidMove(_ notification: Notification) {
         guard panel.isVisible, !panel.inLiveResize, !applyingFrame else { return }
-        savePanelLayout()
+        savePanelPosition()
+        pendingMove = true
+    }
+
+    func windowWillStartLiveResize(_ notification: Notification) {
+        resizeStart = panel.frame.size
     }
 
     func windowDidEndLiveResize(_ notification: Notification) {
-        layout.size = panel.frame.size
+        guard let start = resizeStart else { return }
+        resizeStart = nil
+        layout.resize(from: start, to: panel.frame.size)
+        updateSizingButton()
+        savePanelPosition()
+        applyPanelFrame()
+    }
+
+    private func savePanelPosition() {
+        layout.topLeft = NSPoint(x: panel.frame.minX, y: panel.frame.maxY)
         savePanelLayout()
     }
 
     private func savePanelLayout() {
-        layout.topLeft = NSPoint(x: panel.frame.minX, y: panel.frame.maxY)
         if let data = try? JSONEncoder().encode(layout) {
             try? data.write(to: layoutURL, options: .atomic)
         }
@@ -1128,6 +1212,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 
+#if PANEL_LAYOUT_TESTS
+try testAlertPanelLayout()
+#else
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
 let arguments = CommandLine.arguments
@@ -1147,3 +1234,4 @@ guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0, let store = AlertStore(pat
 let controller = Controller(store: store, layoutURL: panelFolder.appendingPathComponent("panel-layout.json"))
 application.delegate = controller
 application.run()
+#endif
