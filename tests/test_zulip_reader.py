@@ -145,6 +145,15 @@ class TestZulipReader(unittest.TestCase):
             self.assertEqual(request('GET', '/api/zulip/settings', {'Sec-Fetch-Site': 'cross-site'})[0], 403)
             source = {'connection': json.loads(connected)['connection']['id'],
                       'site': LOGIN['site'].rstrip('/'), 'id': 21}
+            self.assertEqual(request('GET', '/api/zulip/mentions', {'Sec-Fetch-Site': 'cross-site'})[0], 403)
+            self.assertEqual(request('POST', '/api/zulip/mentions/settings', origin,
+                                     {'connection': source['connection'], 'enabled': False})[0], 200)
+            status, summary = request('GET', '/api/zulip/mentions')
+            self.assertEqual(status, 200)
+            self.assertFalse(json.loads(summary)['enabled'])
+            self.assertNotIn(LOGIN['key'].encode(), summary)
+            self.assertEqual(request('POST', '/api/zulip/mentions/read', origin,
+                                     {'connection': 'different', 'ids': [21]})[0], 409)
             upstream.reset_mock()
             self.assertEqual(request('POST', '/api/zulip/message', {'Origin': 'https://elsewhere.example'}, source)[0], 403)
             self.assertEqual(request('POST', '/api/zulip/message', origin, {**source, 'site': 'https://other.example.test'})[0], 409)

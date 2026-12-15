@@ -162,9 +162,10 @@
           </div>
         </section>
         <section id="notifications-panel" class="panel hidden" aria-labelledby="inbox-title">
-          <div class="panel-title-row"><div><div class="eyebrow">GITHUB UPDATES</div><h2 id="inbox-title">Notification inbox</h2></div><div class="button-row"><button class="button button-outline hidden" id="check-github-notifications" type="button" aria-controls="notification-check-feedback">Check GitHub notifications</button><button class="button button-quiet" id="notifications-read-all" type="button" disabled>Mark displayed as read</button></div></div>
+          <div class="panel-title-row"><div><div class="eyebrow" id="notification-sources">GITHUB UPDATES</div><h2 id="inbox-title">Notification inbox</h2></div><div class="button-row"><button class="button button-outline hidden" id="check-github-notifications" type="button" aria-controls="notification-check-feedback">Check GitHub notifications</button><button class="button button-quiet" id="notifications-read-all" type="button" disabled>Mark displayed as read</button></div></div>
           <p class="notification-check-feedback" id="notification-check-feedback" role="status" aria-atomic="true"></p>
           <p class="settings-note" id="notification-status" role="status">Starting notification checks…</p>
+          <p class="settings-note hidden" id="zulip-inbox-status" role="status"></p>
           <p class="settings-note">Mentions, replies, assignments, and review requests from GitHub. Read status here is saved only in Workdesk. Showing up to 200 threads, unread first.</p>
           <div class="notification-filters" role="group" aria-label="Notification filters">
             <label>Read status
@@ -176,7 +177,7 @@
             </label>
             <label>Reason<select id="notification-filter-reason"><option value="">All reasons</option></select></label>
             <label>Type<select id="notification-filter-kind"><option value="">All types</option></select></label>
-            <label>Repository<select id="notification-filter-repo"><option value="">All repositories</option></select></label>
+            <label><span id="notification-location-label">Repository</span><select id="notification-filter-repo"><option value="">All repositories</option></select></label>
           </div>
           <div id="notification-filter-summary" class="notification-filter-summary hidden">
             <p id="notification-filter-count" role="status"></p>
@@ -209,7 +210,7 @@
         <section id="settings-panel" class="settings-layout hidden">
           <div class="panel settings-card hidden" id="zulip-settings">
             <h2>Zulip</h2>
-            <p>Read your Zulip message history from this Workdesk computer. Your API key is stored here, and messages load when you browse.</p>
+            <p>Connect a personal account to read Zulip and get new @mentions on this computer. Workdesk keeps your API key here.</p>
             <form id="zulip-connect" class="hidden" autocomplete="off">
               <label>Organization URL<input id="zulip-site" type="url" maxlength="255" placeholder="https://example.zulipchat.com" required></label>
               <label>Account email<input id="zulip-email" type="email" maxlength="254" required></label>
@@ -221,6 +222,8 @@
               <button type="button" class="button button-outline" id="zulip-open">Open messages</button>
               <button type="button" class="button button-quiet" id="zulip-disconnect">Disconnect</button>
             </div>
+            <label id="zulip-mentions-option" class="checkbox-label hidden"><input type="checkbox" id="zulip-mentions-enabled" checked> Check for personal, team, channel and topic @mentions</label>
+            <p class="settings-note hidden" id="zulip-mentions-status" role="status"></p>
             <p class="settings-note" id="zulip-settings-status" role="status"></p>
             <button type="button" class="button button-outline hidden" id="zulip-settings-retry">Retry</button>
           </div>
@@ -245,7 +248,7 @@
               <label class="checkbox-label"><input type="checkbox" id="notifications-desktop"> <span id="notification-alert-label">Show desktop alerts</span></label>
               <label id="notification-display-mode" class="hidden">Mac alert display
                 <select id="desktop-alert-mode"><option value="persistent">Keep until I dismiss</option><option value="brief">Disappear after 8 seconds</option></select>
-                <small>Applies to new alerts. Click an alert title to open its GitHub page.</small>
+                <small>Applies to new alerts. Click an alert title to open the original message or GitHub page.</small>
               </label>
               <label id="notification-opacity-setting" class="hidden" for="desktop-alert-opacity">
                 <span class="alert-opacity-label">Mac alert opacity <output id="desktop-alert-opacity-value" for="desktop-alert-opacity" aria-hidden="true">92%</output></span>

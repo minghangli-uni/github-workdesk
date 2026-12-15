@@ -15,11 +15,44 @@ function setZulipConnection(connection) {
     $('zulip-search-form').reset();
   }
   zulipView.connection = connection;
+  $('zulip-mentions-option').classList.toggle('hidden', !connection);
+  if (!connection) showMentionStatus('');
   $('zulip-connect').classList.toggle('hidden', !!connection);
   $('zulip-connected').classList.toggle('hidden', !connection);
   $('zulip-settings-status').textContent = connection ?
     `Connected as ${connection.name || connection.email} · ${new URL(connection.site).host}` : '';
   renderZulip(state.data);
+  refreshNotifications();
+}
+
+function showMentionStatus(text) {
+  for (const id of ['zulip-mentions-status', 'zulip-inbox-status']) {
+    $(id).classList.toggle('hidden', !text);
+    if ($(id).textContent !== text) $(id).textContent = text;
+  }
+}
+
+async function loadZulipMentions() {
+  const connection = zulipView.connection;
+  if (!connection || state.data?.hosted || state.data?.phone_access?.remote) return null;
+  try {
+    const inbox = await request('/api/zulip/mentions');
+    if (connection !== zulipView.connection) return null;
+    if (inbox.connection && inbox.connection !== connection.id) {
+      showMentionStatus('Zulip account changed. Reload Workdesk.');
+      return null;
+    }
+    const toggle = $('zulip-mentions-enabled');
+    if (!toggle.disabled) toggle.checked = inbox.enabled !== false;
+    showMentionStatus(inbox.error ? 'Zulip mentions · ' + inbox.error :
+      inbox.enabled === false ? 'Zulip mention checks are off.' :
+      inbox.checked_at ? 'Zulip mentions · Last checked ' + formatTime(new Date(inbox.checked_at * 1000).toISOString()) :
+      'Starting Zulip mention checks. Older messages will stay quiet.');
+    return inbox;
+  } catch (error) {
+    showMentionStatus('Could not load Zulip mentions. ' + error.message);
+    return null;
+  }
 }
 
 async function loadZulipSettings() {
@@ -119,6 +152,19 @@ async function loadZulipMessages(older = false) {
 }
 
 function bindZulip() {
+  $('zulip-mentions-enabled').onchange = async event => {
+    const toggle = event.target;
+    toggle.disabled = true;
+    try {
+      await zulipPost('mentions/settings', {connection:zulipView.connection.id, enabled:toggle.checked});
+      await refreshNotifications();
+    } catch (error) {
+      toggle.checked = !toggle.checked;
+      showMentionStatus(error.message);
+    } finally {
+      toggle.disabled = false;
+    }
+  };
   $('zulip-connect').onsubmit = async event => {
     event.preventDefault();
     const button = $('zulip-connect-button');

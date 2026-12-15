@@ -40,6 +40,7 @@ from .github import contributions, pr_dependencies, pr_readiness, sync_diagnosti
 from .github import rate_limit as github_rate
 from .hosting import phone_access
 from .notifications import mac_alerts
+from .notifications import zulip_mentions
 from .notifications import service as notifications
 from .workspace import local_backups, view_filters, work_item_links
 from .zulip import reader as zulip_reader
@@ -191,6 +192,7 @@ def init_db():
         sync_diagnostics.migrate(con, 'sync_runs')
         github_rate.init_db(con)
         notifications.init_db(con)
+        zulip_mentions.init_db(con)
         contributions.init_db(con)
         pr_dependencies.init_db(con)
         pr_readiness.init_db(con)
@@ -233,6 +235,7 @@ def github_token():
 
 NOTIFICATIONS = notifications.Monitor(db_conn, github_token,
     mac_delivery=lambda: sys.platform == 'darwin' and HOSTED_TOKEN_PROVIDER is None)
+ZULIP_MENTIONS = zulip_mentions.Monitor(db_conn, ZULIP, NOTIFICATIONS.mac_delivery)
 BACKUPS = local_backups.Backups(db_conn, default_data_dir)
 
 
@@ -1505,8 +1508,12 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
         try:
             if not post and path == '/api/zulip/settings':
                 return self.send_json(ZULIP.settings())
+            if not post and path == '/api/zulip/mentions':
+                return self.send_json(ZULIP_MENTIONS.snapshot())
             if post:
-                action = {'/api/zulip/connect': ZULIP.connect, '/api/zulip/disconnect': ZULIP.disconnect,
+                action = {'/api/zulip/connect': ZULIP.connect, '/api/zulip/disconnect': ZULIP_MENTIONS.disconnect,
+                          '/api/zulip/mentions/read': ZULIP_MENTIONS.mark_read,
+                          '/api/zulip/mentions/settings': ZULIP_MENTIONS.settings,
                           '/api/zulip/messages': ZULIP.messages, '/api/zulip/message': ZULIP.message}.get(path)
                 if action:
                     try:
@@ -1686,6 +1693,7 @@ def main():
     if args.command in ('serve', 'sync', 'check-notifications'):
         BACKUPS.maybe_create()
     if args.command == 'check-notifications':
+        ZULIP_MENTIONS.check()
         result = NOTIFICATIONS.poll(retry=args.retry)
         if NOTIFICATIONS.mac_delivery():
             mac_alerts.show_pending(db_conn)
@@ -1723,6 +1731,7 @@ def main():
     url = f'http://127.0.0.1:{args.port}'
     print(f'\n  GitHub Workdesk  {url}\n  Database: {default_data_dir() / "workdesk.sqlite3"}\n  Ctrl+C to stop\n', flush=True)
     threading.Thread(target=NOTIFICATIONS.run, daemon=True).start()
+    threading.Thread(target=ZULIP_MENTIONS.run, args=(NOTIFICATIONS.stop,), daemon=True).start()
     threading.Thread(target=BACKUPS.run, args=(NOTIFICATIONS.stop,), daemon=True).start()
     if not args.no_browser:
         threading.Timer(0.7, lambda: webbrowser.open(url)).start()

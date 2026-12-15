@@ -81,7 +81,13 @@ API keys, ChatGPT credentials and saved chats live in a separate owner-only SQLi
 2. In local Workdesk, open **Settings & backup → Zulip**. Enter your organization's HTTPS address, your Zulip account email and the key, then select **Connect Zulip**.
 3. Open **Zulip** in the sidebar. Browse or search your direct messages and channel history. Use **Public channel history** to search public channels beyond your personal feed, **Load older messages** to page back, or **Open in Zulip** to open the original message.
 
-Workdesk reads one organization at a time using your existing account permissions. Zulip controls which messages and how much history are available. Workdesk loads messages on demand, and viewing them leaves their read status in Zulip as it was. **Disconnect** removes the saved key from this Workdesk.
+Workdesk reads one organization at a time using your existing account permissions. Zulip controls which messages and how much history are available. Viewing a message or marking an alert read in Workdesk leaves its read status in Zulip unchanged.
+
+**Zulip @mentions** are enabled when you connect. The first successful check sets a starting point quietly. New alerts show the sender, channel and topic or direct chat. Workdesk checks your group membership for team mentions. Channel broadcasts (`@everyone`, `@channel`, `@all`) and `@topic` appear when Zulip flags them for your account. One card lists all applicable targets, even if someone mentions you and your team alongside a broadcast. Your own messages stay quiet. Filter **Notifications → Type → Zulip** to see recent mentions.
+
+On Mac, teal cards follow your desktop alert, opacity and Focus Mode settings. **Open in Zulip** opens the original message in a registered Zulip desktop link handler when available. If your installed version cannot handle message links, Workdesk opens the message in your browser. You may need to sign in there.
+
+Use **Settings & backup → Zulip** to pause or resume mention checks. Checks follow the notification interval and run independently of GitHub sign-in. On Mac the background watcher also checks Zulip. The local inbox keeps the latest 200 mentions. **Disconnect** removes the saved key, mention list and pending Zulip cards from this workspace.
 
 **Render Markdown** in the Zulip message list is on by default. Clear it to see the original message text.
 
