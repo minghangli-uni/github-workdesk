@@ -33,11 +33,13 @@ def commit_identity(commit, role):
     return ''
 
 
-def time_distance(value, reference):
+def time_distance(value, reference, *, past_only=False):
     if not isinstance(value, str):
         return float('inf')
     try:
         timestamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        if past_only and timestamp > reference:
+            return float('inf')
         return abs((timestamp - reference).total_seconds())
     except (ValueError, TypeError):
         return float('inf')
@@ -92,8 +94,8 @@ class Lookup:
         name = self.teams.get(team['id'])
         return f'review from @{name}' if name else ''
 
-    def issue_events(self, repo, number):
-        route = f'/repos/{repo}/issues/{number}/events'
+    def issue_events(self, repo, number, *, timeline=False):
+        route = f'/repos/{repo}/issues/{number}/' + ('timeline' if timeline else 'events')
         events, headers = self.get(route, {'per_page': 100})
         if not isinstance(events, list):
             return []
@@ -149,7 +151,21 @@ class Lookup:
             return f'@{actor} closed this PR without merging' if actor else 'PR closed without merging'
         return f'@{actor} closed this issue' if actor else 'Issue closed'
 
-    def comment_activity(self, repo, number, link, updated):
+    def mentions_me(self, comment):
+        body = comment.get('body')
+        return isinstance(body, str) and bool(re.search(
+            rf'(?<![\w@])@{re.escape(self.username)}(?![\w/-])', body, re.I))
+
+    def comment_label(self, comment, label, reason):
+        actor = login(comment.get('user'))
+        if not actor:
+            return ''
+        if comment.get('in_reply_to_id'):
+            label = 'Reply by'
+        mention = ' · mentioned you' if reason == 'mention' and self.mentions_me(comment) else ''
+        return f'{label} @{actor}{mention}'
+
+    def comment_activity(self, repo, number, link, updated, reason):
         anchor = link.partition('#')[2]
         for prefix, route, label in (
             ('issuecomment-', 'issues/comments', 'Comment by'),
@@ -163,13 +179,62 @@ class Lookup:
                 break
             distance = min(time_distance(comment.get('submitted_at') or comment.get('created_at'), updated),
                            time_distance(comment.get('updated_at'), updated))
-            actor = login(comment.get('user'))
-            if actor:
-                return f'{"Reply by" if comment.get("in_reply_to_id") else label} @{actor}', distance
+            activity = self.comment_label(comment, label, reason)
+            if activity:
+                return activity, distance
             break
         return '', float('inf')
 
-    def push_actor(self, head, sha):
+    def recent_pr_comment(self, item, repo, number, updated, timeline):
+        """Recover a missing or stale notification link without storing message bodies."""
+        candidates = {}
+
+        def consider(comment, prefix, label):
+            identifier = comment.get('id')
+            if type(identifier) is not int or identifier <= 0:
+                return
+            link = f"{item['url']}#{prefix}{identifier}"
+            if str(comment.get('html_url')).casefold() != link.casefold():
+                return
+            # A later reply can arrive between reading the feed and reading this PR.
+            created = comment.get('submitted_at') or comment.get('created_at')
+            distance = min(time_distance(created, updated, past_only=True),
+                           time_distance(comment.get('updated_at'), updated, past_only=True))
+            if distance > EVENT_SKEW_SECONDS:
+                return
+            activity = self.comment_label(comment, label, item['reason'])
+            if activity:
+                direct = item['reason'] == 'mention' and self.mentions_me(comment)
+                empty_review = prefix == 'pullrequestreview-' and not comment.get('body')
+                candidates[link] = ((not direct, empty_review, distance), activity)
+
+        for event in timeline:
+            if not isinstance(event, dict):
+                continue
+            if event.get('event') == 'commented':
+                consider(event, 'issuecomment-', 'Comment by')
+            elif event.get('event') == 'reviewed':
+                consider(event, 'pullrequestreview-', 'PR review by')
+
+        # Inline replies are separate from the review summary in GitHub's timeline.
+        if not candidates or all(empty or (item['reason'] == 'mention' and indirect)
+                                 for (indirect, empty, _), _label in candidates.values()):
+            comments, _ = self.get(f'/repos/{repo}/pulls/{number}/comments',
+                                   {'sort': 'updated', 'direction': 'desc', 'per_page': 30})
+            if isinstance(comments, list):
+                for comment in comments:
+                    if isinstance(comment, dict):
+                        consider(comment, 'discussion_r', 'Review comment by')
+        if not candidates:
+            return ''
+        best = min(rank for rank, _ in candidates.values())
+        matches = [(link, label) for link, (rank, label) in candidates.items() if rank == best]
+        if len(matches) != 1:
+            return ''
+        item['comment_url'], activity = matches[0]
+        return activity
+
+    def push_actor(self, head, sha, updated):
         # The author and committer fields do not identify who pushed a branch.
         source = head.get('repo')
         repo = source.get('full_name') if isinstance(source, dict) else None
@@ -177,7 +242,7 @@ class Lookup:
         if (not isinstance(repo, str) or not re.fullmatch(r'[\w.-]+/[\w.-]+', repo, re.ASCII)
                 or any(part in ('.', '..') for part in repo.split('/'))
                 or not isinstance(branch, str) or not branch):
-            return ''
+            return '', False
         ref = 'refs/heads/' + branch
         events, _ = self.get(f'/repos/{repo}/activity', {'ref': ref, 'per_page': 20, 'direction': 'desc'})
         if isinstance(events, list):
@@ -186,9 +251,10 @@ class Lookup:
                     continue
                 # An older push of the same SHA may belong to a previous branch incarnation.
                 if event.get('activity_type') in ('push', 'force_push') and event.get('after') == sha:
-                    return login(event.get('actor'))
+                    distance = time_distance(event.get('timestamp'), updated, past_only=True)
+                    return login(event.get('actor')), distance <= EVENT_SKEW_SECONDS
                 break
-        return ''
+        return '', False
 
     def pull_request(self, item):
         url = item['url']
@@ -209,6 +275,8 @@ class Lookup:
         if not activity:
             return activity
         opener = login(self.pull_request(item).get('user'))
+        if opener and item.get('comment_url'):
+            return f'{activity}\nPR opened by @{opener}'
         return f'PR opened by @{opener}\n{activity}' if opener else activity
 
     def pr_activity(self, item, repo, updated):
@@ -221,6 +289,12 @@ class Lookup:
                 return f'@{opener} opened this PR'
             return f'PR author · @{opener}' if opener else ''
 
+        # A thread can retain a mention reason across updates. Its head alone
+        # cannot tell us that the mention was a push.
+        pusher, recent_push = self.push_actor(head, sha, updated)
+        if item['reason'] in ('mention', 'team_mention') and not recent_push:
+            return f'PR opened by @{opener}' if opener else ''
+
         # Pin this card to the head observed during polling, including after Focus Mode replay.
         item['commit_url'] = f"{item['url']}/commits/{sha}"
         item['comment_url'] = ''
@@ -230,7 +304,6 @@ class Lookup:
             commit = {}
         author = commit_identity(commit, 'author')
         committer = commit_identity(commit, 'committer')
-        pusher = self.push_actor(head, sha)
         lines = [f'PR opened by @{opener}'] if opener else []
         lines.append(f'Latest commit {sha[:7]}' + (f' by {author}' if author else ''))
         if committer and committer != author:
@@ -249,10 +322,12 @@ class Lookup:
         if reason == 'contribution' and time_distance(item.get('followed_closed_at'), updated) > EVENT_SKEW_SECONDS:
             return self.pr_activity(item, repo, updated) if kind == 'pull' else ''
         link = item['comment_url']
-        comment, distance = self.comment_activity(repo, number, link, updated) if link else ('', float('inf'))
+        comment, distance = self.comment_activity(repo, number, link, updated, reason) if link else ('', float('inf'))
         if distance == 0:
             return self.with_opener(item, comment)
-        events = self.issue_events(repo, number)
+        timeline = (kind == 'pull' and reason in ('mention', 'team_mention', 'comment', 'author', 'subscribed', 'manual')
+                    and (not link or EVENT_SKEW_SECONDS < distance < float('inf')))
+        events = self.issue_events(repo, number, timeline=timeline)
         closure = self.closing_activity(events, kind, updated, distance)
         if closure:
             item['comment_url'] = ''
@@ -265,7 +340,7 @@ class Lookup:
                 return self.with_opener(item, request)
             # GitHub can retain a review-request reason on a later reply.
             link = item['latest_comment_link']
-            comment, distance = self.comment_activity(repo, number, link, updated) if link else ('', float('inf'))
+            comment, distance = self.comment_activity(repo, number, link, updated, reason) if link else ('', float('inf'))
             if comment and distance <= EVENT_SKEW_SECONDS:
                 item['comment_url'] = link
                 return self.with_opener(item, comment)
@@ -273,5 +348,11 @@ class Lookup:
         # Keep the original link if GitHub did not supply a usable comment timestamp.
         if kind != 'pull' or (link and (distance == float('inf') or distance <= EVENT_SKEW_SECONDS)):
             return self.with_opener(item, comment)
+        if timeline or reason == 'review_requested':
+            item['comment_url'] = ''
+            history = events if timeline else self.issue_events(repo, number, timeline=True)
+            recovered = self.recent_pr_comment(item, repo, number, updated, history)
+            if recovered:
+                return self.with_opener(item, recovered)
         activity = self.pr_activity(item, repo, updated)
         return self.with_opener(item, comment) if item['comment_url'] else activity
