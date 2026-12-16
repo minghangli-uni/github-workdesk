@@ -218,7 +218,9 @@ def refine_saved_item(con, item, username):
     if not old or (item['reason'] == 'contribution' and old['reason'] != 'contribution'):
         return
     reason = item['reason'] if old['reason'] == 'contribution' else old['reason']
-    if old['commit_url'] and reason == old['reason']:
+    # The raw feed can repeat an obsolete link after we resolved the actual
+    # reply from the timeline. Keep that destination pinned to this revision.
+    if (old['commit_url'] or old['comment_url']) and reason == old['reason']:
         return
     link = item['comment_url']
     commit = item['commit_url']
@@ -344,7 +346,7 @@ class Monitor:
                                              WHERE username=? AND thread_id=?''', (username, item['thread_id'])).fetchone()
                         if old and (old['updated_at'] > item['updated_at'] or
                                     (old['revision'] == item['revision'] and old['reason'] == item['reason']
-                                     and (old['commit_url'] or not item['comment_url'] or old['comment_url'] == item['comment_url']))):
+                                     and (old['commit_url'] or old['comment_url'] or not item['comment_url']))):
                             continue
                         item['activity'] = actors.activity(item)
             alerts = []
