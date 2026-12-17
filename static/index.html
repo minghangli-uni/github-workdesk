@@ -210,7 +210,7 @@
         <section id="settings-panel" class="settings-layout hidden">
           <div class="panel settings-card hidden" id="zulip-settings">
             <h2>Zulip</h2>
-            <p>Connect a personal account to read Zulip and get new @mentions on this computer. Workdesk keeps your API key here.</p>
+            <p>Connect a personal account to read Zulip and get alerts on this computer. Workdesk keeps your API key here.</p>
             <form id="zulip-connect" class="hidden" autocomplete="off">
               <label>Organization URL<input id="zulip-site" type="url" maxlength="255" placeholder="https://example.zulipchat.com" required></label>
               <label>Account email<input id="zulip-email" type="email" maxlength="254" required></label>
@@ -222,7 +222,7 @@
               <button type="button" class="button button-outline" id="zulip-open">Open messages</button>
               <button type="button" class="button button-quiet" id="zulip-disconnect">Disconnect</button>
             </div>
-            <label id="zulip-mentions-option" class="checkbox-label hidden"><input type="checkbox" id="zulip-mentions-enabled" checked> Check for personal, team, channel and topic @mentions</label>
+            <label id="zulip-mentions-option" class="checkbox-label hidden"><input type="checkbox" id="zulip-mentions-enabled" checked> Notify me about 1:1 DMs and personal, team, channel and topic @mentions</label>
             <p class="settings-note hidden" id="zulip-mentions-status" role="status"></p>
             <p class="settings-note" id="zulip-settings-status" role="status"></p>
             <button type="button" class="button button-outline hidden" id="zulip-settings-retry">Retry</button>

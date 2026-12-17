@@ -24,6 +24,11 @@ def message(key, content=DIRECT, **overrides):
             'timestamp': 1795000000 + key, 'content': content, **overrides}
 
 
+def dm(key, *, sender=8, recipients=(7, 8), **overrides):
+    return message(key, 'Private body', type='private', flags=[], sender_id=sender,
+                   display_recipient=[{'id': user} for user in recipients], **overrides)
+
+
 class TestZulipMentions(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -41,15 +46,23 @@ class TestZulipMentions(unittest.TestCase):
         self.now = clock.start()
         self.addCleanup(clock.stop)
 
-    def poll(self, rows, **info):
+    def poll(self, rows, dms=(), **info):
         self.now.return_value += 60
-        with patch.object(reader, 'get_json', side_effect=[{'messages': rows, **info}, GROUPS]) as api:
+        def respond(connection, route, params=None):
+            if route == 'user_groups':
+                return GROUPS
+            if json.loads(params['narrow']) == zulip_mentions.DM_NARROW:
+                if isinstance(dms, Exception):
+                    raise dms
+                return {'messages': list(dms)}
+            return {'messages': rows, **info}
+        with patch.object(reader, 'get_json', side_effect=respond) as api:
             self.monitor.poll()
         return api
 
     def test_quiet_baseline_and_one_card_per_message_across_processes(self):
         initial = self.poll([message(3)])
-        query = initial.call_args.args[2]
+        query = initial.call_args_list[0].args[2]
         self.assertEqual(json.loads(query['narrow']), [{'operator': 'is', 'operand': 'mentioned'}])
         self.assertEqual(query['anchor'], 'newest')
         self.assertEqual(query['apply_markdown'], 'true')
@@ -58,8 +71,8 @@ class TestZulipMentions(unittest.TestCase):
         api = self.poll([message(3), message(4), group, group, message(6, DIRECT + GROUP),
                          message(7, flags=['read']), message(8, sender_id=7)])
         self.assertEqual(api.call_args_list[0].args[2]['anchor'], 3)
-        self.assertEqual(api.call_count, 2)
-        self.assertEqual(api.call_args.args[1], 'user_groups')
+        self.assertEqual(api.call_count, 3)
+        self.assertEqual(api.call_args_list[1].args[1], 'user_groups')
         snapshot = self.monitor.snapshot()
         both, team, direct = snapshot['items']
         self.assertEqual([row['reason'] for row in snapshot['items']], ['zulip_both', 'zulip_team', 'zulip_direct'])
@@ -81,6 +94,60 @@ class TestZulipMentions(unittest.TestCase):
             self.assertTrue(all(row['kind'] == 'Zulip' for row in cards))
         self.monitor.mark_read({'connection': self.connection, 'ids': [5]})
         self.assertEqual([i['unread'] for i in self.monitor.snapshot()['items']], [1, 0, 1])
+
+    def test_one_to_one_messages_without_mentions_alert_once_and_keep_content_private(self):
+        initial = self.poll([message(90)], [dm(10)])
+        query = initial.call_args_list[1].args[2]
+        self.assertEqual(query['anchor'], 'newest')
+        self.assertEqual(json.loads(query['narrow']), [
+            {'operator': 'is', 'operand': 'private'}, {'operator': 'is', 'operand': 'mentioned', 'negated': True}])
+        self.assertEqual(self.monitor.snapshot()['items'], [])
+        tagged = message(91, type='private', display_recipient=[{'id': 7}, {'id': 8}])
+        rows = [dm(10), dm(11), dm(11), dm(12, sender=7), dm(13, recipients=(7, 8, 9)),
+                dm(14, recipients=()), dm(15, recipients=(9,)), message(16, flags=[])]
+        api = self.poll([tagged], rows)
+        self.assertEqual([call.args[2]['anchor'] for call in api.call_args_list], [90, 10])
+        snapshot = self.monitor.snapshot()
+        mention, direct = snapshot['items']
+        self.assertEqual(mention['reason'], 'zulip_direct')
+        self.assertEqual((direct['id'], direct['reason'], direct['repo']), (11, 'zulip_dm', '1:1 DM'))
+        self.assertEqual(direct['title'], 'Example Peer sent you a message')
+        self.assertTrue(direct['url'].endswith('/dm/8/near/11'))
+        self.assertNotIn('Private body', json.dumps(snapshot))
+        self.poll([tagged], rows)
+        self.monitor.mark_read({'connection': self.connection, 'ids': [91]})
+        # A later edit removes the mention from the same message.
+        self.poll([], [dm(91), dm(92, sender=7)])
+        self.assertEqual(self.monitor.snapshot()['items'][0]['unread'], 0)
+        with app.db_conn() as con:
+            cards = list(con.execute('SELECT reason,detail,url,activity FROM visible_mac_alerts ORDER BY id'))
+            self.assertEqual(len(cards), 2)
+            self.assertEqual(tuple(cards[0]), ('zulip_dm', '1:1 DM', direct['url'], ''))
+
+    def test_dm_upgrade_is_quiet_and_failure_does_not_block_mentions_or_lose_dms(self):
+        self.poll([message(3)])
+        with app.db_conn() as con:
+            con.execute('ALTER TABLE zulip_monitor RENAME COLUMN dm_cursor TO old_cursor')
+        app.init_db()
+        self.poll([message(4)], [dm(12)])
+        self.assertEqual([i['id'] for i in self.monitor.snapshot()['items']], [4])
+        self.poll([message(5)], reader.ZulipError('Timed out', 504))
+        state = self.monitor.snapshot()
+        self.assertEqual((state['latest'], state['dm_latest'], state['error']), (5, 12, 'Timed out'))
+        with app.db_conn() as con:
+            mac_alerts.set_focus(con, True)
+        self.poll([], [dm(13)])
+        self.assertIsNone(self.monitor.snapshot()['error'])
+        self.assertEqual([i['id'] for i in self.monitor.snapshot()['items']], [13, 5, 4])
+        with app.db_conn() as con:
+            self.assertEqual(mac_alerts.focus_status(con)['queued'], 1)
+            mac_alerts.set_focus(con, False)
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM visible_mac_alerts WHERE reason='zulip_dm'").fetchone()[0], 1)
+        self.monitor.settings({'connection': self.connection, 'enabled': False})
+        self.assertEqual(self.poll([], [dm(14)]).call_count, 0)
+        self.monitor.settings({'connection': self.connection, 'enabled': True})
+        self.poll([], [dm(15)])
+        self.assertEqual([i['id'] for i in self.monitor.snapshot()['items']], [13, 5, 4])
 
     def test_broadcast_scope_comes_from_flags_and_alias_from_rendered_mention(self):
         self.poll([])
@@ -163,7 +230,7 @@ class TestZulipMentions(unittest.TestCase):
         self.now.return_value += 300
         with app.db_conn() as con:
             con.execute("UPDATE settings SET value='false' WHERE key='desktop_notifications'")
-        self.assertEqual(self.poll([message(2)]).call_args.args[2]['anchor'], 1)
+        self.assertEqual(self.poll([message(2)]).call_args_list[0].args[2]['anchor'], 1)
         self.assertIsNone(self.monitor.snapshot()['error'])
         with app.db_conn() as con:
             self.assertIsNone(con.execute('SELECT * FROM mac_alerts').fetchone())

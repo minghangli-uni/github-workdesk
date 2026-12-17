@@ -373,7 +373,7 @@ const notificationKindLabels = {
 
 function notificationReasonLabel(reason) {
   const mentions = {
-    zulip_direct:'Personal mention', zulip_team:'Team mention', zulip_both:'You and your team',
+    zulip_dm:'Direct message', zulip_direct:'Personal mention', zulip_team:'Team mention', zulip_both:'You and your team',
     zulip_channel:'Channel mention', zulip_topic:'Topic mention', zulip_mention:'Mention',
   };
   if (Object.hasOwn(mentions, reason)) return 'Zulip · ' + mentions[reason];
@@ -508,6 +508,7 @@ function mergeZulipMentions(next, previous, inbox) {
   if (!inbox?.connection) return [];
   next.zulipConnection = inbox.connection;
   next.zulipLatest = inbox.latest;
+  next.zulipDmLatest = inbox.dm_latest;
   const items = inbox.items.map(row => {
     const item = {...row, kind:'Zulip', thread_id:'zulip:' + row.id};
     // Older direct alerts repeat the sender on the activity line.
@@ -519,8 +520,11 @@ function mergeZulipMentions(next, previous, inbox) {
   });
   next.unread += items.filter(item => item.unread).length;
   next.items = [...next.items, ...items].sort((a,b) => b.unread - a.unread || b.updated_at.localeCompare(a.updated_at));
-  if (!inbox.enabled || previous?.zulipConnection !== inbox.connection || previous.zulipLatest == null) return [];
-  return items.filter(item => item.id > previous.zulipLatest);
+  if (!inbox.enabled || previous?.zulipConnection !== inbox.connection) return [];
+  return items.filter(item => {
+    const cursor = item.reason === 'zulip_dm' ? previous.zulipDmLatest : previous.zulipLatest;
+    return cursor != null && item.id > cursor;
+  });
 }
 
 async function fetchNotificationSnapshot(){
@@ -539,7 +543,7 @@ async function fetchNotificationSnapshot(){
       toast(fresh.length===1 ? description : `${fresh.length} new updates · ${description}`);
       if(!state.data?.hosted&&!state.data?.phone_access?.remote&&next.desktop&&state.data?.platform!=='darwin'&&'Notification' in window&&Notification.permission==='granted'){
         try {
-          const alert=new Notification('GitHub Workdesk',{body:fresh.length===1?description:`${fresh.length} new updates in your notification inbox.`,tag:'workdesk-'+next.latest+'-'+(next.zulipLatest || 0)});
+          const alert=new Notification('GitHub Workdesk',{body:fresh.length===1?description:`${fresh.length} new updates in your notification inbox.`,tag:'workdesk-'+next.latest+'-'+(next.zulipLatest || 0)+'-'+(next.zulipDmLatest || 0)});
           alert.onclick=()=>{
             if(fresh.length===1) window.open(notificationTarget(first),'_blank','noopener,noreferrer');
             else {window.focus();switchView('notifications')}

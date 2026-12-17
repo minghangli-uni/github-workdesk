@@ -30,6 +30,12 @@ func testAlertPanelLayout() throws {
         precondition(card.contextLabel == expected && card.zulipChat?.symbol == icon)
     }
 
+    let dm = Alert(id: 2, title: "Example Peer sent you a message", detail: "1:1 DM",
+                   url: origin + "#narrow/dm/8/near/42", brief: false, reason: "zulip_dm",
+                   kind: "Zulip", updatedAt: "", focusNumber: nil, activity: "")
+    precondition(dm.contextLabel == "1:1 DM" && dm.reasonLabel == "Zulip · Direct message")
+    precondition(dm.reasonStyle.symbol == "bubble.left.fill" && dm.openLabel == "Open in Zulip")
+
     let minimum = NSSize(width: 340, height: 174)
     let desktop = NSRect(x: 0, y: 0, width: 1600, height: 1000)
     let laptop = NSRect(x: -1200, y: -100, width: 1200, height: 801)

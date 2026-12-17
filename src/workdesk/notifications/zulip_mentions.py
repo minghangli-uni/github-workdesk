@@ -1,4 +1,4 @@
-"""Read account-specific Zulip mentions without storing message bodies or changing read flags."""
+"""Check Zulip mentions and one-to-one DMs without saving bodies or changing read flags."""
 
 from contextlib import closing
 from datetime import datetime, timezone
@@ -13,6 +13,7 @@ from ..zulip import reader
 
 
 NARROW = [{'operator': 'is', 'operand': 'mentioned'}]
+DM_NARROW = [*reader.SCOPES['direct'], {'operator': 'is', 'operand': 'mentioned', 'negated': True}]
 
 
 class Targets(HTMLParser):
@@ -91,12 +92,24 @@ def private_chat_label(message, user_id):
     return 'Private chat'
 
 
-def alerts(connection, messages):
+def alerts(connection, messages, *, direct_messages=False):
     groups = None
     for message in messages:
-        if message.get('sender_id') == connection['user_id']:
+        sender_id = message.get('sender_id')
+        if not reader.message_id(sender_id) or sender_id == connection['user_id']:
             continue
         flags = message.get('flags', [])
+        if direct_messages:
+            # The mention feed owns tagged DMs, including group conversations.
+            if (message.get('type') != 'private' or 'mentioned' in flags
+                    or private_chat_label(message, connection['user_id']) != '1:1 DM'):
+                continue
+            sender = clean(message.get('sender_full_name')) or 'Someone'
+            yield {'id': message['id'], 'kind': 'Zulip', 'reason': 'zulip_dm',
+                   'title': sender + ' sent you a message', 'activity': '', 'repo': '1:1 DM',
+                   'url': reader.message_url(message, connection),
+                   'updated_at': datetime.fromtimestamp(message['timestamp'], timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
+            continue
         targets = Targets(message['content'], connection['user_id'])
         broadcasts = list(targets.broadcasts(flags))
         if 'mentioned' in flags:
@@ -134,13 +147,17 @@ def init_db(con):
     con.executescript('''
         CREATE TABLE IF NOT EXISTS zulip_monitor (
             id INTEGER PRIMARY KEY CHECK(id=1), connection TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
-            cursor INTEGER, next_check INTEGER NOT NULL DEFAULT 0, checked_at INTEGER, claim TEXT, error TEXT
+            cursor INTEGER, dm_cursor INTEGER, next_check INTEGER NOT NULL DEFAULT 0, checked_at INTEGER, claim TEXT, error TEXT
         );
         CREATE TABLE IF NOT EXISTS zulip_mentions (
             id INTEGER PRIMARY KEY, title TEXT NOT NULL, activity TEXT NOT NULL, repo TEXT NOT NULL,
             url TEXT NOT NULL, reason TEXT NOT NULL, updated_at TEXT NOT NULL, unread INTEGER NOT NULL DEFAULT 1
         );
     ''')
+    with con:
+        con.execute('BEGIN IMMEDIATE')
+        if not any(row[1] == 'dm_cursor' for row in con.execute('PRAGMA table_info(zulip_monitor)')):
+            con.execute('ALTER TABLE zulip_monitor ADD COLUMN dm_cursor INTEGER')
 
 
 def clear(con):
@@ -165,12 +182,12 @@ class Monitor:
     def settings(self, payload):
         enabled = payload.get('enabled')
         if type(enabled) is not bool:
-            raise reader.ZulipError('Choose whether to check for Zulip mentions.')
+            raise reader.ZulipError('Choose whether to check for Zulip alerts.')
         with closing(self.db_conn()) as con, con:
             con.execute('BEGIN IMMEDIATE')
             connection = self.zulip.check_connection(payload.get('connection'))
             self.state(con, connection)
-            con.execute('''UPDATE zulip_monitor SET enabled=?, cursor=NULL, claim=NULL,
+            con.execute('''UPDATE zulip_monitor SET enabled=?, cursor=NULL, dm_cursor=NULL, claim=NULL,
                            next_check=0, error=NULL, checked_at=NULL WHERE enabled<>?''', (enabled, enabled))
         return {'enabled': enabled}
 
@@ -201,22 +218,33 @@ class Monitor:
             state = self.state(con, connection)
             if not state['enabled'] or state['next_check'] > now:
                 return
-            cursor = state['cursor']
             claim = uuid4().hex
             con.execute('UPDATE zulip_monitor SET claim=?, next_check=?', (claim, now + 60))
-        try:
-            # Only the first check is silent. Page forward so bursts never skip earlier mentions.
-            page = {'before': 1} if cursor is None else {'anchor': cursor, 'before': 0, 'after': reader.PAGE_SIZE}
-            rows, info = reader.fetch_messages(connection, NARROW, rendered=True, **page)
-            fresh = {row['id']: row for row in rows if row['id'] > (cursor or 0)}
-            items = list(alerts(connection, fresh.values())) if cursor is not None else []
-        except (reader.ZulipError, KeyError, ValueError, TypeError, OverflowError, OSError) as error:
-            message = str(error) if isinstance(error, reader.ZulipError) else 'Could not process Zulip mentions.'
-            delay = 300 if getattr(error, 'status', 0) in (401, 403, 429) else 60
-            with closing(self.db_conn()) as con, con:
-                con.execute('UPDATE zulip_monitor SET error=?,next_check=?,claim=NULL WHERE claim=?',
-                            (message, int(time.time()) + delay, claim))
-            return
+        # Each feed starts quietly and advances only after its own page succeeds.
+        # A busy DM conversation must not skip mentions or replay older messages.
+        cursors = {'cursor': state['cursor'], 'dm_cursor': state['dm_cursor']}
+        pending = {}
+        more = False
+        failure = None
+        retry_delay = 60
+        for key, narrow in [('cursor', NARROW), ('dm_cursor', DM_NARROW)]:
+            cursor = cursors[key]
+            try:
+                page = {'before': 1} if cursor is None else {'anchor': cursor, 'before': 0, 'after': reader.PAGE_SIZE}
+                rows, info = reader.fetch_messages(connection, narrow, rendered=True, **page)
+                fresh = {row['id']: row for row in rows if row['id'] > (cursor or 0)}
+                if cursor is not None:
+                    batch = list(alerts(connection, fresh.values(), direct_messages=key == 'dm_cursor'))
+                    for item in batch:
+                        pending.setdefault(item['id'], item)
+                cursors[key] = max(fresh, default=cursor or 0)
+                if fresh and info.get('found_newest') is False:
+                    more = True
+            except (reader.ZulipError, KeyError, ValueError, TypeError, OverflowError, OSError) as error:
+                failure = str(error) if isinstance(error, reader.ZulipError) else 'Could not process Zulip alerts.'
+                if getattr(error, 'status', 0) in (401, 403, 429):
+                    retry_delay = 300
+                    break
         with closing(self.db_conn()) as con, con:
             con.execute('BEGIN IMMEDIATE')
             if not con.execute('SELECT 1 FROM zulip_monitor WHERE claim=?', (claim,)).fetchone():
@@ -224,10 +252,14 @@ class Monitor:
             self.zulip.check_connection(connection['id'])
             settings = {key: json.loads(value) for key, value in con.execute(
                 "SELECT key,value FROM settings WHERE key IN ('notification_interval','desktop_notifications','desktop_alert_mode')")}
-            delay = 5 if fresh and info.get('found_newest') is False else settings['notification_interval']
+            delay = retry_delay if failure is not None else (5 if more else settings['notification_interval'])
             checked = int(time.time())
-            con.execute('''UPDATE zulip_monitor SET cursor=?,checked_at=?,next_check=?,error=NULL,claim=NULL''',
-                        (max(fresh, default=cursor or 0), checked, checked + delay))
+            con.execute('''UPDATE zulip_monitor SET cursor=?,dm_cursor=?,checked_at=?,next_check=?,error=?,claim=NULL''',
+                        (cursors['cursor'], cursors['dm_cursor'], state['checked_at'] if failure else checked,
+                         checked + delay, failure))
+            # An edit can move a DM between feeds. Keep its original card and read state.
+            saved = {row[0] for row in con.execute('SELECT id FROM zulip_mentions')} if pending else set()
+            items = [item for key, item in pending.items() if key not in saved]
             con.executemany('''INSERT INTO zulip_mentions(id,title,activity,repo,url,reason,updated_at)
                                VALUES(:id,:title,:activity,:repo,:url,:reason,:updated_at)''', items)
             con.execute('DELETE FROM zulip_mentions WHERE id NOT IN (SELECT id FROM zulip_mentions ORDER BY id DESC LIMIT 200)')
@@ -243,12 +275,13 @@ class Monitor:
                 return {'items': [], 'connection': None}
             return {'connection': connection['id'], 'enabled': bool(state['enabled']),
                     'checked_at': state['checked_at'], 'error': state['error'], 'latest': state['cursor'],
+                    'dm_latest': state['dm_cursor'],
                     'items': [dict(row) for row in con.execute('SELECT * FROM zulip_mentions ORDER BY id DESC')]}
 
     def mark_read(self, payload):
         ids = payload.get('ids')
         if not isinstance(ids, list) or len(ids) > 200 or not all(map(reader.message_id, ids)):
-            raise reader.ZulipError('Choose up to 200 Zulip mentions.')
+            raise reader.ZulipError('Choose up to 200 Zulip alerts.')
         with closing(self.db_conn()) as con, con:
             con.execute('BEGIN IMMEDIATE')
             self.zulip.check_connection(payload.get('connection'))

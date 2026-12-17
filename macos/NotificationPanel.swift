@@ -582,6 +582,7 @@ struct Alert: Equatable {
     }
     var reasonLabel: String {
         switch reason {
+        case "zulip_dm": return "Zulip · Direct message"
         case "zulip_direct": return "Zulip · Personal"
         case "zulip_team": return "Zulip · Team"
         case "zulip_both": return "Zulip · You + team"
@@ -607,6 +608,9 @@ struct Alert: Equatable {
 
     var reasonStyle: (symbol: String, tint: NSColor, help: String) {
         if isZulip {
+            if reason == "zulip_dm" {
+                return ("bubble.left.fill", zulipTint, reasonLabel)
+            }
             if reason == "zulip_channel" || reason == "zulip_topic" {
                 return ("megaphone.fill", zulipTint, reasonLabel)
             }
