@@ -226,13 +226,15 @@ class TestContributions(unittest.TestCase):
                 return PROFILE, {}
             if route.endswith('/issues/1/events'):
                 return [{'event': 'closed', 'actor': {'login': 'maintainer'}, 'created_at': closed_at}], {}
-            return {**pr(), 'updated_at': closed_at, 'closed_at': closed_at}, {}
+            return {**pr(), 'html_url': f'https://github.com/{REPO}/pull/1', 'state': 'closed', 'merged': False,
+                    'updated_at': closed_at, 'closed_at': closed_at}, {}
 
         client.get.side_effect = get
         with app.db_conn() as con:
             con.execute('UPDATE notification_monitor SET next_check=NULL')
         self.assertEqual(monitor.poll(client)['new'], 1)
-        self.assertEqual(monitor.snapshot()['items'][0]['activity'], '@maintainer closed this PR without merging')
+        self.assertEqual(monitor.snapshot()['items'][0]['activity'],
+                         'PR opened by @someone-else\n@maintainer closed this PR without merging')
 
     def test_follow_failure_does_not_block_other_notifications(self):
         data,_=self.scan()
