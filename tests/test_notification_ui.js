@@ -141,6 +141,25 @@ test('Zulip mentions use their own cursor and never replay on account changes', 
   }
 });
 
+test('Zulip DMs and mentions advance independently without replaying earlier messages', () => {
+  const sandbox = {};
+  vm.runInNewContext(app.slice(app.indexOf('const notificationInboxFields ='),
+    app.indexOf('function renderNotifications()')) + app.slice(app.indexOf('function mergeZulipMentions('),
+    app.indexOf('async function fetchNotificationSnapshot(')), sandbox);
+  const inbox = {connection:'same', enabled:true, latest:103, dm_latest:21, items:[
+    {id:103, reason:'zulip_direct', repo:'#science', updated_at:'2026-01-03'},
+    {id:21, reason:'zulip_dm', repo:'1:1 DM', updated_at:'2026-01-02'},
+  ]};
+  const merge = previous => sandbox.mergeZulipMentions({items:[], unread:0}, previous, inbox);
+  const previous = {zulipConnection:'same', zulipLatest:103, zulipDmLatest:20};
+  const fresh = merge(previous);
+  assert.equal(fresh.length, 1);
+  assert.equal(sandbox.notificationHeading(fresh[0]), 'Zulip · Direct message · 1:1 DM');
+  assert.equal(merge({...previous, zulipDmLatest:null}).length, 0);
+  assert.equal(merge({...previous, zulipDmLatest:21}).length, 0);
+  assert.equal(merge({...previous, zulipDmLatest:999, zulipLatest:102})[0].id, 103);
+});
+
 test('Zulip headings keep the mention target separate from the chat location', () => {
   const sandbox = {};
   vm.runInNewContext(app.slice(app.indexOf('const notificationInboxFields ='),

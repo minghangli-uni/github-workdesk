@@ -44,13 +44,13 @@ async function loadZulipMentions() {
     }
     const toggle = $('zulip-mentions-enabled');
     if (!toggle.disabled) toggle.checked = inbox.enabled !== false;
-    showMentionStatus(inbox.error ? 'Zulip mentions · ' + inbox.error :
-      inbox.enabled === false ? 'Zulip mention checks are off.' :
-      inbox.checked_at ? 'Zulip mentions · Last checked ' + formatTime(new Date(inbox.checked_at * 1000).toISOString()) :
-      'Starting Zulip mention checks. Older messages will stay quiet.');
+    showMentionStatus(inbox.error ? 'Zulip alerts · ' + inbox.error :
+      inbox.enabled === false ? 'Zulip alerts are off.' :
+      inbox.checked_at ? 'Zulip alerts · Last checked ' + formatTime(new Date(inbox.checked_at * 1000).toISOString()) :
+      'Starting Zulip alerts. Older messages will stay quiet.');
     return inbox;
   } catch (error) {
-    showMentionStatus('Could not load Zulip mentions. ' + error.message);
+    showMentionStatus('Could not load Zulip alerts. ' + error.message);
     return null;
   }
 }
