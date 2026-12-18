@@ -125,30 +125,41 @@ class Lookup:
         matches = exact or candidates
         return next(iter(matches)) if len(matches) == 1 else ''
 
-    def closing_activity(self, events, kind, updated, comment_distance):
+    def closing_activity(self, events, kind, updated, comment_distance, *, item=None):
         actions = ('closed', 'reopened', 'merged') if kind == 'pull' else ('closed', 'reopened')
         nearest = []
+        merges = []
         best = float('inf')
         for event in events:
             if not isinstance(event, dict) or event.get('event') not in actions:
                 continue
-            distance = time_distance(event.get('created_at'), updated)
+            distance = time_distance(event.get('created_at'), updated, past_only=event['event'] == 'merged')
             if distance > EVENT_SKEW_SECONDS or distance >= comment_distance:
                 continue
+            if event['event'] == 'merged':
+                merges.append(event)
             if distance < best:
                 best, nearest = distance, []
             if distance == best:
                 nearest.append(event)
         if not nearest or any(event['event'] == 'reopened' for event in nearest):
             return ''
-        merged = any(event['event'] == 'merged' for event in nearest)
-        action = 'merged' if merged else 'closed'
-        actors = {login(event.get('actor')) for event in nearest if event['event'] == action}
-        actor = next(iter(actors)) if len(actors) == 1 else ''
-        if merged:
+        # GitHub can emit "closed" a second after "merged". The nearest event
+        # identifies a closure, but cannot by itself establish the merge outcome.
+        pr = self.pull_request(item) if kind == 'pull' and item else {}
+        merged_at = pr.get('merged_at') or (pr.get('closed_at') if pr.get('merged') is True else None)
+        merge_distance = time_distance(merged_at, updated, past_only=True)
+        if merges or (merge_distance <= EVENT_SKEW_SECONDS and merge_distance < comment_distance):
+            actors = {login(event.get('actor')) for event in merges}
+            actor = login(pr.get('merged_by')) or (next(iter(actors)) if len(actors) == 1 else '')
             return f'@{actor} merged this PR' if actor else 'PR merged'
+        actors = {login(event.get('actor')) for event in nearest}
+        actor = next(iter(actors)) if len(actors) == 1 else ''
         if kind == 'pull':
-            return f'@{actor} closed this PR without merging' if actor else 'PR closed without merging'
+            closed = f'@{actor} closed this PR' if actor else 'PR closed'
+            if pr.get('merged') is False and not pr.get('merged_at'):
+                return closed + ' without merging'
+            return closed
         return f'@{actor} closed this issue' if actor else 'Issue closed'
 
     def mentions_me(self, comment):
@@ -328,7 +339,7 @@ class Lookup:
         timeline = (kind == 'pull' and reason in ('mention', 'team_mention', 'comment', 'author', 'subscribed', 'manual')
                     and (not link or EVENT_SKEW_SECONDS < distance < float('inf')))
         events = self.issue_events(repo, number, timeline=timeline)
-        closure = self.closing_activity(events, kind, updated, distance)
+        closure = self.closing_activity(events, kind, updated, distance, item=item)
         if closure:
             item['comment_url'] = ''
             return self.with_opener(item, closure)

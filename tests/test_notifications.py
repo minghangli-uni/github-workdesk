@@ -485,6 +485,8 @@ class TestNotifications(unittest.TestCase):
         client = FakeClient([issue, closed, merged], detail={
             '/repos/example/demo/issues/41/events': [event('closed', 'issue-maintainer')],
             '/repos/example/demo/issues/42/events': [event('closed', 'pr-maintainer')],
+            '/repos/example/demo/pulls/42': {'html_url': 'https://github.com/example/demo/pull/42',
+                                            'merged': False, 'merged_at': None},
             '/repos/example/demo/issues/43/events': [event('closed', 'automation[bot]'), event('merged', 'reviewer')],
             '/repos/example/demo/issues/comments/11': {
                 'html_url': 'https://github.com/example/demo/issues/41#issuecomment-11',
@@ -499,6 +501,47 @@ class TestNotifications(unittest.TestCase):
             '43': '@reviewer merged this PR',
         })
         self.assertTrue(all(not card['comment_url'] for card in cards.values()))
+
+    def test_merged_event_beats_later_close_in_popup_and_inbox(self):
+        self.monitor.poll(FakeClient())
+        self.advance()
+        notification = thread(updated='2026-11-10T00:02:00Z')
+        notification['subject']['latest_comment_url'] = None
+        url = 'https://github.com/example/demo/pull/42'
+        client = FakeClient([notification], detail={
+            '/repos/example/demo/issues/42/timeline': [
+                {'event': 'merged', 'created_at': '2026-11-10T00:01:37Z', 'actor': {'login': 'integrator'}},
+                {'event': 'closed', 'created_at': '2026-11-10T00:01:38Z', 'actor': {'login': 'automation[bot]'}},
+            ],
+            '/repos/example/demo/pulls/42': {'html_url': url, 'user': {'login': 'author'}},
+        })
+        self.assertEqual(self.monitor.poll(client)['new'], 1)
+        for item in (self.cards()[0], self.monitor.snapshot()['items'][0]):
+            self.assertEqual(item['activity'], 'PR opened by @author\n@integrator merged this PR')
+            self.assertEqual(item['url'], url)
+            self.assertFalse(item['commit_url'] or item['comment_url'])
+        self.assertEqual(client.lookups.count(('/repos/example/demo/pulls/42', None)), 1)
+        self.advance()
+        self.assertEqual(self.monitor.poll(client)['new'], 0)
+        self.assertEqual(len(self.cards()), 1)
+
+    def test_lone_close_checks_the_pr_before_claiming_it_was_not_merged(self):
+        item = n.normalize(thread(reason='state_change', updated='2026-11-10T00:02:00Z'))
+        close = {'event': 'closed', 'actor': {'login': 'closer'}, 'created_at': '2026-11-10T00:01:59Z'}
+        for pr, expected in [
+            ({'merged': True, 'merged_at': '2026-11-10T00:01:58Z', 'merged_by': {'login': 'integrator'}},
+             '@integrator merged this PR'),
+            ({'merged_at': '2026-11-10T00:01:58Z'}, 'PR merged'),
+            ({'merged': True, 'merged_at': '2026-11-10T00:08:00Z'}, '@closer closed this PR'),
+            ({'merged': False, 'merged_at': None}, '@closer closed this PR without merging'),
+            (None, '@closer closed this PR'),
+        ]:
+            with self.subTest(pr=pr):
+                client = FakeClient(detail={
+                    '/repos/example/demo/issues/42/events': [close],
+                    '/repos/example/demo/pulls/42': {'html_url': item['url'], **pr} if pr else n.APIError('Unavailable'),
+                })
+                self.assertEqual(n.notification_actors.Lookup(client, 'sample-user').activity(item), expected)
 
     def test_closure_attribution_ignores_older_closes_and_reopened_items(self):
         lookup = n.notification_actors.Lookup(FakeClient(), 'sample-user')
