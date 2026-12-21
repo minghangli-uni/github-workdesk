@@ -28,7 +28,7 @@ Platform checks start the local dashboard, save a task, restart Workdesk, and ve
    | Windows | PowerShell | `py app.py` |
    | macOS or Linux | Terminal | `python3 app.py` |
 
-5. **Open [http://127.0.0.1:8765](http://127.0.0.1:8765)** in your browser and click **Sync GitHub**. Keep the terminal running while you use Workdesk. You can start it and create personal tasks before signing in.
+5. **Open [http://127.0.0.1:8765](http://127.0.0.1:8765)** in your browser and click **Sync GitHub**. Keep the original terminal running. If you lose the tab, run the same command again to reopen the dashboard.
 
 ![Current Workdesk overview showing fictional pull requests, review requests, and personal tasks](docs/dashboard-demo.png)
 
