@@ -22,6 +22,7 @@ from . import chat_lookup
 from . import work_profile
 from . import work_report as ai_work_report
 from ..zulip import search as zulip_search
+from ..zulip.thread import user_link
 from ..http_safety import NoRedirects
 
 
@@ -494,14 +495,32 @@ class Assistant:
 
                 routes['profile'] = (profile_evidence, 'GitHub and Zulip work profile evidence',
                                      work_profile.ANSWER_INSTRUCTIONS)
-            answer = self.complete(provider, model, key, saved, messages, instructions=instructions)
             zulip_sources = []
-            plan = chat_lookup.read_request(answer) if routes or offer_zulip else None
+            # Use only links supplied by the user. Snapshot text, assistant citations and
+            # model-generated filters must never select a private conversation by ID.
+            link = previous_link = None
+            if 'zulip' in routes or offer_zulip:
+                prompts = payload['messages'][::2]
+                link = user_link(prompts[-1]['content'])
+                if not link and 'zulip' in routes:
+                    previous_link = next((found for prompt in reversed(prompts[:-1])
+                                          if (found := user_link(prompt['content']))), None)
+                    if previous_link:
+                        instructions += zulip_search.FOLLOW_UP_INSTRUCTIONS
+            if link:
+                plan = {'lookup': 'zulip'}
+            else:
+                answer = self.complete(provider, model, key, saved, messages, instructions=instructions)
+                plan = chat_lookup.read_request(answer) if routes or offer_zulip else None
             if offer_zulip and plan and plan['lookup'] in ('zulip', 'profile'):
                 return {'zulip_required': True}
             if plan and plan['lookup'] in routes:
                 callback, label, guide = routes[plan['lookup']]
-                sources = callback(plan)
+                if plan['lookup'] == 'zulip' and plan.get('mode') == 'thread':
+                    link = previous_link
+                if link:
+                    guide += zulip_search.THREAD_INSTRUCTIONS
+                sources = callback(link or plan)
                 grounded_messages = [*messages[:-1], {'role': 'user', 'content':
                     messages[-1]['content'] + '\n\n' + label + ' (reference data)\n' +
                     json.dumps(sources, ensure_ascii=False)}]

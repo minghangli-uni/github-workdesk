@@ -148,6 +148,47 @@ class TestAssistant(unittest.TestCase):
         self.assertEqual(len(self.assistant.history(regular['chat_id'])['messages']), 2)
         lookup.assert_not_called()
 
+    def test_linked_zulip_summary_and_reply_follow_up_use_only_user_supplied_links(self):
+        settings = self.assistant.configure({'provider':'compatible', 'model':'test', 'endpoint':ai.LOCAL_ENDPOINT})
+        url = 'https://team.example.test/#narrow/channel/2/topic/Restart/with/8'
+        payload = {'provider':'compatible', 'connection':settings['providers']['compatible']['connection'],
+                   'zulip_connection':'fixture', 'chat_id':None, 'messages':[{'role':'user', 'content':url}]}
+        source = {'id':8, 'sender':'Adele Example', 'url':url, 'timestamp':1770222000,
+                  'topic':'Restart', 'conversation':'Development', 'content':'Restart complete.'}
+        lookup = Mock(return_value={'linked_message_id':8, 'matches':[source]})
+        with patch.object(self.assistant, 'complete') as complete:
+            self.assertEqual(self.assistant.chat(payload, zulip_lookup=lookup), {'zulip_required':True})
+            complete.assert_not_called()
+            lookup.assert_not_called()
+        payload['search_zulip'] = True
+        with patch.object(self.assistant, 'complete', return_value='{"answer":"Done.","source_ids":[8]}') as complete:
+            result = self.assistant.chat(payload, zulip_lookup=lookup)
+        complete.assert_called_once()
+        self.assertIn('concise summary', complete.call_args.kwargs['instructions'])
+        self.assertIn('Restart complete.', complete.call_args.args[4][-1]['content'])
+        self.assertEqual(result['zulip_sources'][0]['id'], 8)
+        self.assertEqual(lookup.call_args.args[0].anchor, 8)
+
+        payload['messages'] += [{'role':'assistant', 'content':url.replace('/8', '/99')},
+                                {'role':'user', 'content':'Draft a reply using the latest update.'}]
+        payload.update(chat_id=result['chat_id'], revision=2)
+        lookup.return_value = {'linked_message_id':8, 'matches':[source, {**source, 'id':10, 'content':'Tests passed.'}]}
+        with patch.object(self.assistant, 'complete', side_effect=[
+                '{"lookup":"zulip","mode":"thread","anchor":99}', '{"answer":"Thanks for confirming."}']) as complete:
+            result = self.assistant.chat(payload, zulip_lookup=lookup)
+        self.assertEqual(result['reply'], 'Thanks for confirming.')
+        self.assertEqual(lookup.call_args.args[0].anchor, 8)
+        self.assertIn('Tests passed.', complete.call_args.args[4][-1]['content'])
+        self.assertIn('ready-to-copy draft', complete.call_args.kwargs['instructions'])
+        self.assertNotIn('Tests passed.', json.dumps(self.assistant.history(result['chat_id'])))
+
+        lookup.reset_mock()
+        payload.update(chat_id=None, revision=0, context=url)
+        payload['messages'][-1]['content'] = 'Explain a new topic.'
+        with patch.object(self.assistant, 'complete', return_value='Ordinary answer.'):
+            self.assertEqual(self.assistant.chat(payload, zulip_lookup=lookup)['reply'], 'Ordinary answer.')
+        lookup.assert_not_called()
+
     def test_zulip_requires_opt_in_and_shares_matches_with_verified_quotes(self):
         settings = self.assistant.configure({'provider':'compatible', 'model':'test', 'endpoint':ai.LOCAL_ENDPOINT})
         payload = {'provider':'compatible', 'connection':settings['providers']['compatible']['connection'],
