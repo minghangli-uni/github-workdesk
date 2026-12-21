@@ -79,10 +79,32 @@ class TestZulipSearch(unittest.TestCase):
         link = user_link(CONNECTION['site'] + '/#narrow/dm/8,9/near/21')
         target = {**message(21), 'type': 'private', 'display_recipient': [{'id': 9}, {'id': 7}, {'id': 8}]}
         other = {**target, 'id': 22, 'display_recipient': [{'id': 7}, {'id': 8}]}
-        with patch.object(zulip_reader, 'fetch_messages', return_value=([target, other], {})) as fetch:
+        page = {'found_oldest': True, 'found_newest': True}
+        with patch.object(zulip_reader, 'fetch_messages', return_value=([target, other], page)) as fetch:
             result = zulip_search.search(self.reader, CONNECTION['id'], link)
         fetch.assert_called_once()
         self.assertEqual([row['id'] for row in result['matches']], [21])
+
+    def test_old_dm_links_refresh_only_replies_from_the_same_participants(self):
+        for recipients in ((8,), (8, 9)):
+            with self.subTest(recipients=recipients):
+                ids = ','.join(map(str, recipients))
+                link = user_link(f"{CONNECTION['site']}/#narrow/dm/{ids}/near/21")
+                people = [{'id': key} for key in (7, *recipients)]
+                target = {**message(21), 'type': 'private', 'display_recipient': people}
+                first = ([{**target, 'id': key} for key in range(21, 40)], {'found_newest': False})
+                latest = ([{**target, 'id': 80, 'display_recipient': people[::-1]},
+                           {**target, 'id': 81, 'display_recipient': [*people, {'id': 10}]}], {})
+                with patch.object(zulip_reader, 'fetch_messages', side_effect=[first, latest]) as fetch:
+                    result = zulip_search.search(self.reader, CONNECTION['id'], link)
+                matched = [row['id'] for row in result['matches']]
+                self.assertEqual(matched[-1], 80)
+                self.assertIn(21, matched)
+                self.assertNotIn(81, matched)
+                self.assertTrue(result['partial'])
+                self.assertEqual(len(matched), zulip_search.MAX_MATCHES)
+                self.assertEqual(fetch.call_args.args[1], [{'operator': 'with', 'operand': 21}])
+                self.assertNotIn('anchor', fetch.call_args.kwargs)
 
     def test_oversized_anchor_is_truncated_instead_of_silently_dropping_it(self):
         link = user_link(CONNECTION['site'] + '/#narrow/id/21')

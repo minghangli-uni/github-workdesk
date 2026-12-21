@@ -74,13 +74,12 @@ def read_thread(connection, link, max_messages, budget):
     detail = ''
     if not page.get('found_newest'):
         partial = True
-        # Include the latest developments even when the permalink points to an old post.
-        if scope[0] is not None:
-            try:
-                latest, _ = reader.fetch_messages(connection, narrow, before=max_messages // 2)
-                rows = [*rows, *latest]
-            except reader.ZulipError as error:
-                detail = 'Could not refresh the latest replies. ' + str(error)
+        # Both pages must match the linked topic or exact DM participants below.
+        try:
+            latest, _ = reader.fetch_messages(connection, narrow, before=max_messages // 2)
+            rows = [*rows, *latest]
+        except reader.ZulipError as error:
+            detail = 'Could not refresh the latest replies. ' + str(error)
 
     verified = {row['id']: row for row in rows if conversation(row, connection['user_id']) == scope
                 and isinstance(row.get('content'), str)}
