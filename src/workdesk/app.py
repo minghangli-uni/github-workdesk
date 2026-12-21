@@ -1589,6 +1589,8 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
             raise ai_assistant.AIError('Expected a JSON object.')
         if path == '/api/ai/settings':
             return self.send_json(AI.configure(payload))
+        if path == '/api/ai/chats/delete':
+            return self.send_json(AI.delete_chat(payload))
         if path == '/api/ai/disconnect':
             return self.send_json(AI.disconnect(payload.get('provider')))
         if path == '/api/ai/chatgpt/start':

@@ -77,6 +77,8 @@ Select **Stop recording** or let the timer reach the limit to add the combined t
 
 API keys, ChatGPT credentials and saved chats live in a separate owner-only SQLite file on this computer, outside Workdesk exports and backups. Use **History** to reopen chats and **New chat** to start with a blank conversation. Successful chat messages and replies are saved automatically. Work-item extraction previews are temporary. Sending a message shares recent conversation turns and selected context with the connected provider. ChatGPT usage is managed in [ChatGPT settings](https://chatgpt.com/settings/usage).
 
+To remove a conversation, choose **History → Delete** beside its title and confirm. This permanently deletes the chat and its saved Zulip quotes from the local Workdesk database. If the chat was open, the conversation clears and your unsent draft stays in the composer. Other chats, work items, original Zulip messages and any copies held by your AI provider are unaffected.
+
 ## Zulip
 
 1. In Zulip, open **Personal settings → Account & privacy → Manage your API key** and copy your [personal API key](https://zulip.com/api/api-keys).

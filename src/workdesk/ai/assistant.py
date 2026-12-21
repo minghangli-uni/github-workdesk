@@ -413,6 +413,15 @@ class Assistant:
             return {'chats':[{'id':chat_id, 'title':title, 'provider':provider, 'updated_at':updated_at}
                              for chat_id, title, provider, updated_at in rows]}
 
+    def delete_chat(self, payload):
+        with self.db(write=True) as con:
+            chat = self.read_chat(con, payload.get('chat_id'))
+            if payload.get('updated_at') != chat['updated_at']:
+                raise AIError('This chat changed in another tab. Reopen History before deleting it.', 409)
+            con.execute('PRAGMA secure_delete=ON')
+            con.execute('DELETE FROM ai_chats WHERE id=?', (chat['id'],))
+        return {'deleted': chat['id']}
+
     def checked_chat(self, con, payload):
         chat = self.read_chat(con, payload['chat_id'])
         if (chat['provider'], chat['connection']) != (payload['provider'], payload.get('connection')):
