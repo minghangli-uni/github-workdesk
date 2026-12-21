@@ -1,10 +1,13 @@
 from contextlib import closing, contextmanager
+import io
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.error import URLError
 
+from src.workdesk import app
 from src.workdesk.github import pr_readiness
 from src.workdesk.github import rate_limit
 
@@ -20,6 +23,41 @@ def check(name, conclusion, required=True):
 
 
 class TestPRReadiness(unittest.TestCase):
+    @patch.object(pr_readiness.time, 'sleep')
+    def test_real_client_retries_wrapped_connection_timeout_only_once(self, sleep):
+        client = app.GitHubClient('')
+        with patch.object(app, 'urlopen', side_effect=[URLError(TimeoutError()), io.BytesIO(b'{"data":{}}')]) as request:
+            self.assertEqual(pr_readiness.fetch_batch(client, []), {'data':{}})
+            self.assertEqual(request.call_count, 2)
+        with patch.object(app, 'urlopen', side_effect=URLError('invalid host')) as request:
+            with self.assertRaises(RuntimeError):
+                pr_readiness.fetch_batch(client, [])
+            request.assert_called_once()
+        sleep.assert_called_once()
+
+    def test_unattempted_batches_keep_priority_and_saved_checks_after_failure(self):
+        with closing(sqlite3.connect(':memory:')) as con:
+            con.row_factory = sqlite3.Row
+            pr_readiness.init_db(con)
+            ids = [f'gh:example/work#{i}' for i in range(1, 17)]
+            con.execute("""INSERT INTO pr_readiness(username,task_id,data,checked_at,attempted_at,unavailable)
+                           VALUES('user',?,'{}','old','old',0)""", (ids[-1],))
+            client = Mock()
+            client.graphql.side_effect = RuntimeError('Batch failed')
+            # Use a mix of new and previously checked PRs in the skipped batch.
+            pr_readiness.sync(lambda: con, client, 'user', ids, lambda: 'today')
+            first = client.graphql.call_args.args[0]
+            self.assertIn('pullRequest(number: 1)', first)
+            self.assertNotIn('pullRequest(number: 9)', first)
+            saved = con.execute('SELECT attempted_at,unavailable,data FROM pr_readiness WHERE task_id=?',
+                                (ids[-1],)).fetchone()
+            self.assertEqual(tuple(saved), ('old', 1, '{}'))
+            pr_readiness.sync(lambda: con, client, 'user', ids, lambda: 'tomorrow')
+            second = client.graphql.call_args.args[0]
+            self.assertIn('pullRequest(number: 9)', second)
+            self.assertIn('pullRequest(number: 16)', second)
+            self.assertNotIn('pullRequest(number: 1)', second)
+
     @patch.object(pr_readiness.time, 'sleep')
     def test_one_transient_retry_but_no_retry_during_cooldown(self, sleep):
         client = Mock()

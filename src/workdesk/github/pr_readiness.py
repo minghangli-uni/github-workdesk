@@ -2,6 +2,7 @@
 import json
 import re
 import time
+from urllib.error import URLError
 from . import rate_limit as github_rate
 
 
@@ -154,9 +155,11 @@ def fetch_batch(client, batch):
     except github_rate.RateLimited:
         raise
     except (RuntimeError, OSError) as error:
+        cause = error.__cause__
+        transport = cause.reason if isinstance(cause, URLError) else cause
         if (getattr(error, 'status', None) not in (502, 503, 504)
                 and not isinstance(error, (TimeoutError, ConnectionError))
-                and not isinstance(error.__cause__, (TimeoutError, ConnectionError))):
+                and not isinstance(transport, (TimeoutError, ConnectionError))):
             raise
     # One retry for a transient read failure. The client checks the shared cooldown again.
     time.sleep(1)
@@ -195,7 +198,10 @@ def sync(db_conn, client, username, task_ids, utcnow):
         except (ValueError, RuntimeError, OSError) as error:
             remaining = selected[start:]
             with db_conn() as con:
-                mark_unavailable(con, username, (item[0] for item in remaining), utcnow())
+                mark_unavailable(con, username, (item[0] for item in batch), utcnow())
+                # Unsent batches must retain their place ahead of the failed batch.
+                con.executemany('UPDATE pr_readiness SET unavailable=1 WHERE username=? AND task_id=?',
+                                ((username, item[0]) for item in remaining[len(batch):]))
             first = batch[0][0].removeprefix('gh:')
             affected_count = len(remaining)
             label = 'PR' if affected_count == 1 else 'PRs'
