@@ -676,10 +676,37 @@ async function toggleAIHistory() {
       date.textContent = `${aiProviders[chat.provider]} · ${formatTime(chat.updated_at)}`;
       button.append(title, date);
       button.onclick = () => openAIChat(chat.id);
-      list.append(button);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'ai-history-delete';
+      remove.textContent = 'Delete';
+      remove.setAttribute('aria-label', 'Delete chat: ' + chat.title);
+      const row = document.createElement('div');
+      row.className = 'ai-history-row';
+      remove.onclick = () => deleteAIChat(chat, row);
+      row.append(button, remove);
+      list.append(row);
     }
   } catch (error) {
     if (load === aiPanel.historyLoad) aiStatus('ai-history-status', error.message, true);
+  }
+}
+
+async function deleteAIChat(chat, row) {
+  if (!window.confirm('Delete “' + chat.title + '” from this device?\n\nThis removes the entire saved conversation from Workdesk and cannot be undone.')) return;
+  const list = $('ai-history-list');
+  const buttons = [...list.querySelectorAll('button'), $('ai-history-new'), $('ai-history-toggle'), $('ai-connections')];
+  buttons.forEach(button => {button.disabled = true;});
+  aiStatus('ai-history-status', 'Deleting chat…');
+  try {
+    await aiPost('chats/delete', {chat_id:chat.id, updated_at:chat.updated_at});
+    row.remove();
+    if (aiPanel.chat?.id === chat.id) showAIChat(null);
+    aiStatus('ai-history-status', list.childElementCount ? 'Chat deleted.' : 'No saved chats.');
+  } catch (error) {
+    aiStatus('ai-history-status', error.message, true);
+  } finally {
+    buttons.forEach(button => {button.disabled = false;});
   }
 }
 

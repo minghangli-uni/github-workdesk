@@ -27,9 +27,57 @@ function chatHarness(request, writeText) {
     messages.push(message);
     return {remove:() => messages.splice(messages.indexOf(message), 1)};
   };
-  return {prompt:get('ai-prompt'), setDraft:context.setAIPrompt, get, show:context.showAIChat, copy:context.copyAIChat,
+  return {context, prompt:get('ai-prompt'), setDraft:context.setAIPrompt, get, show:context.showAIChat, copy:context.copyAIChat,
     send:() => context.sendAIMessage({preventDefault() {}}), messages};
 }
+
+test('History confirms deletion and clears only the selected saved conversation after success', async () => {
+  const chats = ['current', 'other'].map(id => ({id, title:id, updated_at:'today', provider:'compatible'}));
+  const calls = [];
+  let confirmed = false, fail = true;
+  const {context, get, show, prompt} = chatHarness(async (path, options) => {
+    if (path === '/api/ai/chats') return {chats};
+    calls.push([path, options.method, JSON.parse(options.body)]);
+    if (fail) throw Error('Chat changed');
+  });
+  const rows = [];
+  const list = get('ai-history-list');
+  list.append = row => rows.push(row);
+  list.querySelectorAll = () => rows.flatMap(row => row.children);
+  Object.defineProperty(list, 'childElementCount', {get:() => rows.length});
+  get('ai-history-toggle').setAttribute = () => {};
+  context.cancelAIVoice = () => {};
+  context.formatTime = time => time;
+  context.aiStatus = (id, text) => {get(id).textContent = text;};
+  context.document = {createElement:() => ({
+    setAttribute() {}, append(...children) {this.children = children;},
+    remove() {rows.splice(rows.indexOf(this), 1);},
+  })};
+  context.window = {confirm:() => confirmed};
+  show({...chats[0], connection:'test', messages:[{role:'user', content:'Question'}]});
+  prompt.value = 'Unsent draft';
+  await context.toggleAIHistory();
+  const [current, other] = rows.map(row => row.children[1]);
+  assert.equal(current.textContent, 'Delete');
+  await current.onclick();
+  assert.equal(calls.length, 0);
+  confirmed = true;
+  await current.onclick();
+  assert.equal(get('ai-history-status').textContent, 'Chat changed');
+  assert.equal(current.disabled, false);
+  assert.equal(rows.length, 2);
+  fail = false;
+  await other.onclick();
+  assert.deepEqual(calls.at(-1), ['/api/ai/chats/delete', 'POST', {chat_id:'other', updated_at:'today'}]);
+  assert.equal(rows.length, 1);
+  assert.equal(get('ai-copy-chat').disabled, false);
+  await current.onclick();
+  assert.equal(rows.length, 0);
+  assert.equal(get('ai-copy-chat').disabled, true);
+  assert.equal(get('ai-welcome').hidden, false);
+  assert.equal(vm.runInContext('aiPanel.chat', context), null);
+  assert.equal(prompt.value, 'Unsent draft');
+});
 
 test('Copy chat includes every saved turn in raw Markdown and excludes drafts and other chats', async () => {
   const copies = [];

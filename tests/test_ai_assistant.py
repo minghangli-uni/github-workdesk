@@ -310,6 +310,33 @@ class TestAssistant(unittest.TestCase):
             self.assertNotEqual(assistant.chat(request)['chat_id'], chat_id)
         self.assertEqual(len(assistant.history()['chats']), 2)
 
+    def test_delete_chat_only_removes_the_selected_local_conversation(self):
+        settings = self.assistant.configure({'provider':'compatible', 'model':'test', 'endpoint':ai.LOCAL_ENDPOINT})
+        payload = {'provider':'compatible', 'connection':settings['providers']['compatible']['connection'],
+                   'messages':[{'role':'user', 'content':'Same title'}], 'chat_id':None}
+        selected = self.assistant.save_turn(payload, 'First reply', [{'quote':'Saved quote'}])
+        other = self.assistant.save_turn(payload, 'Other reply')
+        saved = self.assistant.history(other)
+        updated = self.assistant.history(selected)['updated_at']
+        for invalid in ({}, {'chat_id':' '}, {'chat_id':'0' * 32}, {'chat_id':selected}):
+            with self.assertRaises(ai.AIError):
+                self.assistant.delete_chat(invalid)
+        with self.assertRaises(ai.AIError) as stale:
+            self.assistant.delete_chat({'chat_id':selected, 'updated_at':'2000-01-01T00:00:00.000Z'})
+        self.assertEqual(stale.exception.status, 409)
+        self.assertEqual(len(self.assistant.history()['chats']), 2)
+        self.assistant.delete_chat({'chat_id':selected, 'updated_at':updated})
+
+        reopened = ai.Assistant(lambda: Path(self.folder.name), 'GitHub Workdesk')
+        self.assertEqual([row['id'] for row in reopened.history()['chats']], [other])
+        self.assertEqual(reopened.history(other), saved)
+        self.assertEqual(reopened.settings()['providers']['compatible'], settings['providers']['compatible'])
+        with self.assertRaises(ai.AIError) as missing:
+            reopened.history(selected)
+        self.assertEqual(missing.exception.status, 404)
+        with self.assertRaises(ai.AIError):
+            reopened.save_turn({**payload, 'chat_id':selected, 'revision':2}, 'Late reply')
+
     def test_github_lookup_uses_previous_turn_and_keeps_retrieved_evidence_out_of_history(self):
         settings = self.assistant.configure({'provider':'compatible', 'model':'test', 'endpoint':ai.LOCAL_ENDPOINT})
         payload = {'provider':'compatible', 'connection':settings['providers']['compatible']['connection'],

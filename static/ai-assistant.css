@@ -63,7 +63,11 @@ body:has(.toast-stack:not(:empty)) #ai-panel {
 .ai-history { padding:15px; min-height:0; overflow:auto }
 .ai-history header { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px }
 .ai-history h3 { margin:0; font-size:15px }
-.ai-history-item { display:grid; gap:4px; width:100%; margin:6px 0; padding:9px 10px; text-align:left;
+.ai-history-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px; align-items:center; margin:6px 0 }
+.ai-history-delete { padding:8px; border:0; border-radius:6px; color:var(--red); background:transparent;
+  font:inherit; font-size:12px; cursor:pointer }
+.ai-history-delete:hover { background:var(--surface2); text-decoration:underline }
+.ai-history-item { display:grid; gap:4px; width:100%; padding:9px 10px; text-align:left;
   border:1px solid var(--border); border-radius:9px; color:var(--text); background:var(--surface2);
   font:inherit; font-size:13px; overflow-wrap:anywhere; cursor:pointer }
 .ai-history-item:hover, .ai-history-item[aria-current] { border-color:var(--accent) }
