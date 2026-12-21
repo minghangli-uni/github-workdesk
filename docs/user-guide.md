@@ -4,6 +4,8 @@ Follow the [quick start](../README.md#quick-start) for first-time setup.
 
 ## Installation help
 
+If you lose the dashboard, run the start command again with the same port. Workdesk checks the local service and reopens the running dashboard without starting another server. On Mac it first tries to bring an existing Chrome or Safari tab forward. Use `--no-browser` to print the address without opening a tab. If another application occupies the port, try `python3 app.py --port 8767` (`py app.py --port 8767` on Windows).
+
 On Windows, use PowerShell in the folder that contains `app.py`. If your Python installation provides `python` in place of `py`, use `python app.py`. Reopen PowerShell after installing Python or GitHub CLI so it can find the new commands.
 
 If you have Git installed, you can clone the source instead of downloading the ZIP.

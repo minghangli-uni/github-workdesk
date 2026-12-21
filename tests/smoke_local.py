@@ -83,6 +83,12 @@ class TestLocalSmoke(unittest.TestCase):
 
             title = 'Cross-platform smoke test task'
             with running_workdesk(folder, env) as port:
+                duplicate = subprocess.run(
+                    [sys.executable, str(ROOT / 'app.py'), '--port', str(port), '--no-browser'],
+                    cwd=folder, env=env, capture_output=True, text=True, encoding='utf-8', timeout=STARTUP_TIMEOUT,
+                )
+                self.assertEqual(duplicate.returncode, 0, duplicate.stderr)
+                self.assertIn(f'already running at http://127.0.0.1:{port}/', duplicate.stdout)
                 status, script = fetch(port, '/static/app.js')
                 self.assertEqual(status, 200)
                 self.assertIn(b'function render', script)

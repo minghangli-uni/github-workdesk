@@ -11,6 +11,7 @@ import argparse
 from contextlib import closing
 import csv
 from datetime import datetime, timedelta, timezone, date
+import errno
 import io
 import json
 import os
@@ -23,6 +24,7 @@ import sys
 import tempfile
 import threading
 import traceback
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, urlencode, unquote
 from urllib.request import Request, urlopen
@@ -1674,6 +1676,52 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
 PHONE_ACCESS = phone_access.Access(default_data_dir, WorkdeskAPI)
 
 
+class LocalServer(ThreadingHTTPServer):
+    # On Windows SO_REUSEADDR can allow two listeners on the same port.
+    allow_reuse_address = os.name != 'nt'
+
+
+def workdesk_running(port):
+    # Contact only the local listener, without proxies, redirects or credentials.
+    try:
+        with closing(HTTPConnection('127.0.0.1', port, timeout=2)) as connection:
+            connection.request('GET', '/api/health')
+            with connection.getresponse() as response:
+                if (response.status != 200 or response.headers.get_content_type() != 'application/json'
+                        or response.getheader('Server', '').partition(' ')[0] != Handler.server_version):
+                    return False
+                health = json.loads(response.read(1024))
+                return isinstance(health, dict) and health.get('ok') is True
+    except (OSError, HTTPException, ValueError, RecursionError):
+        return False
+
+
+def reopen_workdesk(port, url, no_browser):
+    if not workdesk_running(port):
+        # Port 8766 is reserved for the optional phone gateway.
+        other = 8767 if port != 8767 else 8768
+        command = 'py' if os.name == 'nt' else 'python3'
+        print(f'Port {port} is in use. Could not confirm that GitHub Workdesk is running there.\n'
+              f'Try another port with {command} app.py --port {other}', file=sys.stderr)
+        return 1
+    print(f'GitHub Workdesk is already running at {url}', flush=True)
+    if no_browser:
+        return 0
+    if sys.platform == 'darwin':
+        try:
+            mac_alerts.open_web_link(default_data_dir(), url)
+            return 0
+        except (OSError, RuntimeError):
+            pass
+    try:
+        if webbrowser.open(url):
+            return 0
+    except (OSError, webbrowser.Error):
+        pass
+    print(f'Open {url} in your browser.')
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=APP_NAME)
     ap.add_argument('command', nargs='?', default='serve', choices=['serve', 'sync', 'backup', 'install-reminder', 'remove-reminder', 'check-notifications', 'install-notifications', 'remove-notifications'])
@@ -1685,6 +1733,20 @@ def main():
     args = ap.parse_args()
     if args.retry and args.command != 'check-notifications':
         ap.error('--retry is only supported with check-notifications')
+    if args.command == 'serve':
+        if not 1024 <= args.port <= 65535:
+            ap.error('--port must be between 1024 and 65535')
+        url = f'http://127.0.0.1:{args.port}/'
+        try:
+            httpd = LocalServer(('127.0.0.1', args.port), Handler)
+        except OSError as exc:
+            if exc.errno != errno.EADDRINUSE and getattr(exc, 'winerror', None) != 10048:
+                raise
+            return reopen_workdesk(args.port, url, args.no_browser)
+        with httpd:
+            init_db()
+            BACKUPS.maybe_create()
+            return serve(httpd, url, args.no_browser)
     init_db()
     if args.command == 'backup':
         try:
@@ -1694,7 +1756,7 @@ def main():
         except Exception as exc:
             print(f'Could not save local backup: {exc}', file=sys.stderr)
             return 1
-    if args.command in ('serve', 'sync', 'check-notifications'):
+    if args.command in ('sync', 'check-notifications'):
         BACKUPS.maybe_create()
     if args.command == 'check-notifications':
         ZULIP_MENTIONS.check()
@@ -1728,16 +1790,15 @@ def main():
         return 0
     if args.command == 'remove-reminder':
         remove_reminder(); print('Daily reminder removed'); return 0
-    if not 1024 <= args.port <= 65535:
-        ap.error('--port must be between 1024 and 65535')
-    httpd = ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
+
+
+def serve(httpd, url, no_browser):
     PHONE_ACCESS.start()
-    url = f'http://127.0.0.1:{args.port}'
     print(f'\n  GitHub Workdesk  {url}\n  Database: {default_data_dir() / "workdesk.sqlite3"}\n  Ctrl+C to stop\n', flush=True)
     threading.Thread(target=NOTIFICATIONS.run, daemon=True).start()
     threading.Thread(target=ZULIP_MENTIONS.run, args=(NOTIFICATIONS.stop,), daemon=True).start()
     threading.Thread(target=BACKUPS.run, args=(NOTIFICATIONS.stop,), daemon=True).start()
-    if not args.no_browser:
+    if not no_browser:
         threading.Timer(0.7, lambda: webbrowser.open(url)).start()
     try:
         httpd.serve_forever(poll_interval=0.5)
@@ -1746,7 +1807,6 @@ def main():
     finally:
         NOTIFICATIONS.stop.set()
         PHONE_ACCESS.close()
-        httpd.server_close()
     return 0
 
 
