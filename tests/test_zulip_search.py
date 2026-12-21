@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from src.workdesk.zulip import reader as zulip_reader, search as zulip_search
+from src.workdesk.zulip.thread import ThreadLink, user_link
 
 
 CONNECTION = {'id':'fixture-connection', 'site':'https://team.example.test',
@@ -20,6 +21,78 @@ class TestZulipSearch(unittest.TestCase):
     def setUp(self):
         self.reader = Mock()
         self.reader.check_connection.return_value = CONNECTION
+
+    def test_permalinks_use_the_message_id_without_decoding_the_topic(self):
+        link = CONNECTION['site'] + '/#narrow/channel/33-Development/topic/Model.20v1.2E2.E2.80.93tests/with/18'
+        target = ThreadLink(CONNECTION['site'], 18, channel=33)
+        for prompt in (link, f'[{link}]({link})', f'{link}\uff0cplease summarize', link.replace('/with/', '/near/')):
+            self.assertEqual(user_link(prompt), target)
+        for invalid in (link + '/extra', link + '0' * 20, link.replace('https:', 'http:'),
+                        link.replace('team.', 'owner@team.'), link + ' ' + link.replace('/18', '/19')):
+            self.assertIsNone(user_link(invalid))
+        with patch.object(zulip_reader, 'get_json', return_value={
+            'messages': [message(19), message(18, sender=7), message(17), {**message(20), 'subject': 'Unrelated'}],
+            'found_oldest': True, 'found_newest': True,
+        }) as get:
+            report = zulip_search.search(self.reader, CONNECTION['id'], target)
+        get.assert_called_once()
+        params = get.call_args.args[2]
+        self.assertEqual(json.loads(params['narrow']), [{'operator':'with', 'operand':18}])
+        self.assertEqual((params['anchor'], params['include_anchor']), (18, 'true'))
+        self.assertEqual([row['id'] for row in report['matches']], [17, 18, 19])
+        self.assertEqual([row['from_you'] for row in report['matches']], [False, True, False])
+        self.assertFalse(report['partial'])
+        self.assertNotIn(CONNECTION['key'], json.dumps(report))
+
+    def test_thread_requires_matching_site_anchor_scope_and_unchanged_connection(self):
+        with patch.object(zulip_reader, 'fetch_messages') as fetch:
+            foreign = ThreadLink('https://other.example.test', 18)
+            self.assertFalse(zulip_search.search(self.reader, CONNECTION['id'], foreign)['matches'])
+            fetch.assert_not_called()
+            link = ThreadLink(CONNECTION['site'], 18, channel=33)
+            for rows in ([message(17)], [{**message(18), 'stream_id': 99}],
+                         [{**message(18), 'type': 'private', 'display_recipient': [{'id': 8}]}]):
+                fetch.return_value = rows, {}
+                self.assertFalse(zulip_search.search(self.reader, CONNECTION['id'], link)['matches'])
+            fetch.return_value = [message(18)], {'found_newest': True}
+            self.reader.check_connection.side_effect = [CONNECTION, zulip_reader.ZulipError('Connection changed.', 409)]
+            self.assertFalse(zulip_search.search(self.reader, CONNECTION['id'], link)['matches'])
+
+    def test_thread_includes_latest_replies_within_budget_and_retains_anchor_on_partial_failure(self):
+        link = ThreadLink(CONNECTION['site'], 18, channel=33)
+        first = ([message(i) for i in range(1, 31)], {'found_oldest': True, 'found_newest': False})
+        latest = ([message(50), message(51), {**message(52), 'stream_id': 99}], {})
+        with patch.object(zulip_reader, 'fetch_messages', side_effect=[first, latest]):
+            result = zulip_search.search(self.reader, CONNECTION['id'], link)
+        self.assertTrue(result['partial'])
+        ids = [row['id'] for row in result['matches']]
+        self.assertEqual(len(ids), zulip_search.MAX_MATCHES)
+        self.assertIn(18, ids)
+        self.assertEqual(ids[-2:], [50, 51])
+        with patch.object(zulip_reader, 'fetch_messages', side_effect=[
+                first, zulip_reader.ZulipError('Request timed out.', 504)]):
+            result = zulip_search.search(self.reader, CONNECTION['id'], link)
+        self.assertIn('timed out', result['detail'])
+        self.assertIn(18, [row['id'] for row in result['matches']])
+
+    def test_dm_permalink_does_not_mix_private_conversations(self):
+        link = user_link(CONNECTION['site'] + '/#narrow/dm/8,9/near/21')
+        target = {**message(21), 'type': 'private', 'display_recipient': [{'id': 9}, {'id': 7}, {'id': 8}]}
+        other = {**target, 'id': 22, 'display_recipient': [{'id': 7}, {'id': 8}]}
+        with patch.object(zulip_reader, 'fetch_messages', return_value=([target, other], {})) as fetch:
+            result = zulip_search.search(self.reader, CONNECTION['id'], link)
+        fetch.assert_called_once()
+        self.assertEqual([row['id'] for row in result['matches']], [21])
+
+    def test_oversized_anchor_is_truncated_instead_of_silently_dropping_it(self):
+        link = user_link(CONNECTION['site'] + '/#narrow/id/21')
+        page = {'found_oldest': True, 'found_newest': True}
+        with patch.object(zulip_reader, 'fetch_messages', return_value=(
+                [message(21, text='x' * 50000), message(22)], page)):
+            report = zulip_search.search(self.reader, CONNECTION['id'], link)
+        self.assertTrue(report['partial'])
+        self.assertEqual([row['id'] for row in report['matches']], [21, 22])
+        self.assertLess(len(json.dumps(report['matches'])), zulip_search.MAX_CONTEXT)
 
     def test_multilingual_variants_search_without_a_sender_and_deduplicate(self):
         chinese = '\u91cd\u542f\u6587\u4ef6'

@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..ai import chat_lookup
 from . import reader as zulip
+from .thread import ThreadLink, read_thread
 
 
 OPT_IN_INSTRUCTIONS = (
@@ -47,6 +48,26 @@ PLAN_INSTRUCTIONS = (
     'Use mode "quote" when exact wording is requested, "explain" for a statement needing context, '
     'and "search" for searches, reports or summaries. Leave queries empty only for a search with other specific filters. '
     'Use the other tools for GitHub questions. Answer general questions normally.'
+)
+
+FOLLOW_UP_INSTRUCTIONS = (
+    '\nThe user previously supplied a Zulip conversation link. For follow-ups about that discussion, '
+    'including updates, explanations and suggested replies, refresh it by returning only '
+    '{"lookup":"zulip","mode":"thread"}. Workdesk has the link. Do not reconstruct filters from it. '
+    'For a new subject or unrelated question use the normal instructions.'
+)
+
+THREAD_INSTRUCTIONS = (
+    '\nThe reference data is for a user-linked Zulip discussion. If the user only pasted a link, '
+    'give a concise summary covering the main issue, confirmed findings, decisions and any open questions '
+    'or next steps. Otherwise follow their specific request. Identify the selected message using '
+    'linked_message_id. Only messages marked from_you=true were sent by the connected user. '
+    'For updates, compare the newest evidence with the previous answer and say if nothing changed. '
+    'Clearly distinguish hypotheses from conclusions. If asked for a reply, provide a ready-to-copy draft '
+    'in the requested language, otherwise use the conversation language for the draft. Keep source links '
+    'outside the draft. Never send a message, claim to have posted it or promise background monitoring. '
+    'If only part of the discussion is available, summarize what is supported and state that limitation. '
+    'If retrieval failed, explain the supplied detail without inferring facts from the URL.'
 )
 
 ANSWER_INSTRUCTIONS = (
@@ -171,6 +192,14 @@ def within_dates(row, start, end, zone):
 
 
 def search(reader, connection_id, plan, timezone=''):
+    if isinstance(plan, ThreadLink):
+        try:
+            connection = reader.check_connection(connection_id)
+            report = read_thread(connection, plan, MAX_MATCHES, MAX_CONTEXT)
+            reader.check_connection(connection_id)
+            return report
+        except zulip.ZulipError as error:
+            return {'status': 'unavailable', 'detail': str(error), 'matches': []}
     try:
         terms, sender, narrow, start, end, mode, limit = search_plan(plan)
     except (TypeError, ValueError):
