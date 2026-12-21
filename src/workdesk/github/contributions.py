@@ -179,8 +179,8 @@ class Scanner:
         self.retry_at = None
         with db_conn() as con:
             self.paused = {row[0].lower() for row in con.execute(
-                'SELECT task_id FROM pr_readiness WHERE username=? AND recheck_at>?',
-                (self.username, utcnow()))}
+                'SELECT task_id FROM pr_readiness WHERE username=? AND missing_since IS NOT NULL',
+                (self.username,))}
 
     def get(self, route, params=None):
         key = (route, json.dumps(params, sort_keys=True))

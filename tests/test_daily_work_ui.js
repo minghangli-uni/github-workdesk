@@ -18,7 +18,7 @@ function task(number, extra = {}) {
 test('an unavailable PR keeps its original activity without claiming an active request', () => {
   const item = task(1);
   const data = {settings:{workspace_timezone:'UTC',last_synced_user:'fixture'},tasks:[item],contributions:{username:'fixture'},
-    pr_readiness:{[item.id]:{unavailable:true,recheck_at:'2026-12-09T00:00:00Z'}}};
+    pr_readiness:{[item.id]:{unavailable:true,missing_since:'2026-12-09T00:00:00Z'}}};
   const range = {start:'2026-11-25',end:'2026-11-26',from:'00:00',to:'23:59'};
   const saved = {entries:[], review_requests:{[item.id]:[{name:'reviewer',timestamp:item.created_at}]}};
   const report = daily.dailyWorkReport(data, range, saved, new Date('2026-11-26T01:00:00Z'));

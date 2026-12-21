@@ -21,16 +21,19 @@ def init_db(con):
         checked_at TEXT, attempted_at TEXT NOT NULL, unavailable INTEGER NOT NULL,
         PRIMARY KEY (username, task_id)
     )''')
-    if not any(row[1] == 'recheck_at' for row in con.execute('PRAGMA table_info(pr_readiness)')):
-        con.execute('ALTER TABLE pr_readiness ADD COLUMN recheck_at TEXT')
+    columns = {row[1] for row in con.execute('PRAGMA table_info(pr_readiness)')}
+    if 'missing_since' not in columns:
+        con.execute('ALTER TABLE pr_readiness ADD COLUMN missing_since TEXT')
+        if 'recheck_at' in columns:
+            con.execute('UPDATE pr_readiness SET missing_since=attempted_at WHERE recheck_at IS NOT NULL')
 
 
-def mark_unavailable(con, username, task_ids, attempted_at, recheck_at=None):
+def mark_unavailable(con, username, task_ids, attempted_at, missing_since=None):
     """Keep last verified checks and their timestamp separate from failed attempts."""
-    con.executemany('''INSERT INTO pr_readiness(username,task_id,attempted_at,unavailable,recheck_at)
+    con.executemany('''INSERT INTO pr_readiness(username,task_id,attempted_at,unavailable,missing_since)
                        VALUES(?,?,?,1,?) ON CONFLICT(username,task_id) DO UPDATE SET
-                       attempted_at=excluded.attempted_at, unavailable=1, recheck_at=excluded.recheck_at''',
-                    ((username.lower(), task_id, attempted_at, recheck_at) for task_id in task_ids))
+                       attempted_at=excluded.attempted_at, unavailable=1, missing_since=excluded.missing_since''',
+                    ((username.lower(), task_id, attempted_at, missing_since) for task_id in task_ids))
 
 
 def query(batch):
@@ -143,7 +146,7 @@ def snapshot(con, tasks, username):
     for row in con.execute('SELECT * FROM pr_readiness WHERE username=?', (username.lower(),)):
         if row['task_id'] in active:
             result[row['task_id']] = {'checked_at': row['checked_at'], 'unavailable': bool(row['unavailable']),
-                                      'recheck_at': row['recheck_at'],
+                                      'missing_since': row['missing_since'],
                                       'data': json.loads(row['data']) if row['data'] else None}
     return result
 
@@ -227,7 +230,7 @@ def sync(db_conn, client, username, task_ids, utcnow):
                 con.execute('''INSERT INTO pr_readiness(username,task_id,data,checked_at,attempted_at,unavailable)
                                VALUES(?,?,?,?,?,0) ON CONFLICT(username,task_id) DO UPDATE SET
                                data=excluded.data, checked_at=excluded.checked_at, attempted_at=excluded.attempted_at,
-                               unavailable=0, recheck_at=NULL''',
+                               unavailable=0, missing_since=NULL''',
                             (username, task_id, details, checked_at, checked_at))
     if partial_count:
         warnings.append(f'PR readiness: GitHub limited some details for {partial_count} PRs.')

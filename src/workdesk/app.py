@@ -545,17 +545,12 @@ def reconcile_missing_prs(client, username, tasks, current_ids, counts, errors, 
     if not missing:
         return tasks
     now = utcnow()
-    retry = (to_dt(now) + timedelta(days=7)).strftime('%Y-%m-%dT%H:%M:%SZ')
     # Bound direct lookups even if a large organization becomes inaccessible at once.
     budget = 8
     deferred = 0
     for task in sorted(missing, key=lambda task: task['attempted_at'] or ''):
         task_id = task['id']
         label = task_id.removeprefix('gh:')
-        recheck = task['recheck_at']
-        if recheck and recheck > now:
-            warnings.append(f'Saved PR {label} was unavailable on GitHub. Next direct check after {recheck} unless it returns in search.')
-            continue
         if not budget:
             deferred += 1
             continue
@@ -575,17 +570,13 @@ def reconcile_missing_prs(client, username, tasks, current_ids, counts, errors, 
         except (RuntimeError, ValueError, OSError) as error:
             unavailable = isinstance(error, GitHubAPIError) and error.status in (404, 410)
             with db_conn() as con:
-                pr_readiness.mark_unavailable(con, username, [task_id], now, retry if unavailable else None)
+                pr_readiness.mark_unavailable(con, username, [task_id], now, now if unavailable else None)
             if unavailable:
                 warnings.append(f'Saved PR {label} is unavailable on GitHub (HTTP {error.status}). '
-                                f'Local work kept. Next direct check after {retry} unless it returns in search.')
+                                'Local work kept. Checks will resume if it returns in search.')
             else:
                 errors.append(f'Could not verify saved PR {label}: {error}')
             continue
-        if recheck:
-            with db_conn() as con:
-                con.execute('UPDATE pr_readiness SET recheck_at=NULL WHERE username=? AND task_id=?',
-                            (username.lower(), task_id))
         if detail['state'] == 'open':
             task['is_draft'] = detail.get('draft', task['is_draft'])
             active.append(task)
@@ -692,20 +683,19 @@ def sync_github(client=None):
             try:
                 with db_conn() as con:
                     # A search hit restores access even outside the readiness batch.
-                    paused = con.execute('SELECT task_id FROM pr_readiness WHERE username=? AND recheck_at IS NOT NULL',
+                    paused = con.execute('SELECT task_id FROM pr_readiness WHERE username=? AND missing_since IS NOT NULL',
                                          (username.lower(),)).fetchall()
-                    con.executemany('UPDATE pr_readiness SET recheck_at=NULL WHERE username=? AND task_id=?',
+                    con.executemany('UPDATE pr_readiness SET missing_since=NULL WHERE username=? AND task_id=?',
                                     ((username.lower(), row[0]) for row in paused if row[0] in seen_pr_ids))
                     open_prs = [dict(row) for row in con.execute(
-                        """SELECT t.id,t.repo,t.role_author,t.role_review,t.is_draft,r.attempted_at,r.recheck_at
+                        """SELECT t.id,t.repo,t.role_author,t.role_review,t.is_draft,r.attempted_at
                            FROM tasks t LEFT JOIN pr_readiness r ON r.task_id=t.id AND r.username=?
                            WHERE t.source='github' AND t.kind='pr' AND t.github_state='open'
+                           AND r.missing_since IS NULL
                            AND (t.role_author=1 OR t.role_review=1) ORDER BY t.updated_at DESC""", (username.lower(),)
                     ) if row['role_author'] or row['id'] in review_ids or not review_complete]
                 if author_complete:
                     open_prs = reconcile_missing_prs(client, username, open_prs, seen_pr_ids, counts, errors, warnings)
-                else:
-                    open_prs = [pr for pr in open_prs if not pr['recheck_at'] or pr['recheck_at'] <= now]
                 daily_errors, daily_warnings = sync_daily_review_requests(client, username, [
                     pr for pr in open_prs if not pr['is_draft'] and (pr['role_author'] or pr['id'] in review_ids)])
                 errors.extend(daily_errors)

@@ -106,9 +106,20 @@ class TestPRReadiness(unittest.TestCase):
             pr_readiness.init_db(con)
             pr_readiness.init_db(con)
             task = {'id':'gh:example/project#1', 'kind':'pr', 'github_state':'open'}
-            pr_readiness.mark_unavailable(con, 'user', [task['id']], 'now', 'later')
+            pr_readiness.mark_unavailable(con, 'user', [task['id']], 'now', 'now')
             saved = pr_readiness.snapshot(con, [task], 'user')[task['id']]
-            self.assertEqual(saved, {'data':{}, 'checked_at':'old', 'recheck_at':'later', 'unavailable':True})
+            self.assertEqual(saved, {'data':{}, 'checked_at':'old', 'missing_since':'now', 'unavailable':True})
+
+    def test_legacy_deadline_becomes_a_pause_until_rediscovered(self):
+        with closing(sqlite3.connect(':memory:')) as con:
+            con.execute('''CREATE TABLE pr_readiness(username TEXT, task_id TEXT, data TEXT, checked_at TEXT,
+                           attempted_at TEXT, unavailable INTEGER, recheck_at TEXT, PRIMARY KEY(username,task_id))''')
+            con.execute("""INSERT INTO pr_readiness VALUES ('user','gh:example/project#1',NULL,NULL,'old',1,'later')""")
+            pr_readiness.init_db(con)
+            self.assertEqual(con.execute('SELECT missing_since FROM pr_readiness').fetchone()[0], 'old')
+            con.execute('UPDATE pr_readiness SET missing_since=NULL')
+            pr_readiness.init_db(con)
+            self.assertIsNone(con.execute('SELECT missing_since FROM pr_readiness').fetchone()[0])
 
     def test_failed_sync_preserves_the_previous_result_as_unavailable(self):
         with tempfile.TemporaryDirectory() as folder:

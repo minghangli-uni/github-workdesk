@@ -145,7 +145,7 @@ class TestContributions(unittest.TestCase):
     def test_paused_pr_is_not_queried_again_during_contribution_discovery(self):
         with app.db_conn() as con:
             app.pr_readiness.mark_unavailable(con, PROFILE['login'], ['gh:example/shared#1'],
-                                              DATE, '2099-01-01T00:00:00Z')
+                                              DATE, DATE)
         self.scan()
         self.assertFalse(any(route.endswith('/pulls/1') for route, _ in self.client.calls))
 

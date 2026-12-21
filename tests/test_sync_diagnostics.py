@@ -111,11 +111,14 @@ class TestSyncOutcomes(unittest.TestCase):
         self.assertEqual(len(first['warnings']), 1)
         self.assertIn('example/project#24', first['warnings'][0])
         self.assertIn('404', first['warnings'][0])
-        self.assertEqual(app.sync_github(client)['errors'], [])
+        with patch.object(app, 'utcnow', return_value='2099-01-01T00:00:00Z'):
+            second = app.sync_github(client)
+        self.assertEqual(second['status'], 'success')
+        self.assertEqual(second['warnings'], [])
         self.assertEqual(client.get.call_count, 3)
         client.graphql.assert_not_called()
         snapshot = app.dashboard({})
-        self.assertTrue(snapshot['pr_readiness'][task_id]['recheck_at'])
+        self.assertTrue(snapshot['pr_readiness'][task_id]['missing_since'])
         task = snapshot['tasks'][0]
         self.assertEqual((task['github_state'], task['priority'], task['notes']), ('open', 1, 'Keep me'))
         client.search.side_effect = lambda q: ([raw] if q == 'is:pr author:sample-user is:open' else [], True)
@@ -124,18 +127,15 @@ class TestSyncOutcomes(unittest.TestCase):
         self.assertEqual(app.sync_github(client)['status'], 'success')
         current = app.dashboard({})['pr_readiness'][task_id]
         self.assertFalse(current['unavailable'])
-        self.assertIsNone(current['recheck_at'])
+        self.assertIsNone(current['missing_since'])
 
     @patch.object(c, 'sync', return_value={'errors':[], 'warnings':[]})
-    def test_missing_pr_recheck_requires_direct_confirmation_before_marking_merged(self, _scan):
-        _, task_id = self.saved_pr()
+    def test_missing_pr_requires_direct_confirmation_before_marking_merged(self, _scan):
+        self.saved_pr()
         client = Mock()
         client.search.return_value = ([], True)
         detail = {'number':24, 'user':PROFILE, 'state':'closed', 'merged_at':'2026-01-03T10:00:00Z'}
-        client.get.side_effect = [PROFILE, app.GitHubAPIError(410, 'Gone'), PROFILE, detail]
-        self.assertEqual(app.sync_github(client)['status'], 'limited')
-        with app.db_conn() as con:
-            con.execute("UPDATE pr_readiness SET recheck_at='2000-01-01T00:00:00Z' WHERE task_id=?", (task_id,))
+        client.get.side_effect = [PROFILE, detail]
         self.assertEqual(app.sync_github(client)['changed'], 1)
         task = app.dashboard({})['tasks'][0]
         self.assertEqual((task['github_state'], task['notes']), ('merged', 'Keep me'))
@@ -149,14 +149,14 @@ class TestSyncOutcomes(unittest.TestCase):
         result = app.sync_github(client)
         self.assertEqual(result['status'], 'partial')
         self.assertIn('Forbidden', result['errors'][0])
-        self.assertIsNone(app.dashboard({})['pr_readiness'][task_id]['recheck_at'])
+        self.assertIsNone(app.dashboard({})['pr_readiness'][task_id]['missing_since'])
         client.search.side_effect = lambda q: ([], q != 'is:pr author:sample-user is:open')
         client.get.side_effect = [PROFILE, app.GitHubAPIError(404, 'Not Found')]
         client.graphql.return_value = {'data':{'pr0':None}, 'errors':[{'path':['pr0'], 'type':'NOT_FOUND'}]}
         result = app.sync_github(client)
         self.assertEqual(result['status'], 'partial')
         self.assertTrue(any('example/project#24' in e and 'NOT_FOUND' in e for e in result['errors']))
-        self.assertIsNone(app.dashboard({})['pr_readiness'][task_id]['recheck_at'])
+        self.assertIsNone(app.dashboard({})['pr_readiness'][task_id]['missing_since'])
 
     def test_failed_review_timeline_keeps_previous_dates(self):
         _, task_id = self.saved_pr()
