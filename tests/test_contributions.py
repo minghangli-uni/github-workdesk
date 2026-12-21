@@ -127,6 +127,28 @@ class TestContributions(unittest.TestCase):
         self.assertTrue(errors)
         self.assertIn('unverified',data['items'][0]['status'])
 
+    def test_temporary_failure_keeps_previously_verified_commit_links(self):
+        raw = commit()
+        self.client.search_commits = [raw]
+        self.client.associations[raw['sha']] = [1]
+        data, errors = self.scan()
+        self.assertFalse(errors)
+        self.assertEqual([item['kind'] for item in data['items']], ['pr'])
+        self.client.fail.add(f'/repos/{REPO}/commits/{raw["sha"]}/pulls')
+        data, errors = self.scan()
+        self.assertTrue(errors)
+        self.assertEqual([item['kind'] for item in data['items']], ['pr'])
+        self.client.fail.clear()
+        self.client.associations.clear()
+        self.assertEqual(len(self.scan()[0]['items']), 2)
+
+    def test_paused_pr_is_not_queried_again_during_contribution_discovery(self):
+        with app.db_conn() as con:
+            app.pr_readiness.mark_unavailable(con, PROFILE['login'], ['gh:example/shared#1'],
+                                              DATE, DATE)
+        self.scan()
+        self.assertFalse(any(route.endswith('/pulls/1') for route, _ in self.client.calls))
+
     def test_notes_and_follow_preserved_across_sync_and_account_isolation(self):
         data,_=self.scan();item=data['items'][0]
         with app.db_conn() as con:

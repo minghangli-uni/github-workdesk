@@ -177,6 +177,10 @@ class Scanner:
         self.commits = {}
         self.cache = {}
         self.retry_at = None
+        with db_conn() as con:
+            self.paused = {row[0].lower() for row in con.execute(
+                'SELECT task_id FROM pr_readiness WHERE username=? AND missing_since IS NOT NULL',
+                (self.username,))}
 
     def get(self, route, params=None):
         key = (route, json.dumps(params, sort_keys=True))
@@ -222,13 +226,20 @@ class Scanner:
         return found
 
     def candidate(self, repo, number):
-        if not REPO.fullmatch(repo):
+        if not REPO.fullmatch(repo) or f'gh:{repo.lower()}#{number}' in self.paused:
             return
         self.repos.add(repo.lower())
         self.candidates[f'pr:{repo.lower()}#{int(number)}'] = (repo.lower(), int(number))
 
     def save(self, item):
         with self.db_conn() as con:
+            if item['kind'] == 'commit' and not item['details_complete']:
+                # A skipped association or PR lookup cannot disprove a saved link.
+                old = con.execute('SELECT data FROM contributions WHERE username=? AND id=?',
+                                  (self.username, item['id'])).fetchone()
+                if old:
+                    previous = json.loads(old[0]).get('linked_prs', [])
+                    item['linked_prs'] = list(dict.fromkeys(item['linked_prs'] + previous))
             con.execute('''INSERT INTO contributions(username,id,repo,kind,data) VALUES (?,?,?,?,?)
                 ON CONFLICT(username,id) DO UPDATE SET repo=excluded.repo,kind=excluded.kind,data=excluded.data''',
                 (self.username, item['id'], item['repo'], item['kind'], json.dumps(item)))
@@ -437,10 +448,11 @@ class Scanner:
         # Preserve discovered commits even when enrichment fails or a request budget is reached.
         for (repo, sha), evidence in self.commits.items():
             linked = [pid for pid in associations.get((repo,sha),[]) if pid in inspected]
+            verified = (repo,sha) in associations and len(linked) == len(associations[(repo,sha)])
             item = {'id':f'commit:{repo}@{sha}', 'kind':'commit', 'repo':repo, 'title':evidence['title'],
-                    'url':evidence['url'], 'state':'committed', 'status':'Committed' if (repo,sha) in associations else 'Committed · PR link unverified',
+                    'url':evidence['url'], 'state':'committed', 'status':'Committed' if verified else 'Committed · PR link unverified',
                     'updated_at':evidence['activity_at'], 'last_contributed_at':evidence['date'],
-                    'roles':evidence['roles'], 'evidence':[evidence], 'linked_prs':linked, 'details_complete':(repo,sha) in associations}
+                    'roles':evidence['roles'], 'evidence':[evidence], 'linked_prs':linked, 'details_complete':verified}
             self.save(item)
         errors = list(dict.fromkeys(self.errors))
         warnings = list(dict.fromkeys(self.warnings))

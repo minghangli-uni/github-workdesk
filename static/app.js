@@ -264,7 +264,7 @@ async function startSync() {
       state.poll = null;
       if (syncCoolingDown(sync.retry_at)) toast('Sync paused until ' + formatTime(sync.retry_at) + '.');
       else if (sync.error) toast(sync.error, true);
-      else toast(sync.warnings?.length ? 'GitHub sync complete · limited contribution coverage' : 'GitHub sync complete');
+      else toast(sync.warnings?.length ? 'GitHub synced · ' + diagnosticSummary([], sync.warnings) : 'GitHub sync complete');
     }, 2500);
   } catch (error) {
     toast(error.message, true);

@@ -96,6 +96,7 @@ function dailyWorkReport(data, range, saved, now = new Date()) {
       record('work', task, page, task.closed_at, 'Issue closed');
     }
     if (!isPR || task.github_state !== 'open' || !(task.role_author || task.role_review)) continue;
+    if (data.pr_readiness?.[task.id]?.missing_since) continue;
     if (weekly && byRangeEnd(task.created_at)) {
       const upstream = weeklyBlockers(page.repo, data.pr_dependencies?.[task.id]);
       if (upstream.length) blockers.push({id:'blocker:' + page.key, ...page, title:task.title, status:'doing', upstream});

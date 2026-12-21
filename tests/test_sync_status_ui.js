@@ -14,10 +14,21 @@ const warning='Open-PR scans limited to 30 repositories.';
 test('coverage notes use an informational connected state without a retry or error headline',()=>{
   const run={id:1,status:'limited',errors:[],warnings:[warning]};
   const view=syncPresentation(run), html=syncBannerHTML(run);
-  assert.equal(view.title,'Synced with limited contribution coverage');
+  assert.equal(view.title,'GitHub synced');
+  assert.ok(html.includes('<summary>GitHub synced · 1 coverage note</summary>'));
+  assert.ok(!html.includes('data-run-id="1" open'));
   assert.equal(view.tone,'info');assert.equal(view.signal,'online');
   assert.ok(html.includes('Contribution coverage notes (1)'));
   assert.ok(!html.includes('Requests to retry'));
+  assert.ok(!html.includes('data-sync-retry'));
+});
+test('an unavailable saved PR stays in the compact report outside contribution limits',()=>{
+  const note='Saved PR example/work#1 is unavailable on GitHub (HTTP 404).';
+  const html=syncBannerHTML({id:2,status:'limited',errors:[],warnings:[note,warning]});
+  assert.ok(html.includes('GitHub synced · 2 coverage notes'));
+  assert.ok(html.includes('PR coverage notes (1)'));
+  assert.ok(html.includes('Contribution coverage notes (1)'));
+  assert.ok(html.includes(note));
   assert.ok(!html.includes('data-sync-retry'));
 });
 test('mixed outcomes show every failure and coverage note in separate groups',()=>{

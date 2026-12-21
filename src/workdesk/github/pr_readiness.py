@@ -1,6 +1,8 @@
 """Read-only snapshots of GitHub's PR checks, review threads and merge state."""
 import json
 import re
+import time
+from urllib.error import URLError
 from . import rate_limit as github_rate
 
 
@@ -19,6 +21,19 @@ def init_db(con):
         checked_at TEXT, attempted_at TEXT NOT NULL, unavailable INTEGER NOT NULL,
         PRIMARY KEY (username, task_id)
     )''')
+    columns = {row[1] for row in con.execute('PRAGMA table_info(pr_readiness)')}
+    if 'missing_since' not in columns:
+        con.execute('ALTER TABLE pr_readiness ADD COLUMN missing_since TEXT')
+        if 'recheck_at' in columns:
+            con.execute('UPDATE pr_readiness SET missing_since=attempted_at WHERE recheck_at IS NOT NULL')
+
+
+def mark_unavailable(con, username, task_ids, attempted_at, missing_since=None):
+    """Keep last verified checks and their timestamp separate from failed attempts."""
+    con.executemany('''INSERT INTO pr_readiness(username,task_id,attempted_at,unavailable,missing_since)
+                       VALUES(?,?,?,1,?) ON CONFLICT(username,task_id) DO UPDATE SET
+                       attempted_at=excluded.attempted_at, unavailable=1, missing_since=excluded.missing_since''',
+                    ((username.lower(), task_id, attempted_at, missing_since) for task_id in task_ids))
 
 
 def query(batch):
@@ -131,8 +146,27 @@ def snapshot(con, tasks, username):
     for row in con.execute('SELECT * FROM pr_readiness WHERE username=?', (username.lower(),)):
         if row['task_id'] in active:
             result[row['task_id']] = {'checked_at': row['checked_at'], 'unavailable': bool(row['unavailable']),
+                                      'missing_since': row['missing_since'],
                                       'data': json.loads(row['data']) if row['data'] else None}
     return result
+
+
+def fetch_batch(client, batch):
+    document = query(batch)
+    try:
+        return client.graphql(document)
+    except github_rate.RateLimited:
+        raise
+    except (RuntimeError, OSError) as error:
+        cause = error.__cause__
+        transport = cause.reason if isinstance(cause, URLError) else cause
+        if (getattr(error, 'status', None) not in (502, 503, 504)
+                and not isinstance(error, (TimeoutError, ConnectionError))
+                and not isinstance(transport, (TimeoutError, ConnectionError))):
+            raise
+    # One retry for a transient read failure. The client checks the shared cooldown again.
+    time.sleep(1)
+    return client.graphql(document)
 
 
 def sync(db_conn, client, username, task_ids, utcnow):
@@ -153,22 +187,30 @@ def sync(db_conn, client, username, task_ids, utcnow):
     if len(items) > MAX_PRS:
         warnings.append(f'PR readiness: checks refreshed for {MAX_PRS} of {len(items)} tracked open PRs. Later syncs rotate coverage.')
     selected = items[:MAX_PRS]
-    failures = partial_count = 0
+    partial_count = 0
     for start in range(0, len(selected), BATCH_SIZE):
         batch = selected[start:start + BATCH_SIZE]
-        stop = False
         try:
-            response = client.graphql(query(batch))
+            response = fetch_batch(client, batch)
             data = response.get('data') or {}
             source_errors = response.get('errors') or []
             if source_errors and not data:
                 raise ValueError(source_errors[0].get('message') or 'GitHub returned a GraphQL error.')
         except github_rate.RateLimited:
             raise
-        except (ValueError, RuntimeError) as error:
-            errors.append(f'PR readiness: could not refresh a batch. {error}')
-            data, source_errors = {}, []
-            stop = True
+        except (ValueError, RuntimeError, OSError) as error:
+            remaining = selected[start:]
+            with db_conn() as con:
+                mark_unavailable(con, username, (item[0] for item in batch), utcnow())
+                # Unsent batches must retain their place ahead of the failed batch.
+                con.executemany('UPDATE pr_readiness SET unavailable=1 WHERE username=? AND task_id=?',
+                                ((username, item[0]) for item in remaining[len(batch):]))
+            first = batch[0][0].removeprefix('gh:')
+            affected_count = len(remaining)
+            label = 'PR' if affected_count == 1 else 'PRs'
+            errors.append(f'PR readiness: batch starting at {first} failed. '
+                          f'Checks unavailable for {affected_count} {label}. {error}')
+            break
         affected = {error['path'][0] for error in source_errors if error.get('path')}
         batch_partial = any(not error.get('path') for error in source_errors)
         checked_at = utcnow()
@@ -176,24 +218,20 @@ def sync(db_conn, client, username, task_ids, utcnow):
             for index, (task_id, *_location) in enumerate(batch):
                 alias = f'pr{index}'
                 pr = (data.get(alias) or {}).get('pullRequest')
-                details = None
-                if pr and pr.get('state'):
-                    partial = batch_partial or alias in affected
-                    partial_count += partial
-                    details = json.dumps(normalise(pr, partial))
-                else:
-                    failures += 1
+                if not pr or not pr.get('state'):
+                    reason = next((err.get('type') for err in source_errors
+                                   if (err.get('path') or [None])[0] == alias and err.get('type')), 'no PR data')
+                    errors.append(f'PR readiness: {task_id.removeprefix("gh:")} could not be refreshed ({reason}).')
+                    mark_unavailable(con, username, [task_id], checked_at)
+                    continue
+                partial = batch_partial or alias in affected
+                partial_count += partial
+                details = json.dumps(normalise(pr, partial))
                 con.execute('''INSERT INTO pr_readiness(username,task_id,data,checked_at,attempted_at,unavailable)
-                               VALUES(?,?,?,?,?,?) ON CONFLICT(username,task_id) DO UPDATE SET
-                               data=COALESCE(excluded.data,pr_readiness.data),
-                               checked_at=COALESCE(excluded.checked_at,pr_readiness.checked_at),
-                               attempted_at=excluded.attempted_at, unavailable=excluded.unavailable''',
-                            (username, task_id, details, checked_at if details else None, checked_at, int(details is None)))
-        if stop:
-            failures += len(selected) - start - len(batch)
-            break
-    if failures:
-        errors.append(f'PR readiness: {failures} open PRs could not be refreshed. Previous results were kept.')
+                               VALUES(?,?,?,?,?,0) ON CONFLICT(username,task_id) DO UPDATE SET
+                               data=excluded.data, checked_at=excluded.checked_at, attempted_at=excluded.attempted_at,
+                               unavailable=0, missing_since=NULL''',
+                            (username, task_id, details, checked_at, checked_at))
     if partial_count:
         warnings.append(f'PR readiness: GitHub limited some details for {partial_count} PRs.')
     return errors, warnings

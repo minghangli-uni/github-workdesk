@@ -87,7 +87,7 @@ class TestWorkdesk(unittest.TestCase):
             con.execute('INSERT INTO settings(key,value) VALUES (?,?)', ('last_synced_user', json.dumps('sample-user')))
         candidates = [{'id':'gh:example/demo#1','repo':'example/demo','role_author':True},
                       {'id':'gh:example/demo#2','repo':'example/demo','role_author':False}]
-        self.assertEqual(app.sync_daily_review_requests(Client(), 'sample-user', candidates), [])
+        self.assertEqual(app.sync_daily_review_requests(Client(), 'sample-user', candidates), ([], []))
         requests = app.daily_work_snapshot('2026-12-02', '2026-12-02')['review_requests']
         self.assertEqual(requests['gh:example/demo#1'], [
             {'name':'first-reviewer','timestamp':'2026-11-01T03:00:00Z'},
