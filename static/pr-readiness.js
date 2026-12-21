@@ -17,6 +17,10 @@ function githubPRNextAction(task, snapshot) {
   const stale = !!data && (snapshot.unavailable || task.last_seen_at > snapshot.checked_at);
   const action = (kind, label, reasons = []) => ({kind, label, reasons, stale});
   if (task.kind !== 'pr' || task.github_state !== 'open') return action('closed', '—');
+  if (snapshot?.recheck_at) return action('unknown', 'PR unavailable', [
+    'GitHub could not find this PR with your current access. Local work is preserved.',
+    'Workdesk will check again if it returns in search or on the first sync after ' + formatTime(snapshot.recheck_at) + '.',
+  ]);
   if (!stale && data?.state && data.state !== 'OPEN') return action('closed', data.state === 'MERGED' ? 'Merged' : 'Closed');
   const draft = !stale && typeof data?.draft === 'boolean' ? data.draft : task.is_draft;
   if (draft) {
@@ -76,7 +80,7 @@ function prDependencyAction(dependencies) {
 function prNextAction(task, snapshot, dependencies = []) {
   const current = githubPRNextAction(task, snapshot);
   const dependency = prDependencyAction(dependencies);
-  if (!dependency || current.kind === 'closed') return current;
+  if (!dependency || current.kind === 'closed' || snapshot?.recheck_at) return current;
   const reasons = [...dependency.reasons, ...current.reasons];
   if (current.kind === 'draft' || (task.role_review && !task.role_author)) {
     return {...current, reasons, dependencyLabel:dependency.label};

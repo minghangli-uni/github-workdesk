@@ -248,12 +248,13 @@ class GitHubAPIError(RuntimeError):
 
 
 class GitHubClient:
-    def __init__(self, token, *, timeout=35, text_matches=False):
+    def __init__(self, token, *, timeout=35, text_matches=False, pace_search=False):
         self.token = token
         self.timeout = timeout
         self.accept = 'application/vnd.github.text-match+json' if text_matches else 'application/vnd.github+json'
         self.cooldown = github_rate.Cooldown(db_conn) if token else None
         self._detail_cache = {}
+        self.search_pacer = github_rate.SearchPacer() if pace_search else None
 
     def get(self, route, params=None):
         key = (route, urlencode(sorted(params.items())) if params else '')
@@ -274,6 +275,9 @@ class GitHubClient:
         return data
 
     def _request(self, url, body=None):
+        pace = self.search_pacer if url.startswith('https://api.github.com/search/') else None
+        if pace:
+            pace.wait()
         if self.cooldown:
             self.cooldown.check()
         req = Request(url, data=body, headers={
@@ -285,6 +289,8 @@ class GitHubClient:
         })
         try:
             with urlopen(req, timeout=self.timeout) as response:
+                if pace:
+                    pace.update(response.headers)
                 data = json.load(response)
                 if self.cooldown and body is not None and isinstance(data, dict) and any(
                     error.get('type') == 'RATE_LIMITED' or 'secondary rate limit' in str(error.get('message', '')).lower()
@@ -528,6 +534,78 @@ def summary_counts(con):
     }
 
 
+def reconcile_missing_prs(client, username, tasks, current_ids, counts, errors, warnings):
+    """Verify saved author PRs absent from a complete open search before running enrichment."""
+    active, missing = [], []
+    for task in tasks:
+        if task['role_author'] and task['id'] not in current_ids:
+            missing.append(task)
+        else:
+            active.append(task)
+    if not missing:
+        return tasks
+    now = utcnow()
+    retry = (to_dt(now) + timedelta(days=7)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    # Bound direct lookups even if a large organization becomes inaccessible at once.
+    budget = 8
+    deferred = 0
+    for task in sorted(missing, key=lambda task: task['attempted_at'] or ''):
+        task_id = task['id']
+        label = task_id.removeprefix('gh:')
+        recheck = task['recheck_at']
+        if recheck and recheck > now:
+            warnings.append(f'Saved PR {label} was unavailable on GitHub. Next direct check after {recheck} unless it returns in search.')
+            continue
+        if not budget:
+            deferred += 1
+            continue
+        match = pr_readiness.PR_ID.fullmatch(task_id)
+        if not match or not contributions.REPO.fullmatch(task['repo']) or task['repo'] != f'{match[1]}/{match[2]}':
+            errors.append(f'Invalid saved PR reference: {label}.')
+            continue
+        budget -= 1
+        try:
+            detail = client.get(f'/repos/{task["repo"]}/pulls/{match[3]}')
+            if (not isinstance(detail, dict) or detail.get('state') not in ('open', 'closed')
+                    or detail.get('number') != int(match[3])
+                    or (detail.get('user') or {}).get('login', '').lower() != username.lower()):
+                raise ValueError('Unexpected PR response.')
+        except github_rate.RateLimited:
+            raise
+        except (RuntimeError, ValueError, OSError) as error:
+            unavailable = isinstance(error, GitHubAPIError) and error.status in (404, 410)
+            with db_conn() as con:
+                pr_readiness.mark_unavailable(con, username, [task_id], now, retry if unavailable else None)
+            if unavailable:
+                warnings.append(f'Saved PR {label} is unavailable on GitHub (HTTP {error.status}). '
+                                f'Local work kept. Next direct check after {retry} unless it returns in search.')
+            else:
+                errors.append(f'Could not verify saved PR {label}: {error}')
+            continue
+        if recheck:
+            with db_conn() as con:
+                con.execute('UPDATE pr_readiness SET recheck_at=NULL WHERE username=? AND task_id=?',
+                            (username.lower(), task_id))
+        if detail['state'] == 'open':
+            task['is_draft'] = detail.get('draft', task['is_draft'])
+            active.append(task)
+            continue
+        # A missing search result alone never closes a saved task.
+        state = 'merged' if detail.get('merged_at') or detail.get('merged') else 'closed'
+        if state == 'closed' and detail.get('merged') is not False:
+            state = 'closed_unknown'
+        with db_conn() as con:
+            con.execute('''UPDATE tasks SET github_state=?, closed_at=?, updated_at=COALESCE(?,updated_at),
+                           last_seen_at=? WHERE id=?''', (state, detail.get('merged_at') or detail.get('closed_at'),
+                                                        detail.get('updated_at'), now, task_id))
+            event(con, task_id, 'status_changed', f'GitHub status: open → {state}')
+        counts['updated'] += 1
+    if deferred:
+        label = 'PR' if deferred == 1 else 'PRs'
+        warnings.append(f'Direct checks for {deferred} saved {label} deferred to a later sync.')
+    return active
+
+
 def sync_github(client=None):
     """Reconcile GitHub without ever deleting user notes, priorities or historical records."""
     if not SYNC_LOCK.acquire(blocking=False):
@@ -553,7 +631,7 @@ def sync_github(client=None):
             cur = con.execute('INSERT INTO sync_runs(started_at,status) VALUES (?,?)', (started, 'running'))
             run_id = cur.lastrowid
         since = (date.today() - timedelta(days=int(opts['lookback_days']))).isoformat()
-        client = client or GitHubClient(github_token())
+        client = client or GitHubClient(github_token(), pace_search=True)
         profile = client.get('/user')
         actual_user = str(profile.get('login', '')).strip()
         if not re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?', actual_user):
@@ -564,8 +642,9 @@ def sync_github(client=None):
             raise ValueError('Invalid GitHub username')
         if actual_user.lower() != username.lower():
             raise RuntimeError(f'Authenticated as {actual_user!r}, but Workdesk is configured for {username!r}. Change settings or gh account.')
+        open_author_query = f'is:pr author:{username} is:open'
         searches = [
-            ('author', f'is:pr author:{username} is:open'),
+            ('author', open_author_query),
             ('review', f'is:pr review-requested:{username} is:open'),
             ('assigned', f'is:issue assignee:{username} is:open'),
             ('author', f'is:issue author:{username} is:open'),
@@ -574,6 +653,8 @@ def sync_github(client=None):
         ]
         counts = {'new': 0, 'updated': 0}
         errors = []
+        author_complete = False
+        seen_pr_ids = set()
         review_ids = set()
         assigned_ids = set()
         review_complete = assigned_complete = False
@@ -587,10 +668,14 @@ def sync_github(client=None):
                         outcome = merge_gh_task(con, item, role, now)
                         if outcome in counts:
                             counts[outcome] += 1
+                        if item['kind'] == 'pr':
+                            seen_pr_ids.add(item['id'])
                         if role == 'review':
                             review_ids.add(item['id'])
                         if role == 'assigned':
                             assigned_ids.add(item['id'])
+                if query == open_author_query:
+                    author_complete = complete
                 if role == 'review':
                     review_complete = complete
                 if role == 'assigned':
@@ -606,13 +691,25 @@ def sync_github(client=None):
         if not retry_at:
             try:
                 with db_conn() as con:
+                    # A search hit restores access even outside the readiness batch.
+                    paused = con.execute('SELECT task_id FROM pr_readiness WHERE username=? AND recheck_at IS NOT NULL',
+                                         (username.lower(),)).fetchall()
+                    con.executemany('UPDATE pr_readiness SET recheck_at=NULL WHERE username=? AND task_id=?',
+                                    ((username.lower(), row[0]) for row in paused if row[0] in seen_pr_ids))
                     open_prs = [dict(row) for row in con.execute(
-                        """SELECT id,repo,role_author,role_review,is_draft FROM tasks
-                           WHERE source='github' AND kind='pr' AND github_state='open'
-                           AND (role_author=1 OR role_review=1) ORDER BY updated_at DESC"""
+                        """SELECT t.id,t.repo,t.role_author,t.role_review,t.is_draft,r.attempted_at,r.recheck_at
+                           FROM tasks t LEFT JOIN pr_readiness r ON r.task_id=t.id AND r.username=?
+                           WHERE t.source='github' AND t.kind='pr' AND t.github_state='open'
+                           AND (t.role_author=1 OR t.role_review=1) ORDER BY t.updated_at DESC""", (username.lower(),)
                     ) if row['role_author'] or row['id'] in review_ids or not review_complete]
-                warnings.extend(sync_daily_review_requests(client, username, [
-                    pr for pr in open_prs if not pr['is_draft'] and (pr['role_author'] or pr['id'] in review_ids)]))
+                if author_complete:
+                    open_prs = reconcile_missing_prs(client, username, open_prs, seen_pr_ids, counts, errors, warnings)
+                else:
+                    open_prs = [pr for pr in open_prs if not pr['recheck_at'] or pr['recheck_at'] <= now]
+                daily_errors, daily_warnings = sync_daily_review_requests(client, username, [
+                    pr for pr in open_prs if not pr['is_draft'] and (pr['role_author'] or pr['id'] in review_ids)])
+                errors.extend(daily_errors)
+                warnings.extend(daily_warnings)
                 SYNC_STATE['message'] = 'Checking PR tests, reviews and merge readiness'
                 pr_errors, pr_warnings = pr_readiness.sync(db_conn, client, username, (pr['id'] for pr in open_prs), utcnow)
                 errors.extend(pr_errors)
@@ -950,7 +1047,9 @@ def github_pages(client, route):
 
 
 def sync_daily_review_requests(client, username, tasks):
+    errors = []
     teams = None
+    teams_unavailable = False
     saved = []
     unavailable = 0
     for task in tasks:
@@ -965,34 +1064,32 @@ def sync_daily_review_requests(client, username, tasks):
                          and (task['role_author'] or user['login'].lower() == username.lower())}
             requested_teams = [team for team in pr.get('requested_teams', []) if team.get('slug')]
             if requested_teams and not task['role_author']:
+                if teams_unavailable:
+                    continue
                 if teams is None:
-                    teams = set()
                     try:
                         teams = {review_request_identity(None, team) for team in github_pages(client, '/user/teams')}
                     except github_rate.RateLimited:
                         raise
-                    except (ValueError, RuntimeError):
-                        unavailable += 1
+                    except (ValueError, RuntimeError, OSError) as error:
+                        errors.append(f'Daily Work: could not verify team membership. {error}')
+                        teams_unavailable = True
+                        continue
                 requested_teams = [team for team in requested_teams if review_request_identity(None, team) in teams]
             for team in requested_teams:
                 reviewers[review_request_identity(None, team)] = repo.split('/')[0] + '/' + team['slug']
             requests = {}
             if reviewers:
-                try:
-                    for event in github_pages(client, f'/repos/{repo}/issues/{number}/events'):
-                        if event.get('event') not in ('review_requested', 'review_request_removed'):
-                            continue
-                        target = review_request_identity(event.get('requested_reviewer'), event.get('requested_team'))
-                        timestamp = event.get('created_at')
-                        if target in reviewers and timestamp and (
-                            target not in requests or timestamp >= requests[target]['timestamp']
-                        ):
-                            requests[target] = {'timestamp': timestamp, 'active': event['event'] == 'review_requested'}
-                except github_rate.RateLimited:
-                    raise
-                except (ValueError, RuntimeError):
-                    # An incomplete timeline may omit a later removal or re-request.
-                    requests = {}
+                # Discard incomplete timelines and keep the last saved request dates.
+                for event in github_pages(client, f'/repos/{repo}/issues/{number}/events'):
+                    if event.get('event') not in ('review_requested', 'review_request_removed'):
+                        continue
+                    target = review_request_identity(event.get('requested_reviewer'), event.get('requested_team'))
+                    timestamp = event.get('created_at')
+                    if target in reviewers and timestamp and (
+                        target not in requests or timestamp >= requests[target]['timestamp']
+                    ):
+                        requests[target] = {'timestamp': timestamp, 'active': event['event'] == 'review_requested'}
             active = []
             for target, name in reviewers.items():
                 event = requests.get(target)
@@ -1003,8 +1100,8 @@ def sync_daily_review_requests(client, username, tasks):
             saved.append((username.lower(), task['id'], json.dumps(active)))
         except github_rate.RateLimited:
             raise
-        except (ValueError, RuntimeError):
-            unavailable += 1
+        except (ValueError, RuntimeError, OSError) as error:
+            errors.append(f'Daily Work: could not verify review requests for {repo}#{number}. {error}')
     if saved:
         with db_conn() as con:
             con.executemany(
@@ -1012,7 +1109,8 @@ def sync_daily_review_requests(client, username, tasks):
                    ON CONFLICT(username,task_id) DO UPDATE SET requests=excluded.requests""",
                 saved,
             )
-    return ['Some Daily Work review request dates could not be verified.'] if unavailable else []
+    warnings = ['Some Daily Work review request dates could not be verified.'] if unavailable else []
+    return errors, warnings
 
 
 def daily_work_snapshot(start, end):

@@ -3,9 +3,10 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from src.workdesk.github import pr_readiness
+from src.workdesk.github import rate_limit
 
 
 def commit(sha, checks, state='SUCCESS'):
@@ -19,6 +20,16 @@ def check(name, conclusion, required=True):
 
 
 class TestPRReadiness(unittest.TestCase):
+    @patch.object(pr_readiness.time, 'sleep')
+    def test_one_transient_retry_but_no_retry_during_cooldown(self, sleep):
+        client = Mock()
+        client.graphql.side_effect = [TimeoutError(), {'data':{}}, rate_limit.RateLimited('later')]
+        self.assertEqual(pr_readiness.fetch_batch(client, []), {'data':{}})
+        with self.assertRaises(rate_limit.RateLimited):
+            pr_readiness.fetch_batch(client, [])
+        sleep.assert_called_once()
+        self.assertEqual(client.graphql.call_count, 3)
+
     def test_test_merge_commit_and_verified_requirements(self):
         pr = {
             'state': 'OPEN', 'headRefOid': 'head', 'mergeStateStatus': 'BLOCKED',
@@ -47,6 +58,19 @@ class TestPRReadiness(unittest.TestCase):
         result = pr_readiness.normalise(pr, False)
         self.assertEqual(result['checks']['status'], 'unknown')
         self.assertEqual(result['checks']['items'], [])
+
+    def test_upgrade_keeps_previous_checks_when_a_pr_is_unavailable(self):
+        with closing(sqlite3.connect(':memory:')) as con:
+            con.row_factory = sqlite3.Row
+            con.execute('''CREATE TABLE pr_readiness(username TEXT, task_id TEXT, data TEXT, checked_at TEXT,
+                           attempted_at TEXT, unavailable INTEGER, PRIMARY KEY(username,task_id))''')
+            con.execute("""INSERT INTO pr_readiness VALUES ('user','gh:example/project#1','{}','old','old',0)""")
+            pr_readiness.init_db(con)
+            pr_readiness.init_db(con)
+            task = {'id':'gh:example/project#1', 'kind':'pr', 'github_state':'open'}
+            pr_readiness.mark_unavailable(con, 'user', [task['id']], 'now', 'later')
+            saved = pr_readiness.snapshot(con, [task], 'user')[task['id']]
+            self.assertEqual(saved, {'data':{}, 'checked_at':'old', 'recheck_at':'later', 'unavailable':True})
 
     def test_failed_sync_preserves_the_previous_result_as_unavailable(self):
         with tempfile.TemporaryDirectory() as folder:

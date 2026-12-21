@@ -91,6 +91,101 @@ class TestSyncOutcomes(unittest.TestCase):
     def scan(self):
         return c.Scanner(app.db_conn,self.client,PROFILE,self.settings,'2026-01-01').run()
 
+    def saved_pr(self, number=24):
+        raw = {'number':number, 'title':'Tracked PR', 'state':'open', 'draft':False, 'pull_request':{},
+               'html_url':f'https://github.com/example/project/pull/{number}'}
+        task = app.normalize_gh(raw, 'author')
+        with app.db_conn() as con:
+            app.merge_gh_task(con, task, 'author', app.utcnow())
+        app.update_task(task['id'], {'notes':'Keep me', 'priority':1})
+        return raw, task['id']
+
+    @patch.object(c, 'sync', return_value={'errors':[], 'warnings':[]})
+    def test_missing_pr_is_verified_once_and_recovers_immediately_when_search_finds_it(self, _scan):
+        raw, task_id = self.saved_pr()
+        client = Mock()
+        client.get.side_effect = [PROFILE, app.GitHubAPIError(404, 'Not Found'), PROFILE]
+        client.search.return_value = ([], True)
+        first = app.sync_github(client)
+        self.assertEqual(first['status'], 'limited')
+        self.assertEqual(len(first['warnings']), 1)
+        self.assertIn('example/project#24', first['warnings'][0])
+        self.assertIn('404', first['warnings'][0])
+        self.assertEqual(app.sync_github(client)['errors'], [])
+        self.assertEqual(client.get.call_count, 3)
+        client.graphql.assert_not_called()
+        snapshot = app.dashboard({})
+        self.assertTrue(snapshot['pr_readiness'][task_id]['recheck_at'])
+        task = snapshot['tasks'][0]
+        self.assertEqual((task['github_state'], task['priority'], task['notes']), ('open', 1, 'Keep me'))
+        client.search.side_effect = lambda q: ([raw] if q == 'is:pr author:sample-user is:open' else [], True)
+        client.get.side_effect = [PROFILE, {'requested_reviewers':[]}]
+        client.graphql.return_value = {'data':{'pr0':{'pullRequest':{'state':'OPEN'}}}}
+        self.assertEqual(app.sync_github(client)['status'], 'success')
+        current = app.dashboard({})['pr_readiness'][task_id]
+        self.assertFalse(current['unavailable'])
+        self.assertIsNone(current['recheck_at'])
+
+    @patch.object(c, 'sync', return_value={'errors':[], 'warnings':[]})
+    def test_missing_pr_recheck_requires_direct_confirmation_before_marking_merged(self, _scan):
+        _, task_id = self.saved_pr()
+        client = Mock()
+        client.search.return_value = ([], True)
+        detail = {'number':24, 'user':PROFILE, 'state':'closed', 'merged_at':'2026-01-03T10:00:00Z'}
+        client.get.side_effect = [PROFILE, app.GitHubAPIError(410, 'Gone'), PROFILE, detail]
+        self.assertEqual(app.sync_github(client)['status'], 'limited')
+        with app.db_conn() as con:
+            con.execute("UPDATE pr_readiness SET recheck_at='2000-01-01T00:00:00Z' WHERE task_id=?", (task_id,))
+        self.assertEqual(app.sync_github(client)['changed'], 1)
+        task = app.dashboard({})['tasks'][0]
+        self.assertEqual((task['github_state'], task['notes']), ('merged', 'Keep me'))
+
+    @patch.object(c, 'sync', return_value={'errors':[], 'warnings':[]})
+    def test_missing_pr_does_not_mask_failures_or_trust_an_incomplete_search(self, _scan):
+        _, task_id = self.saved_pr()
+        client = Mock()
+        client.search.return_value = ([], True)
+        client.get.side_effect = [PROFILE, app.GitHubAPIError(403, 'Forbidden')]
+        result = app.sync_github(client)
+        self.assertEqual(result['status'], 'partial')
+        self.assertIn('Forbidden', result['errors'][0])
+        self.assertIsNone(app.dashboard({})['pr_readiness'][task_id]['recheck_at'])
+        client.search.side_effect = lambda q: ([], q != 'is:pr author:sample-user is:open')
+        client.get.side_effect = [PROFILE, app.GitHubAPIError(404, 'Not Found')]
+        client.graphql.return_value = {'data':{'pr0':None}, 'errors':[{'path':['pr0'], 'type':'NOT_FOUND'}]}
+        result = app.sync_github(client)
+        self.assertEqual(result['status'], 'partial')
+        self.assertTrue(any('example/project#24' in e and 'NOT_FOUND' in e for e in result['errors']))
+        self.assertIsNone(app.dashboard({})['pr_readiness'][task_id]['recheck_at'])
+
+    def test_failed_review_timeline_keeps_previous_dates(self):
+        _, task_id = self.saved_pr()
+        previous = json.dumps([{'name':'reviewer', 'timestamp':'2026-01-03T01:02:03Z'}])
+        with app.db_conn() as con:
+            con.execute('INSERT INTO daily_review_requests VALUES (?,?,?)', (PROFILE['login'], task_id, previous))
+        client = Mock()
+        client.get.side_effect = [{'requested_reviewers':[{'id':1, 'login':'reviewer'}]}, TimeoutError('Timeout')]
+        errors, _ = app.sync_daily_review_requests(client, PROFILE['login'], app.dashboard({})['tasks'])
+        self.assertIn('example/project#24', errors[0])
+        with app.db_conn() as con:
+            self.assertEqual(con.execute('SELECT requests FROM daily_review_requests').fetchone()[0], previous)
+
+    @patch.object(c, 'sync', return_value={'errors':[], 'warnings':[]})
+    def test_many_missing_prs_are_checked_in_bounded_rotating_groups(self, _scan):
+        for number in range(1, 11):
+            self.saved_pr(number)
+        client = Mock()
+        client.search.return_value = ([], True)
+        missing = app.GitHubAPIError(404, 'Not Found')
+        client.get.side_effect = [PROFILE] + [missing] * 8 + [PROFILE] + [missing] * 2
+        first = app.sync_github(client)
+        self.assertEqual(client.get.call_count, 9)
+        self.assertTrue(any('2 saved PRs deferred' in note for note in first['warnings']))
+        self.assertEqual(app.sync_github(client)['status'], 'limited')
+        self.assertEqual(client.get.call_count, 12)
+        self.assertEqual(len(app.dashboard({})['pr_readiness']), 10)
+        client.graphql.assert_not_called()
+
     def test_missing_optional_email_access_is_a_note_but_timeout_is_a_failure(self):
         get=self.client.get
         def missing(route,params=None):
@@ -172,6 +267,25 @@ class TestSyncOutcomes(unittest.TestCase):
             self.assertEqual(client.search(query), ([], True))
             self.assertEqual(scanner.search('issues', query), [])
         request.assert_called_once()
+
+    def test_search_pacing_respects_remaining_budget_and_skips_cached_requests(self):
+        client = app.GitHubClient('fixture-token', pace_search=True)
+        first = io.BytesIO(b'{"total_count":0}')
+        first.headers = {'X-RateLimit-Remaining':'5', 'X-RateLimit-Reset':'109'}
+        second = io.BytesIO(b'{"items":[]}')
+        second.headers = {'X-RateLimit-Remaining':'0', 'X-RateLimit-Reset':'109'}
+        with patch.object(app, 'urlopen', side_effect=[first, second, io.BytesIO(b'{}')]), \
+                patch.object(github_rate.time, 'time', return_value=100), \
+                patch.object(github_rate.time, 'monotonic', return_value=50), \
+                patch.object(github_rate.time, 'sleep') as sleep:
+            client.search('is:pr author:sample-user')
+            client.search('is:pr author:sample-user')
+            sleep.assert_not_called()
+            client.get('/search/commits', {'q':'author:sample-user'})
+            client.get('/user')
+            sleep.assert_called_once_with(2)
+            client.search_pacer.wait()
+            sleep.assert_called_with(10)
 
     def test_request_budget_is_a_note_and_stops_api_requests(self):
         with patch.object(c,'MAX_REQUESTS',0):report=self.scan()

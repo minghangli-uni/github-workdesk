@@ -50,6 +50,8 @@ test('next action distinguishes user work, reviewers, CI and GitHub merge state'
   assert.equal(action({merge_state:'DIRTY'}, {...task, role_author:false, role_review:true}), 'mine');
   assert.equal(context.prNextAction(task, {data, unavailable:true}).kind, 'unknown');
   assert.equal(context.prNextAction(task, {data:null, unavailable:true}).label, 'Status unavailable');
+  const paused = {data, unavailable:true, recheck_at:'2026-12-09T00:00:00Z'};
+  assert.equal(context.prNextAction(task, paused, [{state:'OPEN'}]).label, 'PR unavailable');
 });
 
 test('an upstream PR must merge before the downstream is shown as ready', () => {

@@ -24,6 +24,29 @@ def active(con):
     return deadline(row[0]) if row else None
 
 
+class SearchPacer:
+    """Spread one sync's search pages over the remaining GitHub search window."""
+
+    def __init__(self):
+        self.next_search = 0
+
+    def wait(self):
+        delay = self.next_search - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+
+    def update(self, headers):
+        delay = 1.0
+        try:
+            remaining = int(headers.get('X-RateLimit-Remaining', ''))
+            window = int(headers.get('X-RateLimit-Reset', '')) + 1 - time.time()
+            if 0 < window <= 65 and remaining >= 0:
+                delay = max(delay, window / max(1, remaining))
+        except (ValueError, TypeError):
+            pass
+        self.next_search = time.monotonic() + delay
+
+
 def is_rate_limit(status, headers, message):
     return status == 429 or (status == 403 and (
         headers.get('Retry-After') is not None or headers.get('X-RateLimit-Remaining') == '0'
