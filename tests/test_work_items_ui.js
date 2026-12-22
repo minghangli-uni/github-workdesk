@@ -35,6 +35,37 @@ function harness(tasks = [], items = [], settings = {}) {
   return {context, el, timers};
 }
 
+test('phone dashboard and inbox load even when the local AI and Zulip scripts are missing', async () => {
+  const {context, el} = harness([task('1')]);
+  context.input.phone_access = {remote:true};
+  const dashboard = context.input;
+  const inbox = {username:'owner', enabled:true, items:[], unread:4};
+  context.request = async path => path === '/api/dashboard' ? dashboard : inbox;
+  context.restoreAppearance = async () => {};
+  context.resetNotificationInboxFilters = () => {};
+  let prs, unread;
+  context.render = () => { prs = context.counts().prs; };
+  context.renderNotifications = () => { unread = vm.runInContext('notificationData?.unread', context); };
+  await Promise.all([context.refresh(true), context.refreshNotifications()]);
+  assert.equal(prs, 1);
+  assert.equal(unread, 4);
+  assert.equal(el('banner').innerHTML, '');
+  assert.ok(el('workspace-loading').classList.contains('hidden'));
+});
+
+test('local dashboard binds desktop tools only once across refreshes', async () => {
+  const {context} = harness([task('1')]);
+  context.request = async () => context.input;
+  context.restoreAppearance = async () => {};
+  const calls = [];
+  context.bindAIAssistant = () => calls.push('ai');
+  context.bindZulip = () => calls.push('zulip');
+  context.renderAIDock = () => calls.push('dock');
+  await context.refresh(true);
+  await context.refresh(true);
+  assert.deepEqual(calls, ['ai','zulip','dock','dock']);
+});
+
 test('next action distinguishes user work, reviewers, CI and GitHub merge state', () => {
   const {context} = harness();
   const task = {kind:'pr', github_state:'open', role_author:true};

@@ -1,6 +1,5 @@
 import copy
 import http.client
-from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -31,7 +30,7 @@ class TestPhoneHTTP(unittest.TestCase):
         cls.access.verified = True
         handler = phone.gateway_handler(app.WorkdeskAPI, cls.access)
         handler.log_message = lambda *args: None
-        cls.server = ThreadingHTTPServer(('127.0.0.1', 0), handler)
+        cls.server = phone.PhoneServer(('127.0.0.1', 0), handler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
 
@@ -57,6 +56,13 @@ class TestPhoneHTTP(unittest.TestCase):
             return response.status, data, dict(response.getheaders())
         finally:
             conn.close()
+
+    def test_phone_listener_can_queue_a_full_page_of_parallel_asset_requests(self):
+        status, page, _ = self.request('GET', '/')
+        self.assertEqual(status, 200)
+        assets = page.count(b'src="/static/') + page.count(b'href="/static/')
+        self.assertGreater(assets, 5)
+        self.assertGreaterEqual(self.server.request_queue_size, assets)
 
     def test_owner_reads_dashboard_and_installs_home_screen_assets(self):
         status, data, headers = self.request('GET', '/api/dashboard')

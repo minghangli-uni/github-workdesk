@@ -22,6 +22,12 @@ HTTPS_PORT = 8443
 TARGET = f'http://127.0.0.1:{GATEWAY_PORT}'
 
 
+class PhoneServer(ThreadingHTTPServer):
+    # Serve can forward an entire page of parallel HTTP/2 requests as separate
+    # loopback connections. The default backlog of five drops some on macOS.
+    request_queue_size = 128
+
+
 def find_cli():
     candidates = [shutil.which('tailscale'), '/usr/local/bin/tailscale',
                   '/opt/homebrew/bin/tailscale',
@@ -240,7 +246,7 @@ class Access:
 
     def start_gateway(self):
         if not self.server:
-            server = ThreadingHTTPServer(('127.0.0.1', GATEWAY_PORT), gateway_handler(self.api, self))
+            server = PhoneServer(('127.0.0.1', GATEWAY_PORT), gateway_handler(self.api, self))
             self.server = server
             threading.Thread(target=server.serve_forever, daemon=True).start()
 
