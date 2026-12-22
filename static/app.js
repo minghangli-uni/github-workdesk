@@ -49,7 +49,30 @@ async function request(path,opts={}){const r=await fetch(path,{...opts,headers:{
 function toast(message,error=false){const node=document.createElement('div');node.className='toast'+(error?' error':'');node.textContent=message;$('toast-stack').appendChild(node);setTimeout(()=>node.remove(),4700)}
 function banner(html,tone='warning'){$('banner').innerHTML=html;$('banner').className='banner banner-'+tone}
 function clearBanner(){$('banner').classList.add('hidden')}
-async function refresh(silent=false){try{state.data=await request('/api/dashboard');await restoreAppearance(state.data);restoreViewFilters(state.data);indexWork(state.data);render();renderAIDock(state.data);if(!silent&&!state.data.sync.running)toast('Workspace refreshed');}catch(e){banner(`<strong>Cannot load your workspace.</strong> ${esc(e.message)}`)}}
+let localToolsReady = false;
+function setupLocalTools(data) {
+  if (data.hosted || data.phone_access?.remote || localToolsReady) return;
+  bindAIAssistant();
+  bindZulip();
+  localToolsReady = true;
+}
+
+async function refresh(silent=false) {
+  try {
+    state.data = await request('/api/dashboard');
+    await restoreAppearance(state.data);
+    restoreViewFilters(state.data);
+    indexWork(state.data);
+    setupLocalTools(state.data);
+    render();
+    if (localToolsReady) renderAIDock(state.data);
+    $('workspace-loading').classList.add('hidden');
+    if (!silent && !state.data.sync.running) toast('Workspace refreshed');
+  } catch (e) {
+    $('workspace-loading').classList.add('hidden');
+    banner(`<strong>Cannot load your workspace.</strong> ${esc(e.message)} <a href="">Reload the page</a>`);
+  }
+}
 
 function render(){if(!state.data)return;const data=state.data, c=counts();
   $('stat-reviews').textContent=c.reviews;$('stat-prs').textContent=c.prs;$('stat-issues').textContent=c.issues;$('stat-manual').textContent=c.manual;$('stat-completed').textContent=c.completed;
@@ -85,7 +108,8 @@ function render(){if(!state.data)return;const data=state.data, c=counts();
   else if(!last)banner('<strong>Welcome to your local workdesk.</strong> Sign in with <code>gh auth login</code> on your computer, then select “Sync GitHub” to import your PRs, review requests, and issues. You can add personal tasks immediately.');
   else if(!renderSyncNotice(last))clearBanner();
   $('banner').querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>switchView(b.dataset.go));
-  renderRepositories();renderTable();renderAttention();renderChart();renderHistory();renderSettings();renderNotifications();renderContributions();renderDailyWork();renderZulip(data);
+  renderRepositories();renderTable();renderAttention();renderChart();renderHistory();renderSettings();renderNotifications();renderContributions();renderDailyWork();
+  if (localToolsReady) renderZulip(data);
 }
 
 function renderRepositories(){const sel=$('repo-select'),current=state.filter.repo;const fixed=[['all','All repositories'],['focus','Focus organizations']];sel.innerHTML=fixed.map(([v,t])=>`<option value="${esc(v)}">${esc(t)}</option>`).join('')+state.data.repositories.map(v=>`<option value="${esc(v)}">${esc(v)}</option>`).join('');sel.value=current;if(sel.value!==current){state.filter.repo='all';sel.value='all'}}
@@ -530,10 +554,10 @@ function mergeZulipMentions(next, previous, inbox) {
 async function fetchNotificationSnapshot(){
   const focusVersion=notificationFocusVersion;
   try{
-    const [next, mentions] = await Promise.all([request('/api/notifications'), loadZulipMentions()]);
+    const [next, mentions] = await Promise.all([request('/api/notifications'), localToolsReady ? loadZulipMentions() : null]);
     if(focusVersion!==notificationFocusVersion)next.focus=notificationData.focus;
     const fresh=next.enabled&&notificationData&&next.username===notificationData.username?next.items.filter(n=>n.alert_seq>notificationData.latest):[];
-    if (mentions?.connection === zulipView.connection?.id) fresh.push(...mergeZulipMentions(next, notificationData, mentions));
+    if (mentions && mentions.connection === zulipView.connection?.id) fresh.push(...mergeZulipMentions(next, notificationData, mentions));
     if (notificationData?.username !== next.username || notificationData?.zulipConnection !== next.zulipConnection) resetNotificationInboxFilters();
     notificationFetchError='';notificationData=next;renderNotifications();
     if(fresh.length&&!(supportsMacFocus()&&next.focus?.enabled)){
@@ -709,7 +733,7 @@ function bind(){bindViewFilters();bindPhoneAccess();bindLocalData();bindMobile()
 
 const initialView=new URLSearchParams(window.location.search).get('view');
 if(Object.hasOwn(navNames,initialView))state.view=initialView;
-bind();bindAIAssistant();bindZulip();refresh(true);refreshNotifications();
+bind();refresh(true);refreshNotifications();
 setInterval(refreshNotifications,5000);
 // Refresh background sync progress too, including a sync that was already running on page load.
 setInterval(()=>{if($('modal-backdrop').classList.contains('hidden')&&!state.poll)refresh(true)},60000);

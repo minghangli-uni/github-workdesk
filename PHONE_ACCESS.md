@@ -82,6 +82,12 @@ If you switch Python environments, set up login startup again.
 
 ## Troubleshooting
 
+- **Lost the shortcut or address?** On the Mac, open
+  <http://127.0.0.1:8765> and choose **Settings → Connect to your Mac → Copy address**.
+  Open it on the phone and add it to your Home Screen again. Your records stay on the Mac.
+- **The icon opens an empty workspace but Safari works:** close Workdesk from
+  the app switcher and reopen the same icon. If the page is still loading,
+  use **reload the page**. No new GitHub sync or reinstall is required.
 - **Tailscale not found:** open it after installing. With the Standalone Mac
   version, enable its **Settings → CLI integration** if needed. Click Check
   connection again.
