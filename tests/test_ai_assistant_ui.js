@@ -31,6 +31,55 @@ function chatHarness(request, writeText) {
     send:() => context.sendAIMessage({preventDefault() {}}), messages};
 }
 
+test('phone chat shows the Mac model without connection controls or history deletion', async () => {
+  const paths = [];
+  const {context,get} = chatHarness(async path => {
+    paths.push(path);
+    if (path === '/api/ai/phone-model') return {provider:'compatible', ready:true, model:'Example', connection:'test'};
+    return {chats:[{id:'sample',provider:'compatible',title:'Example'}]};
+  });
+  const data = context.state.data = {platform:'darwin', phone_access:{remote:true, chat:true}};
+  context.renderAIDock(data);
+  assert.equal(get('ai-dock').hidden, false);
+  for (const id of ['ai-voice','ai-connections','ai-work-item-toggle']) assert.equal(get(id).hidden, true);
+  context.renderAISources = () => {};
+  await context.loadAISettings();
+  assert.equal(context.aiReady(), true);
+  assert.match(get('ai-connection-label').textContent, /Example/);
+  get('ai-history-toggle').setAttribute = () => {};
+  context.cancelAIVoice = () => {};
+  context.formatTime = () => 'today';
+  const rows = [];
+  get('ai-history-list').append = row => rows.push(row);
+  context.document = {createElement:() => ({append(){}})};
+  await context.toggleAIHistory();
+  assert.deepEqual(paths, ['/api/ai/phone-model','/api/ai/chats']);
+  assert.equal(rows[0].className, 'ai-history-item');
+  assert.equal(rows.length, 1);
+});
+
+test('phone sends ordinary chat turns without invoking desktop voice or work actions', async () => {
+  const turns = [];
+  const chat = chatHarness(async (path, options) => {
+    assert.equal(path, '/api/ai/chat');
+    turns.push(JSON.parse(options.body));
+    return {reply:'Sample reply', chat_id:'sample'};
+  });
+  chat.context.state.data.phone_access = {remote:true, chat:true};
+  delete chat.context.aiRecording;
+  delete chat.context.showAIVoice;
+  chat.context.aiDailyWorkIntent = () => { throw Error('Unexpected desktop action'); };
+  for (const text of ['First question', 'Follow up']) {
+    chat.prompt.value = text;
+    await chat.send();
+  }
+  assert.equal(turns[0].chat_id, null);
+  assert.equal(turns[1].chat_id, 'sample');
+  assert.equal(turns[1].revision, 2);
+  assert.equal(turns[1].messages.length, 3);
+  assert.equal(chat.prompt.value, '');
+});
+
 test('History confirms deletion and clears only the selected saved conversation after success', async () => {
   const chats = ['current', 'other'].map(id => ({id, title:id, updated_at:'today', provider:'compatible'}));
   const calls = [];

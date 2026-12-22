@@ -50,6 +50,26 @@ function toast(message,error=false){const node=document.createElement('div');nod
 function banner(html,tone='warning'){$('banner').innerHTML=html;$('banner').className='banner banner-'+tone}
 function clearBanner(){$('banner').classList.add('hidden')}
 let localToolsReady = false;
+let phoneChatBound = false;
+function updatePhoneChat(phone) {
+  if (!phone?.remote) return;
+  if (!phone.chat) {
+    if (phoneChatBound && !$('ai-dock').hidden) {
+      $('ai-panel').hidden = true;
+      $('ai-launch').setAttribute('aria-expanded', 'false');
+      $('ai-history-list').replaceChildren();
+      startAIChat();
+    }
+    $('ai-dock').hidden = true;
+    return;
+  }
+  if (!phoneChatBound) {
+    bindAIAssistant();
+    phoneChatBound = true;
+  }
+  renderAIDock(state.data);
+}
+
 function setupLocalTools(data) {
   if (data.hosted || data.phone_access?.remote || localToolsReady) return;
   bindAIAssistant();
@@ -67,6 +87,8 @@ async function refresh(silent=false) {
     render();
     if (localToolsReady) renderAIDock(state.data);
     $('workspace-loading').classList.add('hidden');
+    try { updatePhoneChat(state.data.phone_access); }
+    catch (_) { banner('Ask AI could not load. <a href="">Reload the page</a> to try again.'); }
     if (!silent && !state.data.sync.running) toast('Workspace refreshed');
   } catch (e) {
     $('workspace-loading').classList.add('hidden');

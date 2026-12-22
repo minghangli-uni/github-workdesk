@@ -450,12 +450,14 @@ class Assistant:
         return chat_id
 
     def chat(self, payload, local_reply=None, *, lookup=None, work_report=None, zulip_lookup=None, profile_lookup=None,
-             today=None):
+             today=None, active_only=False):
         provider = payload.get('provider')
         if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
             raise AIError('Choose a supported model provider.')
         messages = chat_messages(payload)
         with self.db() as con:
+            if active_only and provider != self.read(con, 'provider', 'chatgpt'):
+                raise AIError('The active model changed. Reopen Ask AI on this device.', 409)
             saved = self.read(con, provider, {})
             if payload.get('chat_id') is not None:
                 self.checked_chat(con, payload)

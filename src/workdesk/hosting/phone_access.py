@@ -14,7 +14,9 @@ import shutil
 import subprocess
 import tempfile
 import threading
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
+
+from ..ai.assistant import AIError
 from . import login_start, phone_push
 
 GATEWAY_PORT = 8766
@@ -142,7 +144,7 @@ def gateway_handler(api, access):
                 if not config or not self.allowed_host():
                     return super().send_json({'error': 'Phone access is unavailable.'}, 403)
                 data = {**data, 'phone_access': {'remote': True, 'url': f'https://{authority(config)}',
-                                                 'push': access.push_status()}}
+                                                 'chat': access.chat_enabled, 'push': access.push_status()}}
             return super().send_json(data, code)
 
         def read_payload(self):
@@ -166,6 +168,29 @@ def gateway_handler(api, access):
                 raise ValueError('A JSON object is required.')
             return data
 
+        def phone_chat(self, path, *, post=False):
+            if not access.chat_enabled or not access.chat:
+                return self.send_json({'error': 'Phone chat is disabled on the Mac.'}, 403)
+            if self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin':
+                return self.send_json({'error': 'Use the private Workdesk page.'}, 403)
+            try:
+                payload = self.read_payload() if post else None
+                query = parse_qs(urlparse(self.path).query, keep_blank_values=True)
+                if not self.allowed_host() or not access.chat_enabled:
+                    return self.send_json({'error': 'Phone access changed.'}, 403)
+                result = access.chat(path, query, payload)
+                if not self.allowed_host() or not access.chat_enabled:
+                    return self.send_json({'error': 'Phone access changed.'}, 403)
+                return self.send_json(result)
+            except AIError as exc:
+                return self.send_json({'error': str(exc)}, exc.status)
+            except Exception as exc:
+                return self.handle_error(exc)
+
+        def log_message(self, fmt, *args):
+            if not self.path.startswith('/api/ai/'):
+                super().log_message(fmt, *args)
+
         def do_GET(self):
             if access.config and not access.verified:
                 return self.send_json({'error': 'Waiting for the private connection.'}, 503)
@@ -176,6 +201,8 @@ def gateway_handler(api, access):
                      '/static/offline.html': ('offline.html', 'text/html; charset=utf-8'),
                      '/static/offline.js': ('offline.js', 'text/javascript; charset=utf-8')}
             path = urlparse(self.path).path
+            if path in ('/api/ai/phone-model', '/api/ai/chats'):
+                return self.phone_chat(path)
             if path in extra:
                 return self.serve_static(*extra[path])
             return super().do_GET()
@@ -184,6 +211,8 @@ def gateway_handler(api, access):
             if not self.allowed_host():
                 return self.send_json({'error': 'Your Tailscale account is required.'}, 403)
             path = urlparse(self.path).path
+            if path == '/api/ai/chat':
+                return self.phone_chat(path, post=True)
             if path.startswith('/api/push/'):
                 try:
                     payload = self.read_payload()
@@ -215,9 +244,11 @@ def gateway_handler(api, access):
 
 
 class Access:
-    def __init__(self, data_dir, api, db_conn=None):
+    def __init__(self, data_dir, api, db_conn=None, chat=None):
         self.data_dir = data_dir
         self.db_conn = db_conn
+        self.chat = chat
+        self.chat_enabled = False
         self.push = None
         self.push_error = ''
         self.api = api
@@ -257,6 +288,7 @@ class Access:
                 if config.get('enabled'):
                     if not valid_config(config):
                         raise ValueError('Saved phone setup is invalid. Disable and enable phone access again.')
+                    self.chat_enabled = config.pop('chat', False) is True
                     self.config = config
                     self.message = 'Checking your saved private address…'
         except (OSError, ValueError, TypeError, AttributeError) as exc:
@@ -264,6 +296,7 @@ class Access:
 
     def close(self):
         self.verified = False
+        self.chat_enabled = False
         self.config = None
         self.push = None
         if self.server:
@@ -273,6 +306,7 @@ class Access:
 
     def info(self):
         return {'enabled': bool(self.config), 'installed': bool(find_cli()),
+                'chat': self.chat_enabled,
                 'start_at_login': login_start.path().is_file(), 'push_error': self.push_error,
                 'verified': self.verified, 'message': self.message,
                 'url': f'https://{authority(self.config)}' if self.config else None}
@@ -315,9 +349,16 @@ class Access:
             stop.wait(10)
 
     def change(self, action):
-        if action not in ('enable', 'disable', 'check', 'repair'):
+        if action not in ('enable', 'disable', 'check', 'repair', 'enable-chat', 'disable-chat'):
             raise ValueError('Unknown phone access action.')
         with self.lock:
+            if action in ('enable-chat', 'disable-chat'):
+                enabled = action == 'enable-chat'
+                if not self.config or (enabled and (not self.verified or not self.chat)):
+                    raise ValueError('Verify your private phone connection first.')
+                self.save_config({**self.config, 'chat': enabled})
+                self.chat_enabled = enabled
+                return self.info()
             if action == 'disable':
                 old = self.config
                 # Persist revocation first; old identities stop being accepted immediately.
@@ -362,7 +403,7 @@ class Access:
                         run_cli('serve', '--bg', f'--https={HTTPS_PORT}', '--yes', TARGET)
                     if not mapping_matches(run_cli('serve', 'status', '--json') or {}, config):
                         raise ValueError('Tailscale did not confirm a private HTTPS route. Phone access was not enabled.')
-                    self.save_config(config)
+                    self.save_config({**config, 'chat': True} if self.chat_enabled else config)
                     self.config = config
                     self.verified = True
                     self.message = 'Private connection is configured. Open the address on your phone to test it.'

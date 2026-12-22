@@ -122,6 +122,51 @@ class TestPhoneHTTP(unittest.TestCase):
             self.assertEqual(self.request('GET', '/api/dashboard')[0], 403)
             self.assertEqual(self.request('POST', '/api/tasks', {'title': 'Not saved'})[0], 403)
 
+    def test_chat_requires_mac_opt_in_and_only_accepts_verified_same_origin_requests(self):
+        chat = Mock()
+        with patch.object(self.access, 'chat', chat):
+            for method, path in [('GET','/api/ai/chats'), ('GET','/api/ai/phone-model'), ('POST','/api/ai/chat')]:
+                self.assertEqual(self.request(method, path, {})[0], 403)
+                with patch.object(self.access, 'chat_enabled', True):
+                    for headers in ({'Tailscale-User-Login':'other'}, {'Sec-Fetch-Site':'cross-site'}):
+                        self.assertEqual(self.request(method, path, {}, headers)[0], 403)
+            with patch.object(self.access, 'chat_enabled', True):
+                self.assertEqual(self.request('POST', '/api/ai/chat', {}, {'Origin':None})[0], 400)
+                for path in ('settings','voice','disconnect','chats/delete','chatgpt/start','chatgpt/models'):
+                    self.assertEqual(self.request('POST', '/api/ai/' + path, {})[0], 404)
+                self.assertEqual(self.request('GET', '/api/ai/settings')[0], 404)
+                self.assertEqual(self.request('POST', '/api/phone-access', {'action':'enable-chat'})[0], 403)
+            chat.assert_not_called()
+
+    def test_phone_continues_saved_chat_using_only_the_active_mac_model(self):
+        assistant = app.ai_assistant.Assistant(app.default_data_dir, 'Workdesk Test')
+        other = assistant.configure({'provider':'openai', 'model':'other', 'key':'fictional-key'})
+        assistant.configure({'provider':'compatible', 'model':'current', 'endpoint':'http://localhost:11434/v1'})
+        with patch.object(self.access, 'chat_enabled', True), patch.object(self.access, 'chat', app.phone_chat), \
+                patch.object(app, 'AI', assistant), patch.object(assistant, 'complete', return_value='Sample reply') as model:
+            status, active, _ = self.request('GET', '/api/ai/phone-model')
+            self.assertEqual(status, 200)
+            self.assertEqual(set(active), {'provider','connection','ready','model'})
+            self.assertTrue(active['ready'])
+            payload = {'provider':'compatible', 'connection':active['connection'], 'chat_id':None, 'revision':0,
+                       'messages':[{'role':'user','content':'Question'}]}
+            for extra in ({'work_item':{}}, {'search_zulip':True}, {'endpoint':'http://localhost'}):
+                self.assertEqual(self.request('POST', '/api/ai/chat', {**payload, **extra})[0], 400)
+            inactive = {**payload, 'provider':'openai', 'connection':other['providers']['openai']['connection']}
+            self.assertEqual(self.request('POST', '/api/ai/chat', inactive)[0], 409)
+            model.assert_not_called()
+            status, reply, _ = self.request('POST', '/api/ai/chat', payload)
+            self.assertEqual(status, 200)
+            saved = self.request('GET', '/api/ai/chats')[1]['chats'][0]
+            self.assertEqual(saved['id'], reply['chat_id'])
+            chat = self.request('GET', '/api/ai/chats?id=' + saved['id'])[1]
+            follow = {**payload, 'chat_id':saved['id'], 'revision':2,
+                      'messages':chat['messages'] + [{'role':'user','content':'Follow up'}]}
+            self.assertEqual(self.request('POST', '/api/ai/chat', follow)[0], 200)
+            self.assertEqual(self.request('POST', '/api/ai/chat', follow)[0], 409)
+            self.assertEqual(len(assistant.history(saved['id'])['messages']), 4)
+            self.assertEqual(model.call_count, 2)
+
     def test_device_controls_require_verified_gateway_and_same_origin(self):
         push = Mock()
         with patch.object(self.access, 'push', push):
@@ -161,6 +206,23 @@ class TestPhoneSetup(unittest.TestCase):
             self.assertEqual(config['EnvironmentVariables']['WORKDESK_DATA_DIR'], str(folder))
             login_start.configure(False, folder, 8765)
             self.assertFalse(target.exists())
+
+    def test_chat_opt_in_survives_restart_and_repair_but_ends_with_private_access(self):
+        self.access.config = CONFIG.copy()
+        self.access.chat = Mock()
+        with self.assertRaises(ValueError):
+            self.access.change('enable-chat')
+        self.access.verified = True
+        self.access.change('enable-chat')
+        self.access.close()
+        self.access.start()
+        self.assertTrue(self.access.chat_enabled)
+        with patch.object(phone, 'current_identity', return_value=CONFIG), patch.object(phone, 'run_cli', return_value=SERVE):
+            self.assertTrue(self.access.change('repair')['chat'])
+            self.assertTrue(json.loads(self.access.config_path.read_text())['chat'])
+            self.assertFalse(self.access.change('disable-chat')['chat'])
+            self.access.change('enable-chat')
+            self.assertFalse(self.access.change('disable')['chat'])
 
     def test_enable_verifies_and_persists_private_route(self):
         with patch.object(phone, 'current_identity', return_value=CONFIG.copy()), patch.object(phone, 'run_cli', side_effect=[{}, None, SERVE]) as cli:

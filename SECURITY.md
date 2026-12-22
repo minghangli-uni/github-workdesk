@@ -72,6 +72,15 @@ this gateway. It does not enable Funnel, expose the ordinary local endpoint, or
 store GitHub credentials in the access configuration. See [PHONE_ACCESS.md](PHONE_ACCESS.md)
 for the local-process trust boundary and device requirements.
 
+Phone chat requires a separate opt-in on the local computer. This allows all
+devices using the permitted Tailscale identity to read saved conversations
+(including saved quotes) and submit new turns through the active connection.
+The phone receives the model label, provider, readiness and an opaque connection
+identifier. API keys, provider endpoints and OAuth tokens stay on the Mac.
+The gateway rejects AI account changes, chat deletion, live Zulip queries and
+voice uploads. Turning off chat blocks new requests. It cannot retract messages
+already delivered to a device or model provider.
+
 Optional phone alerts use Web Push. The browser push service sees the destination,
 timing and sender origin. The encrypted alert contains a generic count and inbox
 destination. Repository names, message contents and GitHub credentials stay out
