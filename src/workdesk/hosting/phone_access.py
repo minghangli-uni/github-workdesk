@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import threading
 from urllib.parse import urlparse
+from . import login_start, phone_push
 
 GATEWAY_PORT = 8766
 HTTPS_PORT = 8443
@@ -60,6 +61,8 @@ def valid_config(config):
 
 def current_identity():
     status = run_cli('status', '--json')
+    if status.get('BackendState') == 'Stopped':
+        raise ValueError('Tailscale is off on this Mac. Connect it to restore your existing phone address.')
     if status.get('BackendState') != 'Running':
         raise ValueError('Open Tailscale on this Mac, sign in and connect, then retry.')
     device = status.get('Self') or {}
@@ -109,7 +112,7 @@ def gateway_handler(api, access):
 
         def allowed_host(self):
             config = access.config
-            if not config or self.client_address[0] != '127.0.0.1':
+            if not config or not access.verified or self.client_address[0] != '127.0.0.1':
                 return False
             hosts = self.headers.get_all('Host', [])
             identities = self.headers.get_all('Tailscale-User-Login', [])
@@ -129,11 +132,18 @@ def gateway_handler(api, access):
 
         def send_json(self, data, code=200):
             if isinstance(data, dict) and 'tasks' in data and 'settings' in data:
-                data = {**data, 'phone_access': {'remote': True, 'url': f'https://{authority(access.config)}'}}
+                config = access.config
+                if not config or not self.allowed_host():
+                    return super().send_json({'error': 'Phone access is unavailable.'}, 403)
+                data = {**data, 'phone_access': {'remote': True, 'url': f'https://{authority(config)}',
+                                                 'push': access.push_status()}}
             return super().send_json(data, code)
 
         def read_payload(self):
-            origin = f'https://{authority(access.config)}'
+            config = access.config
+            if not config:
+                raise ValueError('Phone access is unavailable.')
+            origin = f'https://{authority(config)}'
             if (self.headers.get_all('Origin', []) != [origin]
                     or self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin'):
                 raise ValueError('Open Workdesk from your private HTTPS address before saving changes.')
@@ -151,11 +161,14 @@ def gateway_handler(api, access):
             return data
 
         def do_GET(self):
+            if access.config and not access.verified:
+                return self.send_json({'error': 'Waiting for the private connection.'}, 503)
             if not self.allowed_host():
                 return self.send_json({'error': 'Connect Tailscale on this device using the same account as your Mac.'}, 403)
             extra = {'/manifest.webmanifest': ('manifest.webmanifest', 'application/manifest+json'),
                      '/sw.js': ('sw.js', 'text/javascript'),
-                     '/static/offline.html': ('offline.html', 'text/html; charset=utf-8')}
+                     '/static/offline.html': ('offline.html', 'text/html; charset=utf-8'),
+                     '/static/offline.js': ('offline.js', 'text/javascript; charset=utf-8')}
             path = urlparse(self.path).path
             if path in extra:
                 return self.serve_static(*extra[path])
@@ -164,6 +177,29 @@ def gateway_handler(api, access):
         def do_POST(self):
             if not self.allowed_host():
                 return self.send_json({'error': 'Your Tailscale account is required.'}, 403)
+            path = urlparse(self.path).path
+            if path.startswith('/api/push/'):
+                try:
+                    payload = self.read_payload()
+                    push = access.push
+                    if not push or not self.allowed_host():
+                        return self.send_json({'error': 'Phone notifications are unavailable on this Mac.'}, 503)
+                    if path == '/api/push/subscribe':
+                        with access.lock:
+                            if push is not access.push or not self.allowed_host():
+                                return self.send_json({'error': 'Phone access changed.'}, 403)
+                            push.subscribe(payload, 'private')
+                    elif path == '/api/push/unsubscribe':
+                        push.unsubscribe(payload.get('endpoint'))
+                    elif path in ('/api/push/status', '/api/push/test'):
+                        return self.send_json(push.device(payload.get('endpoint'), test=path.endswith('/test')))
+                    else:
+                        return self.send_json({'error': 'Not found.'}, 404)
+                    return self.send_json({'ok': True})
+                except ValueError as exc:
+                    return self.send_json({'error': str(exc)}, 400)
+                except Exception as exc:
+                    return self.handle_error(exc)
             if urlparse(self.path).path in {'/api/phone-access', '/api/open-data-folder',
                                            '/api/notification-watcher', '/api/reminder'}:
                 return self.send_json({'error': 'Manage this setting from Workdesk on your Mac.'}, 403)
@@ -173,8 +209,11 @@ def gateway_handler(api, access):
 
 
 class Access:
-    def __init__(self, data_dir, api):
+    def __init__(self, data_dir, api, db_conn=None):
         self.data_dir = data_dir
+        self.db_conn = db_conn
+        self.push = None
+        self.push_error = ''
         self.api = api
         self.config = None
         self.server = None
@@ -211,15 +250,16 @@ class Access:
                 config = json.loads(self.config_path.read_text())
                 if config.get('enabled'):
                     if not valid_config(config):
-                        raise ValueError('Saved phone setup is invalid. Disable and enable iPhone access again.')
-                    self.start_gateway()
+                        raise ValueError('Saved phone setup is invalid. Disable and enable phone access again.')
                     self.config = config
-                    self.message = 'Phone access is configured. Check connection to verify Tailscale is ready.'
+                    self.message = 'Checking your saved private address…'
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             self.message = f'Phone access needs attention: {exc}'
 
     def close(self):
+        self.verified = False
         self.config = None
+        self.push = None
         if self.server:
             self.server.shutdown()
             self.server.server_close()
@@ -227,21 +267,61 @@ class Access:
 
     def info(self):
         return {'enabled': bool(self.config), 'installed': bool(find_cli()),
+                'start_at_login': login_start.path().is_file(), 'push_error': self.push_error,
                 'verified': self.verified, 'message': self.message,
                 'url': f'https://{authority(self.config)}' if self.config else None}
 
+    def setup_push(self):
+        if self.push or not self.db_conn:
+            return
+        try:
+            self.push = phone_push.create(self.data_dir(), self.config, self.db_conn, 'https://' + authority(self.config))
+            self.push_error = ''
+        except ImportError:
+            self.push_error = 'Install requirements-phone.txt in the Workdesk environment and restart to enable phone alerts.'
+        except Exception:
+            self.push_error = 'Phone notifications could not start. Check the local device store.'
+
+    def push_status(self):
+        try:
+            result = self.push.status() if self.push else {'errors': [], 'public_key': None}
+            if self.push_error:
+                result['errors'].append(self.push_error)
+            return result
+        except Exception:
+            return {'errors': ['Phone notification storage is unavailable.'], 'public_key': None}
+
+    def monitor(self, stop):
+        tick = 0
+        while not stop.is_set():
+            if self.config and (not self.verified or tick % 6 == 0):
+                try:
+                    self.change('check')
+                except ValueError:
+                    pass
+            if self.verified and self.push:
+                try:
+                    self.push.flush()
+                    self.push_error = ''
+                except Exception:
+                    self.push_error = 'Phone notification delivery failed. Retrying automatically.'
+            tick += 1
+            stop.wait(10)
+
     def change(self, action):
-        if action not in ('enable', 'disable', 'check'):
+        if action not in ('enable', 'disable', 'check', 'repair'):
             raise ValueError('Unknown phone access action.')
         with self.lock:
-            self.verified = False
             if action == 'disable':
                 old = self.config
                 # Persist revocation first; old identities stop being accepted immediately.
                 self.save_config({'enabled': False})
+                self.verified = False
                 self.close()
-                self.message = 'iPhone access is off. Your saved work is still on this Mac.'
+                self.push_error = ''
+                self.message = 'Phone access is off. Your saved work is still on this Mac.'
                 if old:
+                    phone_push.revoke(self.data_dir(), old, 'https://' + authority(old))
                     try:
                         serve = run_cli('serve', 'status', '--json') or {}
                         if mapping_matches(serve, old):
@@ -251,32 +331,40 @@ class Access:
                 return self.info()
             try:
                 created_route = False
+                if action == 'repair' and not self.config:
+                    raise ValueError('Enable phone access first.')
                 config = current_identity()
                 serve = run_cli('serve', 'status', '--json') or {}
                 if action == 'check':
                     if self.config and config != self.config:
-                        raise ValueError('Your Tailscale account or Mac address changed. Disable iPhone access and enable it again.')
+                        raise ValueError('Your Tailscale account or Mac address changed. Disable phone access and enable it again.')
                     if self.config and not mapping_matches(serve, config):
-                        raise ValueError('The private Tailscale route is missing or changed. Disable iPhone access and enable it again.')
+                        raise ValueError('The private Tailscale route is missing or changed. Choose Repair connection to restore an unused route.')
+                    if self.config:
+                        self.start_gateway()
                     self.verified = bool(self.config and self.server)
-                    self.message = 'Private connection is configured. Open the address on your iPhone to test it.' if self.verified else 'Tailscale is connected. You can now enable iPhone access.'
+                    self.message = 'Private connection is configured. Open the address on your phone to test it.' if self.verified else 'Tailscale is connected. You can now enable phone access.'
                 else:
                     if self.config and config != self.config:
-                        raise ValueError('Disable iPhone access before switching Tailscale accounts or addresses.')
+                        raise ValueError('Disable phone access before switching Tailscale accounts or addresses.')
                     if port_used(serve) and not (self.config == config and mapping_matches(serve, config)):
                         raise ValueError('Tailscale port 8443 is already in use. Remove that mapping in Tailscale or use another Mac; Workdesk left it unchanged.')
                     self.start_gateway()
                     # Reject every request until Serve is private, verified and saved.
                     created_route = not port_used(serve)
-                    run_cli('serve', '--bg', f'--https={HTTPS_PORT}', '--yes', TARGET)
+                    if created_route:
+                        run_cli('serve', '--bg', f'--https={HTTPS_PORT}', '--yes', TARGET)
                     if not mapping_matches(run_cli('serve', 'status', '--json') or {}, config):
                         raise ValueError('Tailscale did not confirm a private HTTPS route. Phone access was not enabled.')
                     self.save_config(config)
                     self.config = config
                     self.verified = True
-                    self.message = 'Private connection is configured. Open the address on your iPhone to test it.'
-            except (OSError, ValueError) as exc:
-                self.message = str(exc)
+                    self.message = 'Private connection is configured. Open the address on your phone to test it.'
+                if self.verified:
+                    self.setup_push()
+            except (OSError, ValueError, AttributeError, TypeError) as exc:
+                self.verified = False
+                self.message = str(exc) if isinstance(exc, (OSError, ValueError)) else 'Unexpected Tailscale status. Retrying automatically.'
                 if not self.config:
                     self.close()
                     if created_route:

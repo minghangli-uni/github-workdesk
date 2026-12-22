@@ -51,6 +51,41 @@ test('installed phone requests permission from the tap and saves the subscriptio
   assert.equal(h.elements.get('push-enable').disabled, true);
 });
 
+test('private phone checks membership without silently restoring a revoked subscription', async () => {
+  const h = harness({apple:true, installed:true});
+  h.context.state.data = {phone_access:{remote:true, push:{public_key:'YWJjZA'}}};
+  h.context.document = {querySelector: () => ({}), addEventListener(){}};
+  h.context.navigator.serviceWorker = {register: async () => h.context.registration, ready:Promise.resolve()};
+  h.setSubscription();
+  h.context.setupDevicePush(h.context.state.data.phone_access.push);
+  await vm.runInContext('workdeskRegistration', h.context);
+  assert.deepEqual(h.calls.map(c => c[1]), ['/api/push/status']);
+  assert.equal(h.elements.get('push-enable').disabled, false);
+  assert.equal(h.elements.get('push-test').disabled, true);
+});
+
+test('private iPhone and Android users can explicitly subscribe and test their own device', async () => {
+  for (const apple of [true, false]) {
+    const h = harness({apple, installed:apple});
+    if (!apple) h.context.navigator.userAgent = 'Android Chrome';
+    h.context.state.data = {phone_access:{remote:true, push:{public_key:'YWJjZA'}}};
+    const requests = [];
+    h.context.request = async (url, opts) => {
+      requests.push([url, JSON.parse(opts.body).endpoint]);
+      return {subscribed:true};
+    };
+    h.context.document = {addEventListener(){}};
+    h.context.window.addEventListener = () => {};
+    h.context.bindMobile();
+    await h.elements.get('push-enable').onclick();
+    assert.equal(h.calls[0], 'permission');
+    assert.equal(h.elements.get('push-test').disabled, false);
+    await h.elements.get('push-test').onclick();
+    assert.deepEqual(requests.map(r => r[0]), ['/api/push/subscribe', '/api/push/status', '/api/push/test']);
+    assert.equal(requests[0][1], requests[2][1]);
+  }
+});
+
 test('denied permission never creates or stores a subscription', async () => {
   const h = harness({permission: 'denied'});
   await h.context.enableDevicePush();

@@ -71,3 +71,13 @@ Connection controls and Mac OS integration endpoints are inaccessible through
 this gateway. It does not enable Funnel, expose the ordinary local endpoint, or
 store GitHub credentials in the access configuration. See [PHONE_ACCESS.md](PHONE_ACCESS.md)
 for the local-process trust boundary and device requirements.
+
+Optional phone alerts use Web Push. The browser push service sees the destination,
+timing and sender origin. The encrypted alert contains a generic count and inbox
+destination. Repository names, message contents and GitHub credentials stay out
+of the alert. Workdesk stores encrypted subscriptions and the signing key under
+`phone-push/`, separately from workspace backups. The local encryption secret
+lives alongside this store, so anyone with access to the whole directory can
+decrypt it. Protect the macOS account and disk. Turning off private access
+revokes the stored subscriptions. Login startup uses a per-user LaunchAgent
+without embedding credentials.

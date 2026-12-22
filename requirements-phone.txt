@@ -1,0 +1,3 @@
+# Optional Web Push delivery for a private Workdesk phone connection.
+cryptography==51.0.1
+pywebpush==2.5.0

@@ -54,3 +54,5 @@ phone-access.json
 ai-credentials.sqlite3*
 zulip-connection.json
 .zulip-*
+
+phone-push/

@@ -21,11 +21,11 @@ Use **Settings & backup** to choose focus organizations, a theme, and the histor
 
 The workspace time zone picker groups countries and cities by region. City names come from [GeoNames (CC BY 4.0)](https://www.geonames.org/export/) and time-zone identifiers come from the [IANA Time Zone Database](https://www.iana.org/time-zones).
 
-## Mac and iPhone shortcuts
+## Mac and phone shortcuts
 
 On a Mac, double-click `start.command` to start Workdesk. On macOS Sonoma or later, open Workdesk in Safari and choose **File → Add to Dock** for a shortcut.
 
-For iPhone access, follow the [private access guide](../PHONE_ACCESS.md). It uses Tailscale on the Mac and iPhone. Keep the Mac awake, connected, and running Workdesk. Your workspace stays on the Mac, and this connection does not deliver iPhone alerts while Workdesk is closed.
+For iPhone and Android, follow the [private access guide](../PHONE_ACCESS.md). Keep the Mac awake, connected to Tailscale and running Workdesk. Enable login startup on the Mac and opt into GitHub alerts on each phone to receive system notifications even with the web app closed.
 
 ## Ask AI
 

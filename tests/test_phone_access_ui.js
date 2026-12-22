@@ -25,15 +25,15 @@ function harness(data = {}) {
   return {context, calls, elements, el};
 }
 
-test('phone uses Mac storage wording and installs assets without push permission', () => {
+test('phone uses Mac storage wording and hides local controls', () => {
   const h = harness({phone_access: {remote: true, url: 'https://mac.example.ts.net:8443'}});
   h.context.renderPhoneAccess(); h.context.renderPhoneAccess();
   assert.equal(h.el('private-phone-controls').classes.has('hidden'), true);
   assert.equal(h.el('private-phone-address').value, 'https://mac.example.ts.net:8443');
   assert.match(h.el('private-phone-status').textContent, /saved on your Mac/);
-  assert.match(h.el('notification-delivery-note').textContent, /closed are not enabled/);
+  assert.match(h.el('notification-delivery-note').textContent, /Enable phone notifications/);
   assert.equal(h.el('local-reminder-card').classes.has('hidden'), true);
-  assert.deepEqual(h.calls.filter(c => c[0] === 'register'), [['register', '/sw.js']]);
+  assert.equal(h.el('private-phone-login').classes.has('hidden'), true);
   assert.equal(h.calls.some(c => c[0] === 'request'), false);
 });
 

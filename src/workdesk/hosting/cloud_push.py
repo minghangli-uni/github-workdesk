@@ -47,7 +47,8 @@ class NoRedirectSession(requests.Session):
 
 
 class Push:
-    def __init__(self, identity, db_conn):
+    def __init__(self, identity, db_conn, *, private_phone=False):
+        self.private_phone = private_phone
         self.identity, self.db_conn = identity, db_conn
         saved = identity.get('vapid_key')
         if saved:
@@ -89,31 +90,58 @@ class Push:
         return {'public_key': self.public_key, 'devices': len(rows),
                 'errors': sorted(set(row['error'] for row in rows if row['error']))}
 
+    def device(self, endpoint, test=False):
+        if not isinstance(endpoint, str):
+            raise ValueError('A device subscription is required.')
+        with self.identity.db() as con:
+            row = con.execute('SELECT * FROM subscriptions WHERE id=?', (digest(endpoint),)).fetchone()
+        if test:
+            if not row:
+                raise ValueError('Enable notifications on this device first.')
+            try:
+                self.send(row, 'Test notification. Open your Workdesk inbox.', 'workdesk-test')
+            except Exception:
+                raise ValueError('Test delivery failed. Check your connection or re-enable notifications.') from None
+        return {'subscribed': bool(row)}
+
+    def send(self, device, body, tag):
+        # Generic lock-screen content keeps repository names and titles private.
+        with NoRedirectSession() as http:
+            result = webpush(subscription_info=validate_subscription(self.identity.decrypt(device['payload'])),
+                data=json.dumps({'title': 'GitHub Workdesk',
+                                 'body': body, 'tag': tag, 'url': '/?view=notifications'}),
+                vapid_private_key=self.private_key,
+                vapid_claims={'sub': self.identity.config['ORIGIN']},
+                ttl=3600, timeout=15, requests_session=http)
+        if not 200 <= result.status_code < 300:
+            raise RuntimeError('Push service did not accept the notification.')
+
     def flush(self):
         with self.identity.db() as con:
             devices = con.execute('SELECT * FROM subscriptions WHERE retry_at<=?', (time.time(),)).fetchall()
+        if not devices:
+            return
         with self.db_conn() as con:
             settings = {r['key']: json.loads(r['value']) for r in con.execute('SELECT * FROM settings')}
             latest = con.execute('SELECT COALESCE(MAX(alert_seq),0) FROM notifications').fetchone()[0]
-            unread = [r['alert_seq'] for r in con.execute('SELECT alert_seq FROM notifications WHERE unread=1')]
+            if self.private_phone:
+                if settings.get('notification_focus'):
+                    return
+                login = settings.get('github_username') or con.execute(
+                    'SELECT username FROM notification_monitor WHERE id=1').fetchone()[0]
+                unread = [r[0] for r in con.execute('SELECT alert_seq FROM notifications WHERE unread=1 AND username=?',
+                                                   (login.lower(),))]
+            else:
+                unread = [r['alert_seq'] for r in con.execute('SELECT alert_seq FROM notifications WHERE unread=1')]
         for device in devices:
             if device['last_seq'] >= latest:
                 continue
             count = sum(seq > device['last_seq'] for seq in unread)
-            enabled = settings['notifications_enabled'] and settings['desktop_notifications']
+            enabled = settings['notifications_enabled'] and (self.private_phone or settings['desktop_notifications'])
             if count and enabled:
                 try:
-                    # Generic lock-screen content keeps repository names and titles private.
-                    with NoRedirectSession() as http:
-                        result = webpush(subscription_info=validate_subscription(self.identity.decrypt(device['payload'])),
-                            data=json.dumps({'title': 'GitHub Workdesk',
-                                             'body': f'{count} new GitHub update' + ('' if count == 1 else 's') + '. Open your inbox.',
-                                             'tag': 'workdesk-' + str(latest), 'url': '/?view=notifications'}),
-                            vapid_private_key=self.private_key,
-                            vapid_claims={'sub': self.identity.config['ORIGIN']},
-                            ttl=3600, timeout=15, requests_session=http)
-                    if not 200 <= result.status_code < 300:
-                        raise RuntimeError('Push service did not accept the notification.')
+                    self.send(device, f'{count} new GitHub update' + ('' if count == 1 else 's') + '. Open your inbox.',
+                              'workdesk-' + str(latest))
                 except Exception as exc:
                     response = getattr(exc, 'response', None)
                     status = getattr(exc, 'status_code', None) or getattr(response, 'status_code', None)
