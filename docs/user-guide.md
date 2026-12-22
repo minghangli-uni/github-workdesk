@@ -29,6 +29,8 @@ For iPhone and Android, follow the [private access guide](../PHONE_ACCESS.md). K
 
 ## Ask AI
 
+For iPhone or Android, enable [phone chat and shared history](../PHONE_ACCESS.md#optional-ask-ai-and-history) on the Mac after connecting a model.
+
 Open **Ask AI** in the bottom-right corner of local Workdesk. Connect with your ChatGPT plan, an OpenAI or Claude API key, or an Ollama or OpenAI-compatible server. For Ollama, use `http://127.0.0.1:11434/v1` and enter the name of a model installed on that server. For another compatible provider, enter its API base URL and model ID.
 
 ChatGPT sign-in uses an optional Python dependency. Stop Workdesk with Ctrl+C and run the commands for your system from the folder containing `app.py`.

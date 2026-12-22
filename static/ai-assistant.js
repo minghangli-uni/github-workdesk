@@ -24,9 +24,14 @@ function aiStatus(id, text, error = false) {
   status.classList.toggle('ai-error', error);
 }
 
+function phoneAI() {
+  return !!state.data?.phone_access?.remote;
+}
+
 function aiReady() {
   const settings = aiPanel.settings;
   if (!settings) return false;
+  if (settings.phone) return settings.ready;
   const connection = settings.providers[settings.provider];
   if (!connection.model) return false;
   if (settings.provider === 'chatgpt') return settings.chatgpt.eligible;
@@ -34,8 +39,11 @@ function aiReady() {
 }
 
 function renderAIDock(data) {
-  $('ai-dock').hidden = !!(data.hosted || data.phone_access?.remote);
-  $('ai-voice').hidden = data.platform !== 'darwin';
+  const phone = !!data.phone_access?.remote;
+  $('ai-dock').hidden = !!data.hosted || (phone && !data.phone_access.chat);
+  $('ai-voice').hidden = phone || data.platform !== 'darwin';
+  $('ai-connections').hidden = phone;
+  $('ai-work-item-toggle').hidden = phone;
 }
 
 function aiRange() {
@@ -57,7 +65,7 @@ function renderAISources() {
     : 'Extra context · Off';
   $('ai-hours').hidden = !sources.includes('daily');
   const provider = aiPanel.settings?.provider;
-  const destination = provider === 'compatible' ? new URL(aiPanel.settings.providers.compatible.endpoint).host
+  const destination = provider === 'compatible' && !aiPanel.settings.phone ? new URL(aiPanel.settings.providers.compatible.endpoint).host
     : aiProviders[provider] || 'the connected model';
   const ranges = 'Dates use ' + workspaceTimeZoneLabel(zone, state.data.settings) + '. Open PRs and issues show the current snapshot.';
   $('ai-context-note').textContent = sources.length
@@ -76,7 +84,7 @@ function applyAISettings(settings) {
   const label = aiReady() ? `${aiProviders[settings.provider]} · ${current.model}` : 'Connect a model to start';
   $('ai-connection-label').textContent = label;
   $('ai-connection-label').title = label;
-  $('ai-plan-usage').hidden = !(settings.provider === 'chatgpt' && aiReady());
+  $('ai-plan-usage').hidden = settings.phone || !(settings.provider === 'chatgpt' && aiReady());
   renderAISources();
 }
 
@@ -135,7 +143,7 @@ function setAIPrompt(value, dictated = false) {
 }
 
 function showAISetup(show) {
-  if (show) cancelAIVoice();
+  if (show && !phoneAI()) cancelAIVoice();
   aiPanel.setup = show;
   aiPanel.historyOpen = false;
   aiPanel.historyLoad++;
@@ -147,6 +155,11 @@ function showAISetup(show) {
 }
 
 async function loadAISettings() {
+  if (phoneAI()) {
+    const {provider, model, connection, ready} = await request('/api/ai/phone-model');
+    applyAISettings({phone:true, ready, provider, providers:{[provider]:{model, connection}}});
+    return aiPanel.settings;
+  }
   applyAISettings(await request('/api/ai/settings'));
   fillAISetup(aiPanel.settings.provider);
   return aiPanel.settings;
@@ -159,7 +172,7 @@ async function toggleAI(open) {
     $('ai-launch').focus();
     return;
   }
-  if (aiRecording) {
+  if (!phoneAI() && aiRecording) {
     resizeAIPrompt();
     $('ai-voice').focus();
     return;
@@ -176,8 +189,9 @@ async function toggleAI(open) {
   aiPanel.loading = true;
   try {
     const settings = await loadAISettings();
-    if (settings.chatgpt.pending) pollAIAuth();
+    if (settings.chatgpt?.pending) pollAIAuth();
     if (!aiPanel.historyOpen) showAISetup(aiPanel.setup);
+    if (settings.phone && !aiReady()) aiStatus('ai-chat-status', 'Connect a model in Ask AI on your Mac. You can still read History.');
     if (aiPanel.setup && settings.provider === 'chatgpt' && settings.chatgpt.eligible
         && !settings.providers.chatgpt.model) await loadAIModels();
   } catch (error) {
@@ -637,7 +651,7 @@ function showAIChat(chat) {
 }
 
 function resetAIComposer() {
-  cancelAIVoice();
+  if (!phoneAI()) cancelAIVoice();
   setAIWorkItemMode(false);
   setAIPrompt('');
   $('ai-context').open = false;
@@ -653,7 +667,7 @@ function startAIChat() {
 
 async function toggleAIHistory() {
   if (aiPanel.sending || aiPanel.configuring) return;
-  cancelAIVoice();
+  if (!phoneAI()) cancelAIVoice();
   aiPanel.historyOpen = !aiPanel.historyOpen;
   const load = ++aiPanel.historyLoad;
   renderAISection();
@@ -676,6 +690,10 @@ async function toggleAIHistory() {
       date.textContent = `${aiProviders[chat.provider]} · ${formatTime(chat.updated_at)}`;
       button.append(title, date);
       button.onclick = () => openAIChat(chat.id);
+      if (phoneAI()) {
+        list.append(button);
+        continue;
+      }
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'ai-history-delete';
@@ -894,7 +912,7 @@ async function sendAIMessage(event) {
   event.preventDefault();
   const draft = $('ai-prompt').value;
   const prompt = draft.trim();
-  if (!prompt || aiRecording || aiPanel.sending || aiPanel.configuring) return;
+  if (!prompt || (!phoneAI() && aiRecording) || aiPanel.sending || aiPanel.configuring) return;
   if (prompt.length > $('ai-prompt').maxLength) {
     showAIDraftLimit();
     return;
@@ -906,8 +924,12 @@ async function sendAIMessage(event) {
   const extracting = aiPanel.extractWorkItems;
   const dictated = aiPanel.dictatedDraft;
   const searchZulip = !extracting && aiPanel.zulipConnection && $('ai-zulip-search').checked;
-  const workAction = extracting || searchZulip ? null : aiDailyWorkIntent(prompt);
+  const workAction = extracting || searchZulip || phoneAI() ? null : aiDailyWorkIntent(prompt);
   if (!aiPanel.settings || (!workAction && !aiReady())) {
+    if (phoneAI()) {
+      aiStatus('ai-chat-status', 'Check the model on your Mac, then reopen Ask AI.', true);
+      return;
+    }
     showAISetup(true);
     return;
   }
@@ -923,8 +945,8 @@ async function sendAIMessage(event) {
   const messages = extracting ? [aiWorkItemRequest(owner)] : aiRecentMessages(prompt);
   aiPanel.sending = true;
   resetAIChatCopy();
-  showAIVoice('');
-  const controls = ['ai-send','ai-prompt','ai-new','ai-connections','ai-work-item-toggle','ai-work-item-owner','ai-zulip-search'];
+  if (!phoneAI()) showAIVoice('');
+  const controls = ['ai-send','ai-prompt','ai-new','ai-history-toggle','ai-connections','ai-work-item-toggle','ai-work-item-owner','ai-zulip-search'];
   for (const id of controls) $(id).disabled = true;
   $('ai-context').open = false;
   aiStatus('ai-chat-status', 'Preparing your message…');
@@ -973,7 +995,7 @@ async function sendAIMessage(event) {
     aiPanel.sending = false;
     resetAIChatCopy();
     for (const id of controls) $(id).disabled = false;
-    showAIVoice('');
+    if (!phoneAI()) showAIVoice('');
   }
 }
 
@@ -1050,7 +1072,7 @@ function sendAIWithShortcut(event) {
 }
 
 function bindAIAssistant() {
-  bindAIVoice();
+  if (!phoneAI()) bindAIVoice();
   bindAIPanelResize();
   const prompt = $('ai-prompt');
   prompt.addEventListener('input', () => {

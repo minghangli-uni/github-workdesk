@@ -38,6 +38,23 @@ non-commercial personal use. Check its terms for work use. Tailscale coordinates
 your private connection; it does not host the Workdesk database. This setup does
 not sign you up for a paid plan.
 
+## Optional Ask AI and history
+
+1. On the Mac, connect a model in **Ask AI**. Open **Settings → Connect to your Mac**
+   and select **Enable phone chat**. This is off by default.
+2. Reload Workdesk on the phone. If it was already open from the Home Screen,
+   close it in the app switcher and reopen the same icon.
+3. Tap **Ask AI** at the bottom right. Use **History** to read earlier chats and
+   continue those using the current connection. **New chat** starts a conversation.
+   The Mac stores the same history for both devices.
+
+All devices allowed through your private Workdesk address can then read saved
+chats, including saved Zulip quotes, and send messages through your active model.
+Usage limits and provider fees apply. Use **Extra context** to attach work records.
+Model setup, keys, account management, history deletion, live Zulip searches and
+Workdesk dictation stay on the Mac. You can use your phone keyboard for dictation.
+Choose **Turn off phone chat** on the Mac to revoke access without deleting chats.
+
 ## Optional system notifications
 
 Phone access works with the standard library. For alerts, install the optional

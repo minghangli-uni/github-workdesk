@@ -1759,6 +1759,8 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
                 if path == '/api/notifications/check':
                     return self.send_json(NOTIFICATIONS.poll(retry=True))
                 action = payload.get('action')
+                if action in ('enable-chat', 'disable-chat') and self.headers.get_all('Origin') != [f'http://{self.headers.get("Host")}']:
+                    return self.send_json({'error': 'Use the local Workdesk page.'}, 403)
                 if action in ('start-at-login', 'stop-at-login'):
                     if self.headers.get_all('Origin') != [f'http://{self.headers.get("Host")}']:
                         return self.send_json({'error': 'Use the local Workdesk page.'}, 403)
@@ -1770,7 +1772,28 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
         return super().do_POST()
 
 
-PHONE_ACCESS = phone_access.Access(default_data_dir, WorkdeskAPI, db_conn)
+def phone_chat(path, query, payload):
+    """Expose only the active model, saved text conversations and chat turns."""
+    if path == '/api/ai/chats':
+        return AI.history(query.get('id', [None])[0])
+    if path == '/api/ai/phone-model':
+        settings = AI.settings()
+        provider = settings['provider']
+        active = settings['providers'][provider]
+        ready = (settings['chatgpt']['eligible'] if provider == 'chatgpt'
+                 else provider == 'compatible' or active['has_key'])
+        return {'provider': provider, 'model': active['model'], 'connection': active['connection'],
+                'ready': bool(active['model'] and ready)}
+    fields = {'provider', 'connection', 'chat_id', 'revision', 'messages', 'context'}
+    if path != '/api/ai/chat' or not isinstance(payload, dict) or 'chat_id' not in payload or payload.keys() - fields:
+        raise ai_assistant.AIError('Only text chat is available on this device.', 400)
+    with closing(db_conn()) as con:
+        today = datetime.now(ai_work_report.workspace_zone(get_settings(con))).date()
+    return AI.chat(payload, active_only=True, lookup=lookup_public_github,
+                   work_report=build_ai_work_report, today=today)
+
+
+PHONE_ACCESS = phone_access.Access(default_data_dir, WorkdeskAPI, db_conn, phone_chat)
 
 
 class LocalServer(ThreadingHTTPServer):

@@ -10,6 +10,7 @@ function renderPhoneAccess() {
   $('private-phone-settings').classList.toggle('hidden', !!data?.hosted);
   if (!data || data.hosted) return;
   $('private-phone-controls').classList.toggle('hidden', remote);
+  $('private-phone-chat-controls').classList.toggle('hidden', remote || !phoneAccessStatus?.enabled);
   $('private-phone-setup').classList.toggle('hidden', remote || !!phoneAccessStatus?.enabled);
   const url = remote ? data.phone_access.url : phoneAccessStatus?.url;
   $('private-phone-address-row').classList.toggle('hidden', !url);
@@ -38,6 +39,8 @@ function renderPhoneAccess() {
   $('private-phone-login').classList.toggle('hidden', data.platform !== 'darwin');
   $('private-phone-login').disabled = phoneAccessLoading || !status;
   $('private-phone-login').textContent = status?.start_at_login ? 'Turn off login startup' : 'Start Workdesk at login';
+  $('private-phone-chat').disabled = phoneAccessLoading || (!status?.verified && !status?.chat);
+  $('private-phone-chat').textContent = status?.chat ? 'Turn off phone chat' : 'Enable phone chat';
   $('private-phone-hint').textContent = [status?.start_at_login ? 'Workdesk starts automatically at Mac login.' : '',
     status?.push_error || 'Enable GitHub alerts in Settings on each phone.'].filter(Boolean).join(' ');
   if (!phoneAccessStarted || (!phoneAccessLoading && Date.now() - phoneStatusChecked > 30000)) loadPhoneAccess();
@@ -56,7 +59,8 @@ async function changePhoneAccess(action) {
   phoneAccessLoading = true; renderPhoneAccess();
   try {
     phoneAccessStatus = await request('/api/phone-access', {method: 'POST', body: JSON.stringify({action})});
-    toast(action.endsWith('-at-login') ? 'Login preference saved.' : phoneAccessStatus.message);
+    toast(action.endsWith('-at-login') ? 'Login preference saved.' : action.endsWith('-chat')
+      ? (phoneAccessStatus.chat ? 'Phone chat enabled.' : 'Phone chat disabled.') : phoneAccessStatus.message);
   } catch (error) {
     await loadPhoneAccess();
     phoneAccessStatus = {...phoneAccessStatus, message: error.message};
@@ -68,6 +72,7 @@ function bindPhoneAccess() {
   $('private-phone-enable').onclick = () => changePhoneAccess('enable');
   $('private-phone-check').onclick = () => changePhoneAccess('check');
   $('private-phone-repair').onclick = () => changePhoneAccess('repair');
+  $('private-phone-chat').onclick = () => changePhoneAccess(phoneAccessStatus?.chat ? 'disable-chat' : 'enable-chat');
   $('private-phone-login').onclick = () => changePhoneAccess(phoneAccessStatus?.start_at_login ? 'stop-at-login' : 'start-at-login');
   $('private-phone-disable').onclick = () => changePhoneAccess('disable');
   $('private-phone-copy').onclick = async () => {
