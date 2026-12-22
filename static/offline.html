@@ -1,3 +1,13 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Workdesk · Offline</title></head>
-<body><main><h1>Workdesk cannot be reached</h1><p>Check your internet connection. If you connect through your Mac, keep it awake and running Workdesk, with Tailscale connected on both devices.</p><p>Your saved work stays on the computer running Workdesk. New changes are saved only when Workdesk confirms them.</p><p><a href="/">Try again</a></p></main></body></html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workdesk · Reconnecting</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.6 system-ui,sans-serif}
+main{max-width:30rem;margin:12vh auto;padding:1.5rem}h1{line-height:1.25;font-size:1.6rem}
+small{font-weight:600}a{display:inline-block;padding:.6rem 1rem;background:#1263bc;color:white;border-radius:.55rem;text-decoration:none}
+</style></head>
+<body><main><small>GitHub Workdesk</small><h1>Waiting for Workdesk</h1>
+<p>Check your internet connection. For a private connection, keep Tailscale connected on both devices and your Mac awake with Workdesk running.</p>
+<p>Your saved work stays on the computer running Workdesk. Reconnecting will not resubmit any changes.</p>
+<p role="status" id="status">Trying to reconnect…</p><a href="/">Try again</a></main>
+<script src="/static/offline.js"></script></body></html>

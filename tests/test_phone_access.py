@@ -28,6 +28,7 @@ class TestPhoneHTTP(unittest.TestCase):
         app.init_db()
         cls.access = phone.Access(app.default_data_dir, app.WorkdeskAPI)
         cls.access.config = CONFIG.copy()
+        cls.access.verified = True
         handler = phone.gateway_handler(app.WorkdeskAPI, cls.access)
         handler.log_message = lambda *args: None
         cls.server = ThreadingHTTPServer(('127.0.0.1', 0), handler)
@@ -60,10 +61,11 @@ class TestPhoneHTTP(unittest.TestCase):
     def test_owner_reads_dashboard_and_installs_home_screen_assets(self):
         status, data, headers = self.request('GET', '/api/dashboard')
         self.assertEqual(status, 200)
-        self.assertEqual(data['phone_access'], {'remote': True, 'url': ORIGIN})
+        self.assertTrue(data['phone_access']['remote'])
+        self.assertEqual(data['phone_access']['url'], ORIGIN)
         self.assertEqual(data['storage']['database_path'], str(Path(self.temp.name).resolve() / 'workdesk.sqlite3'))
         self.assertEqual(headers['X-Frame-Options'], 'DENY')
-        for path in ['/', '/manifest.webmanifest', '/sw.js', '/static/offline.html', '/static/phone-access.js']:
+        for path in ['/', '/manifest.webmanifest', '/sw.js', '/static/offline.html', '/static/offline.js', '/static/phone-access.js']:
             self.assertEqual(self.request('GET', path)[0], 200, path)
         self.assertEqual(self.request('GET', '/api/zulip/settings')[0], 404)
         self.assertEqual(self.request('GET', '/api/zulip/mentions')[0], 404)
@@ -114,6 +116,19 @@ class TestPhoneHTTP(unittest.TestCase):
             self.assertEqual(self.request('GET', '/api/dashboard')[0], 403)
             self.assertEqual(self.request('POST', '/api/tasks', {'title': 'Not saved'})[0], 403)
 
+    def test_device_controls_require_verified_gateway_and_same_origin(self):
+        push = Mock()
+        with patch.object(self.access, 'push', push):
+            for name in ('subscribe', 'unsubscribe', 'status', 'test'):
+                path = '/api/push/' + name
+                self.assertEqual(self.request('POST', path, {}, {'Origin':'https://other.test'})[0], 400)
+                self.assertEqual(self.request('POST', path, {}, {'Tailscale-User-Login':None})[0], 403)
+                with patch.object(self.access, 'verified', False):
+                    self.assertEqual(self.request('POST', path, {})[0], 403)
+            self.assertFalse(push.mock_calls)
+            self.assertEqual(self.request('POST', '/api/push/subscribe', {'endpoint':'test'})[0], 200)
+            push.subscribe.assert_called_once_with({'endpoint':'test'}, 'private')
+
 
 class TestPhoneSetup(unittest.TestCase):
     def setUp(self):
@@ -123,6 +138,23 @@ class TestPhoneSetup(unittest.TestCase):
         self.gateway = patch.object(self.access, 'start_gateway', side_effect=lambda: setattr(self.access, 'server', Mock()))
         self.gateway.start()
         self.addCleanup(self.gateway.stop)
+
+    def test_login_agent_starts_this_checkout_without_browser_or_secrets(self):
+        import plistlib
+        from src.workdesk.hosting import login_start
+        folder = Path(self.temp.name)
+        target = folder / 'LaunchAgents' / 'test.plist'
+        with patch.object(login_start, 'path', return_value=target), \
+                patch.object(login_start.sys, 'platform', 'darwin'), \
+                patch.dict(os.environ, {'GH_TOKEN': 'fictional', 'WORKDESK_DATA_DIR': str(folder)}):
+            login_start.configure(True, folder, 8765)
+            config = plistlib.loads(target.read_bytes())
+            self.assertTrue(config['RunAtLoad'])
+            self.assertEqual(config['ProgramArguments'][2:], ['--no-browser', '--port', '8765'])
+            self.assertNotIn('GH_TOKEN', config['EnvironmentVariables'])
+            self.assertEqual(config['EnvironmentVariables']['WORKDESK_DATA_DIR'], str(folder))
+            login_start.configure(False, folder, 8765)
+            self.assertFalse(target.exists())
 
     def test_enable_verifies_and_persists_private_route(self):
         with patch.object(phone, 'current_identity', return_value=CONFIG.copy()), patch.object(phone, 'run_cli', side_effect=[{}, None, SERVE]) as cli:
@@ -197,6 +229,31 @@ class TestPhoneSetup(unittest.TestCase):
         self.access.start()
         self.assertIsNone(self.access.config)
         self.assertIsNone(self.access.server)
+
+    def test_delayed_tailscale_reconnects_without_overwriting_a_route(self):
+        self.access.save_config(CONFIG)
+        self.access.start()
+        stop = Mock()
+        stop.is_set.side_effect = [False, False, True]
+        with patch.object(phone, 'current_identity', side_effect=[ValueError('Stopped'), CONFIG]), \
+                patch.object(phone, 'run_cli', return_value=SERVE) as cli:
+            self.access.monitor(stop)
+        self.assertTrue(self.access.verified)
+        cli.assert_called_once_with('serve', 'status', '--json')
+        self.assertEqual(self.access.info()['url'], ORIGIN)
+
+    def test_repair_only_recreates_a_missing_private_mapping(self):
+        self.access.config = CONFIG
+        with patch.object(phone, 'current_identity', return_value=CONFIG), \
+                patch.object(phone, 'run_cli', side_effect=[{}, None, SERVE]) as cli:
+            self.assertTrue(self.access.change('repair')['verified'])
+            self.assertEqual(cli.call_args_list[1].args, ('serve', '--bg', '--https=8443', '--yes', phone.TARGET))
+        with patch.object(phone, 'current_identity', return_value=CONFIG), \
+                patch.object(phone, 'run_cli', return_value={'TCP':{'8443':{'TCPForward':'other'}}}) as cli:
+            with self.assertRaisesRegex(ValueError, 'already in use'):
+                self.access.change('repair')
+            self.assertFalse(self.access.verified)
+            cli.assert_called_once()
 
     def test_check_detects_account_change(self):
         self.access.config = CONFIG.copy()

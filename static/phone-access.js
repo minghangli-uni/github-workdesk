@@ -2,7 +2,7 @@
 let phoneAccessStatus = null;
 let phoneAccessLoading = false;
 let phoneAccessStarted = false;
-let privateMobileStarted = false;
+let phoneStatusChecked = 0;
 
 function renderPhoneAccess() {
   const data = state.data;
@@ -21,26 +21,31 @@ function renderPhoneAccess() {
     $('auth-hint').textContent = 'If GitHub needs reconnecting, run “gh auth login” on your Mac.';
     for (const id of ['notification-browser-permission', 'notification-background-install', 'notification-background-remove', 'notification-local-note', 'local-reminder-card']) $(id).classList.add('hidden');
     $('notification-alert-label').textContent = 'Show alerts on your Mac';
-    $('notification-delivery-note').textContent = 'The inbox updates while this app is open. Alerts while the iPhone app is closed are not enabled. Manage Mac background checks from your Mac.';
-    if (!privateMobileStarted) {
-      privateMobileStarted = true;
-      const manifest = document.createElement('link');
-      manifest.rel = 'manifest'; manifest.href = '/manifest.webmanifest'; document.head.appendChild(manifest);
-      if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
-    }
+    $('notification-delivery-note').textContent = 'Enable phone notifications separately under Workdesk everywhere. Your Mac needs to be awake and connected.';
+    $('private-phone-hint').textContent = 'Keep Tailscale connected to open your inbox. No additional GitHub sign-in is required.';
+    $('private-phone-login').classList.add('hidden');
     return;
   }
   const status = phoneAccessStatus;
-  $('private-phone-status').textContent = phoneAccessLoading ? 'Checking your private connection…' : status?.message || (status?.installed ? 'Tailscale is installed. Connect it, then enable iPhone access.' : 'Install and connect Tailscale on both devices to get started.');
+  $('private-phone-status').textContent = phoneAccessLoading ? 'Checking your private connection…' : status?.message || (status?.installed ? 'Tailscale is installed. Connect it, then enable phone access.' : 'Install and connect Tailscale on both devices to get started.');
   $('private-phone-enable').disabled = phoneAccessLoading || !status?.installed || !!status?.enabled;
   $('private-phone-enable').classList.toggle('hidden', !!status?.enabled);
   $('private-phone-check').disabled = phoneAccessLoading;
   $('private-phone-disable').disabled = phoneAccessLoading;
   $('private-phone-disable').classList.toggle('hidden', !status?.enabled);
-  if (!phoneAccessStarted) { phoneAccessStarted = true; loadPhoneAccess(); }
+  $('private-phone-repair').classList.toggle('hidden', !status?.enabled || status.verified);
+  $('private-phone-repair').disabled = phoneAccessLoading;
+  $('private-phone-login').classList.toggle('hidden', data.platform !== 'darwin');
+  $('private-phone-login').disabled = phoneAccessLoading || !status;
+  $('private-phone-login').textContent = status?.start_at_login ? 'Turn off login startup' : 'Start Workdesk at login';
+  $('private-phone-hint').textContent = [status?.start_at_login ? 'Workdesk starts automatically at Mac login.' : '',
+    status?.push_error || 'Enable GitHub alerts in Settings on each phone.'].filter(Boolean).join(' ');
+  if (!phoneAccessStarted || (!phoneAccessLoading && Date.now() - phoneStatusChecked > 30000)) loadPhoneAccess();
 }
 
 async function loadPhoneAccess() {
+  phoneAccessStarted = true;
+  phoneStatusChecked = Date.now();
   try { phoneAccessStatus = await request('/api/phone-access'); }
   catch (error) { phoneAccessStatus = {...phoneAccessStatus, message: 'Could not check phone access: ' + error.message}; }
   renderPhoneAccess();
@@ -51,7 +56,7 @@ async function changePhoneAccess(action) {
   phoneAccessLoading = true; renderPhoneAccess();
   try {
     phoneAccessStatus = await request('/api/phone-access', {method: 'POST', body: JSON.stringify({action})});
-    toast(phoneAccessStatus.message);
+    toast(action.endsWith('-at-login') ? 'Login preference saved.' : phoneAccessStatus.message);
   } catch (error) {
     await loadPhoneAccess();
     phoneAccessStatus = {...phoneAccessStatus, message: error.message};
@@ -62,9 +67,11 @@ async function changePhoneAccess(action) {
 function bindPhoneAccess() {
   $('private-phone-enable').onclick = () => changePhoneAccess('enable');
   $('private-phone-check').onclick = () => changePhoneAccess('check');
+  $('private-phone-repair').onclick = () => changePhoneAccess('repair');
+  $('private-phone-login').onclick = () => changePhoneAccess(phoneAccessStatus?.start_at_login ? 'stop-at-login' : 'start-at-login');
   $('private-phone-disable').onclick = () => changePhoneAccess('disable');
   $('private-phone-copy').onclick = async () => {
-    try { await navigator.clipboard.writeText($('private-phone-address').value); toast('Private address copied. Open it on your iPhone with Tailscale connected.'); }
+    try { await navigator.clipboard.writeText($('private-phone-address').value); toast('Private address copied. Open it on your phone with Tailscale connected.'); }
     catch (_) { $('private-phone-address').select(); toast('Select and copy the private address above.'); }
   };
 }

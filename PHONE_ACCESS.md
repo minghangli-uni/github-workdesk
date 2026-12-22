@@ -1,51 +1,83 @@
-# Workdesk on your Mac and iPhone
+# Workdesk on your Mac and phone
 
 Your Mac runs Workdesk and keeps its SQLite database and automatic backups. Your
-iPhone opens that same workspace through a private HTTPS connection provided by
-Tailscale. Render is not involved. This is an installable web app, not an App Store
-app. No database migration or second GitHub login is needed.
+iPhone or Android phone opens that same workspace through a private HTTPS connection provided by
+Tailscale. Install it as a web app. No database migration or second GitHub login is needed.
 
 ## One-time setup
 
 1. Start Workdesk on your Mac by double-clicking `start.command`. Open
    <http://127.0.0.1:8765>.
 2. Install [Tailscale for Mac](https://tailscale.com/download/mac) and
-   [Tailscale for iPhone](https://tailscale.com/download/ios). Open each app, sign
+   [Tailscale for iPhone](https://tailscale.com/download/ios) or
+   [Android](https://tailscale.com/download/android). Open each app, sign
    in to the **same Tailscale account**, approve its VPN setup, and connect it.
    Use your own account on both devices; tagged devices are not supported.
 3. In [Tailscale DNS settings](https://login.tailscale.com/admin/dns), enable
    **MagicDNS** and **HTTPS Certificates**. Tailscale's HTTPS setup explains the
    certificate transparency implications for your Mac's DNS name.
 4. In Workdesk on the Mac, open **Settings → Connect to your Mac**. Click
-   **Check connection**, then **Enable iPhone access**.
+   **Check connection**, then **Enable phone access**.
 5. Copy the displayed private address (it ends in `.ts.net:8443`). Open it in
-   **Safari on your iPhone**, with Tailscale connected.
-6. Use **Share → Add to Home Screen**. If Safari offers **Open as Web App**, leave
-   it enabled. Launch Workdesk from the new icon.
+   **Safari on iPhone** or **Chrome on Android**, with Tailscale connected.
+6. On iPhone, use **Share → Add to Home Screen**. If Safari offers **Open as Web App**, leave
+   it enabled. Launch Workdesk from the new icon. On Android you can also
+   choose **Add to Home screen** in Chrome.
 
 On a Mac with macOS Sonoma or later, Safari's **File → Add to Dock** installs the
 local Workdesk address as a web app. The icon opens Workdesk; it does not start
-the Python server. Keep `start.command` running, or run it again when needed.
+the Python server. Choose **Start Workdesk at login** in **Connect to your Mac**
+to start it in the background at subsequent macOS logins. Keep the checkout and
+Python environment in place. If you move them, turn startup off and on again.
+**Turn off login startup** cancels future starts and leaves the current session running.
+Make sure Tailscale also connects on login. Workdesk waits for it without changing
+your VPN settings.
 
 Tailscale's [Personal plan](https://tailscale.com/pricing) is free for eligible
 non-commercial personal use. Check its terms for work use. Tailscale coordinates
 your private connection; it does not host the Workdesk database. This setup does
 not sign you up for a paid plan.
 
+## Optional system notifications
+
+Phone access works with the standard library. For alerts, install the optional
+packages in the same environment that runs Workdesk. From the repository root
+with the server stopped, run
+
+```sh
+python3 -m venv .venv  # only if you do not already have one
+.venv/bin/python -m pip install -r requirements-phone.txt
+.venv/bin/python app.py
+```
+
+If you switch Python environments, set up login startup again.
+
+1. Keep **Automatically check GitHub** on. On iPhone (iOS 16.4 or later), open
+   Workdesk from the Home Screen icon. On Android open it in Chrome.
+2. On each phone select **Settings → Workdesk everywhere → Enable device notifications**.
+   Allow notifications, then use **Send test alert**. Check the system notification
+   center. Banner and lock screen visibility follow your device settings.
+3. Alerts work with the web app closed. A notification shows only a count of
+   new GitHub updates. Tap it to open the inbox over Tailscale. Zulip stays on the Mac.
+   The first subscription skips existing activity. Workdesk Focus Mode pauses delivery
+   until switched off, then groups remaining unread updates. Desktop alerts are separate.
+4. Turn off notifications on that device to unsubscribe. Turning off phone access on
+   the Mac revokes subscriptions. Enable notifications again after reconnecting.
+
 ## What works and what must stay on
 
 - Tasks, contributions, notes, sync, settings, and notification history use the
-  same Mac database. A successful Save on the iPhone is saved on the Mac.
+  same Mac database. A successful Save on the phone is saved on the Mac.
 - **Save backup on your Mac** creates a Mac backup. Download/export buttons save
   an additional copy on the device where you tap them.
 - Keep the Mac awake, connected to the internet and Tailscale, and running
   Workdesk. A Home Screen icon does not make the phone independent of the Mac.
-- The inbox refreshes while Workdesk is open on the iPhone. **Closed-app iPhone
-  push alerts are not part of this setup.** Mac notification checks keep their
-  existing settings.
+- After a successful online visit, the offline screen retries automatically when
+  the connection returns. Workdesk checks the saved identity and HTTPS route
+  again after a restart. It will not sign in to Tailscale on your behalf.
 - With the Mac offline, Workdesk shows an offline message. Private work records
   are not cached for offline use; unfinished edits are not saved automatically.
-- Turn off access from **Settings → Turn off iPhone access** on the Mac. The
+- Turn off access from **Settings → Turn off phone access** on the Mac. The
   gateway stops accepting requests immediately. Saved work is not deleted.
 
 ## Troubleshooting
@@ -54,7 +86,7 @@ not sign you up for a paid plan.
   version, enable its **Settings → CLI integration** if needed. Click Check
   connection again.
 - **HTTPS setup failed:** confirm both devices are connected, and enable HTTPS
-  certificates and MagicDNS in Tailscale DNS settings. Retry Enable iPhone access.
+  certificates and MagicDNS in Tailscale DNS settings. Retry Enable phone access.
 - **Port 8443 already in use:** Workdesk leaves existing Serve/Funnel mappings
   alone. Review `tailscale serve status` and free that port if appropriate. Do not
   reset all routes just to install Workdesk.
@@ -63,9 +95,14 @@ not sign you up for a paid plan.
 - **Mac account or DNS name changed:** turn phone access off and on again from
   the Mac, then use the new address on the phone.
 - **Phone cannot connect:** check the Mac is awake and Workdesk is running, then
-  use Check connection. Tailscale access rules must allow your iPhone to reach
+  use Check connection. Tailscale access rules must allow your phone to reach
   this Mac on TCP 8443. A successful configuration check is not an end-to-end
-  iPhone connectivity test.
+  phone connectivity test.
+- If the private route disappeared, choose **Repair connection** on the Mac.
+  This only restores the saved account and address on an unused port.
+- If a test alert is missing, check the browser and system notification settings,
+  including Focus or Do Not Disturb. Re-enable notifications after clearing site
+  data or reinstalling the web app.
 
 ## Implementation and security
 
@@ -84,4 +121,4 @@ The owner login and private hostname are stored in `phone-access.json` beside th
 database with owner-only file permissions. They are excluded from database
 exports/backups; set up phone access again after moving to another Mac. No GitHub
 token or Tailscale password is copied into this file. The service worker caches
-only a generic offline page, not API responses or saved work.
+only a generic offline page and its reconnect script, not API responses or saved work.

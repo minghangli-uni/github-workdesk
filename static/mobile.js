@@ -16,7 +16,14 @@ function renderMobile() {
   const hosted = !!state.data?.hosted;
   document.body.classList.toggle('hosted', hosted);
   $('cloud-account').classList.toggle('hidden', !hosted);
-  $('phone-settings').classList.toggle('hidden', !hosted);
+  const remote = !!state.data?.phone_access?.remote;
+  $('phone-settings').classList.toggle('hidden', !hosted && !remote);
+  $('hosted-import').classList.toggle('hidden', !hosted);
+  $('push-test').classList.toggle('hidden', !remote);
+  if (remote) {
+    $('cloud-sync-note').textContent = 'Alerts show the number of new GitHub updates. Tap one to open your inbox. Your Mac must be running Workdesk. Focus Mode pauses delivery.';
+    setupDevicePush(state.data.phone_access.push);
+  }
   if (!hosted) return;
   $('cloud-user').textContent = '@' + state.data.cloud.login;
   $('settings-username').disabled = true;
@@ -36,31 +43,52 @@ function renderMobile() {
   $('notification-alert-label').textContent = 'Send alerts to enabled devices';
   $('notification-delivery-note').textContent = 'Checks run on the hosted server, including while your Mac is off. Enable notifications on each device below.';
   $('cloud-sync-note').textContent = `After your first sync, your work refreshes about every ${state.data.cloud.sync_interval / 60} minutes. Notification checks use your frequency above.`;
-  $('push-server-status').textContent = state.data.cloud.push.errors.join(' ');
-  $('install-help').classList.toggle('hidden', installedWorkdesk());
   $('backup-import').disabled = !!state.data.tasks.length || !!state.data.runs.length || !!state.data.contributions?.items?.length;
+  setupDevicePush(state.data.cloud.push);
+}
+
+function setupDevicePush(push) {
+  $('push-server-status').textContent = push?.errors?.join(' ') || '';
+  $('install-help').classList.toggle('hidden', installedWorkdesk());
   if (!workdeskMobileStarted) {
     workdeskMobileStarted = true;
-    const manifest = document.createElement('link');
-    manifest.rel = 'manifest'; manifest.href = '/manifest.webmanifest'; document.head.appendChild(manifest);
+    if (!document.querySelector('link[rel="manifest"]')) {
+      const manifest = document.createElement('link');
+      manifest.rel = 'manifest'; manifest.href = '/manifest.webmanifest'; document.head.appendChild(manifest);
+    }
     if ('serviceWorker' in navigator) {
       workdeskRegistration = navigator.serviceWorker.register('/sw.js').then(async registration => {
         await navigator.serviceWorker.ready;
-        if ('PushManager' in window) {
+        if (state.data.hosted && 'PushManager' in window) {
           const subscription = await registration.pushManager.getSubscription();
           if (subscription) await request('/api/push/subscribe', {method: 'POST', body: JSON.stringify(subscription)});
         }
-        await updateDeviceStatus(registration);
+        await updateDeviceStatus(registration).catch(error => {
+          $('push-device-status').textContent = 'Unable to verify this device. ' + error.message;
+        });
         return registration;
-      }).catch(() => { $('push-device-status').textContent = 'Notifications could not be set up. Reload Workdesk to retry.'; return null; });
+      }).catch(() => {
+        workdeskMobileStarted = false;
+        $('push-device-status').textContent = 'Notifications could not be set up. Reload Workdesk to retry.';
+        return null;
+      });
     } else $('push-device-status').textContent = 'Use Safari, Chrome, or Firefox over HTTPS for device notifications.';
   }
 }
 async function updateDeviceStatus(registration) {
   const subscription = registration?.pushManager ? await registration.pushManager.getSubscription() : null;
-  $('push-device-status').textContent = subscription ? 'Notifications are enabled on this device.' : 'Notifications are off on this device.';
-  $('push-enable').disabled = !!subscription;
-  $('push-disable').disabled = !subscription;
+  const phone = state.data.phone_access;
+  const available = !phone?.remote || !!phone.push?.public_key;
+  let active = !!subscription && available;
+  if (active && phone?.remote) {
+    const result = await request('/api/push/status', {method:'POST', body:JSON.stringify({endpoint:subscription.endpoint})});
+    active = result.subscribed;
+  }
+  $('push-device-status').textContent = !available ? 'Phone alerts are unavailable on the Mac.' :
+    active ? 'Notifications are enabled on this device.' : 'Notifications are off on this device.';
+  $('push-enable').disabled = active || !available;
+  $('push-test').disabled = !active;
+  $('push-disable').disabled = !subscription || !available;
 }
 async function enableDevicePush() {
   if (appleMobile() && !installedWorkdesk()) {
@@ -74,12 +102,19 @@ async function enableDevicePush() {
     if (permission !== 'granted') throw Error('Allow Workdesk notifications in your device settings, then try again.');
     const registration = await workdeskRegistration;
     if (!registration) throw Error('Reload Workdesk to finish setting up notifications.');
-    const subscription = await registration.pushManager.getSubscription() || await registration.pushManager.subscribe({
-      userVisibleOnly: true, applicationServerKey: applicationKey(state.data.cloud.push.public_key)
+    const key = applicationKey((state.data.phone_access?.push || state.data.cloud.push).public_key);
+    let subscription = await registration.pushManager.getSubscription();
+    const previous = subscription?.options?.applicationServerKey;
+    if (previous && (previous.byteLength !== key.length || new Uint8Array(previous).some((v,i) => v !== key[i]))) {
+      await subscription.unsubscribe();
+      subscription = null;
+    }
+    subscription ||= await registration.pushManager.subscribe({
+      userVisibleOnly: true, applicationServerKey: key
     });
     await request('/api/push/subscribe', {method: 'POST', body: JSON.stringify(subscription)});
     await updateDeviceStatus(registration);
-    toast('Notifications enabled on this device. Your Mac can be off.');
+    toast(state.data.phone_access?.remote ? 'Phone alerts enabled. Try sending a test alert.' : 'Notifications enabled on this device. Your Mac can be off.');
   } catch (error) { toast(error.message, true); }
 }
 async function disableDevicePush() {
@@ -118,6 +153,28 @@ async function importWorkdeskBackup(event) {
   finally { event.target.value = ''; }
 }
 function bindMobile() {
+  $('push-test').onclick = async () => {
+    $('push-test').disabled = true;
+    try {
+      const registration = await workdeskRegistration;
+      const subscription = await registration.pushManager.getSubscription();
+      if (!subscription) throw Error('Enable notifications first.');
+      await request('/api/push/test', {method:'POST', body:JSON.stringify({endpoint:subscription.endpoint})});
+      toast('Test sent. Check your phone’s notification center.');
+    } catch (error) { toast(error.message, true); }
+    finally { $('push-test').disabled = false; }
+  };
+  const reconnect = () => {
+    if (location.protocol !== 'https:' || document.hidden) return;
+    if ($('modal-backdrop').classList.contains('hidden')) refresh(true);
+    refreshNotifications();
+    if (state.data?.phone_access?.remote && workdeskRegistration) {
+      workdeskRegistration.then(reg => reg && updateDeviceStatus(reg)).catch(() => {});
+    }
+  };
+  window.addEventListener('online', reconnect);
+  window.addEventListener('pageshow', event => { if (event.persisted) reconnect(); });
+  document.addEventListener('visibilitychange', reconnect);
   $('push-enable').onclick = enableDevicePush;
   $('push-disable').onclick = disableDevicePush;
   $('cloud-signout').onclick = signOutWorkdesk;

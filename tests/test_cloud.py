@@ -265,6 +265,44 @@ class CloudTests(unittest.TestCase):
         self.assertNotIn('cache.put', worker)
         self.assertIn("cache.add('/static/offline.html')", worker)
 
+    def test_private_devices_survive_restart_and_respect_focus_without_desktop_alerts(self):
+        from src.workdesk.hosting import phone_push
+        def start():
+            return phone_push.create(core.default_data_dir(), {'owner':'owner@example.test'},
+                                     core.db_conn, 'https://mac.example.ts.net:8443')
+        with core.db_conn() as con:
+            con.execute("UPDATE notification_monitor SET username='test-user' WHERE id=1")
+            con.execute("UPDATE settings SET value='false' WHERE key='desktop_notifications'")
+        self.add_notification(1)
+        apple = self.subscription()
+        android = {**self.subscription('two'), 'endpoint': 'https://fcm.googleapis.com/fcm/send/sample'}
+        push = start()
+        for device in (apple, android):
+            push.subscribe(device, 'private')
+        reopened = start()
+        self.assertEqual(push.public_key, reopened.public_key)
+        self.assertTrue(reopened.device(apple['endpoint'])['subscribed'])
+        with patch('src.workdesk.hosting.cloud_push.webpush', return_value=Mock(status_code=201)) as send:
+            reopened.flush()
+            self.add_notification(2)
+            with core.db_conn() as con:
+                con.execute("INSERT OR REPLACE INTO settings VALUES ('notification_focus','true')")
+            reopened.flush()
+            send.assert_not_called()
+            with core.db_conn() as con:
+                con.execute("UPDATE settings SET value='false' WHERE key='notification_focus'")
+            reopened.flush()
+            reopened.flush()
+            self.assertEqual(send.call_count, 2)
+            for call in send.call_args_list:
+                self.assertNotIn('Private repository', call.kwargs['data'])
+                self.assertIn('1 new GitHub update', call.kwargs['data'])
+            reopened.device(apple['endpoint'], test=True)
+            self.assertEqual(send.call_count, 3)
+            phone_push.revoke(core.default_data_dir(), {'owner':'owner@example.test'}, 'https://mac.example.ts.net:8443')
+            with self.assertRaises(ValueError):
+                start().device(apple['endpoint'], test=True)
+
     def test_push_baseline_and_delivery_are_deduplicated(self):
         self.login()
         self.add_notification(1)

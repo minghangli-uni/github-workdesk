@@ -41,6 +41,7 @@ from .ai import work_report as ai_work_report
 from .github import contributions, pr_dependencies, pr_readiness, sync_diagnostics
 from .github import rate_limit as github_rate
 from .hosting import phone_access
+from .hosting import login_start
 from .notifications import mac_alerts
 from .notifications import zulip_mentions
 from .notifications import service as notifications
@@ -1757,13 +1758,19 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
                     return self.send_json({'focus': focus})
                 if path == '/api/notifications/check':
                     return self.send_json(NOTIFICATIONS.poll(retry=True))
-                return self.send_json(PHONE_ACCESS.change(payload.get('action')))
+                action = payload.get('action')
+                if action in ('start-at-login', 'stop-at-login'):
+                    if self.headers.get_all('Origin') != [f'http://{self.headers.get("Host")}']:
+                        return self.send_json({'error': 'Use the local Workdesk page.'}, 403)
+                    login_start.configure(action == 'start-at-login', default_data_dir(), self.server.server_port)
+                    return self.send_json(PHONE_ACCESS.info())
+                return self.send_json(PHONE_ACCESS.change(action))
             except Exception as exc:
                 return self.handle_error(exc)
         return super().do_POST()
 
 
-PHONE_ACCESS = phone_access.Access(default_data_dir, WorkdeskAPI)
+PHONE_ACCESS = phone_access.Access(default_data_dir, WorkdeskAPI, db_conn)
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -1884,6 +1891,7 @@ def main():
 
 def serve(httpd, url, no_browser):
     PHONE_ACCESS.start()
+    threading.Thread(target=PHONE_ACCESS.monitor, args=(NOTIFICATIONS.stop,), daemon=True).start()
     print(f'\n  GitHub Workdesk  {url}\n  Database: {default_data_dir() / "workdesk.sqlite3"}\n  Ctrl+C to stop\n', flush=True)
     threading.Thread(target=NOTIFICATIONS.run, daemon=True).start()
     threading.Thread(target=ZULIP_MENTIONS.run, args=(NOTIFICATIONS.stop,), daemon=True).start()
