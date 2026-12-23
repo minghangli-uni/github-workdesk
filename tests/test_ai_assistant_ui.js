@@ -31,6 +31,64 @@ function chatHarness(request, writeText) {
     send:() => context.sendAIMessage({preventDefault() {}}), messages};
 }
 
+function exampleHarness() {
+  const chat = chatHarness(() => assert.fail('Choosing an example should not send a message'));
+  const {context, get, prompt} = chat;
+  const sources = ['daily','prs','issues','contributions','notifications','completed'].map(value => ({value}));
+  get('ai-context-options').querySelectorAll = selector =>
+    selector === 'input:checked' ? sources.filter(source => source.checked) : sources;
+  get('ai-work-item-toggle').setAttribute = () => {};
+  get('ai-send').firstChild = {};
+  context.renderAISources = () => {};
+  context.window = {confirm:() => assert.fail('Unexpected draft replacement')};
+  prompt.focus = () => { chat.focused = true; };
+  return chat;
+}
+
+test('examples fill an editable draft and select only the matching Workdesk sources', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../static/index.html'), 'utf8');
+  const [visible, more] = html.split('<details id="ai-more-examples">');
+  const keys = markup => Array.from(markup.matchAll(/data-ai-starter="([^"]+)"/g), match => match[1]);
+  assert.deepEqual(keys(visible), ['daily','prs','notifications']);
+  assert.deepEqual(keys(more), ['reviews','issues','standup']);
+  const chat = exampleHarness();
+  const {context, get, prompt} = chat;
+  context.state.view = 'daily-work';
+  context.dailyView = {report:{start:'2026-12-01',end:'2026-12-04',from:'08:00',to:'17:00'}};
+  const examples = {daily:['daily'], prs:['prs'], notifications:['notifications'], reviews:['prs'],
+    issues:['issues'], standup:['daily']};
+  for (const [key, expected] of Object.entries(examples)) {
+    chat.focused = false;
+    get('ai-start-date').value = '';
+    context.applyAIStarter(key);
+    assert.equal(chat.focused, true);
+    assert.ok(prompt.value.trim());
+    assert.deepEqual(Array.from(vm.runInContext('aiSources()', context)), expected);
+    assert.equal(get('ai-start-date').value, expected.includes('daily') ? '2026-12-01' : '');
+  }
+  assert.deepEqual(chat.messages, []);
+  get('ai-more-examples').open = true;
+  chat.show(null);
+  assert.equal(get('ai-more-examples').open, false);
+  assert.equal(get('ai-transcript').scrollTop, 0);
+});
+
+test('cancelling an example leaves edited text, dictation and selected sources intact', () => {
+  const {context, prompt, setDraft} = exampleHarness();
+  context.applyAIStarter('reviews');
+  const edited = prompt.value + ' Include team requests.';
+  setDraft(edited, true);
+  context.window.confirm = () => false;
+  context.applyAIStarter('issues');
+  assert.equal(prompt.value, edited);
+  assert.equal(vm.runInContext('aiPanel.dictatedDraft', context), true);
+  assert.deepEqual(Array.from(vm.runInContext('aiSources()', context)), ['prs']);
+  context.window.confirm = () => true;
+  context.applyAIStarter('issues');
+  assert.notEqual(prompt.value, edited);
+  assert.deepEqual(Array.from(vm.runInContext('aiSources()', context)), ['issues']);
+});
+
 test('phone chat shows the Mac model without connection controls or history deletion', async () => {
   const paths = [];
   const {context,get} = chatHarness(async path => {
