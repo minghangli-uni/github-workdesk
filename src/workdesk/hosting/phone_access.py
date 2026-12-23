@@ -163,21 +163,26 @@ def gateway_handler(api, access):
             self.send_header('Referrer-Policy', 'same-origin')
             super().end_headers()
 
+        def serve_static(self, file_name, content_type):
+            # The API routes supply only allowlisted package files.
+            body = (PROJECT_ROOT / 'static' / file_name).read_bytes()
+            cache = 'no-cache'
+            if file_name == 'index.html':
+                body = phone_index(body)
+            elif file_name.endswith(('.js', '.css')) and file_name != 'sw.js':
+                if parse_qs(urlparse(self.path).query).get('v') == [asset_version(body)]:
+                    cache = 'private, max-age=31536000, immutable'
+            return self.send_content(body, content_type, cache)
+
         def send_content(self, body, content_type, cache, code=200, headers=None):
-            uri = urlparse(self.path)
             headers = dict(headers or {})
-            if self.command == 'GET' and code == 200:
-                if uri.path == '/':
-                    body = phone_index(body)
-                elif uri.path.startswith('/static/') and uri.path.endswith(('.js', '.css')):
-                    if parse_qs(uri.query).get('v') == [asset_version(body)]:
-                        cache = 'private, max-age=31536000, immutable'
-                if (len(body) > 1024 and (content_type.startswith('text/') or
-                                         uri.path in ('/api/dashboard', '/api/notifications'))):
-                    headers['Vary'] = 'Accept-Encoding'
-                    if accepts_gzip(self.headers.get('Accept-Encoding', '')):
-                        body = gzip.compress(body, compresslevel=1)
-                        headers['Content-Encoding'] = 'gzip'
+            compressible = (content_type.startswith('text/') or
+                            urlparse(self.path).path in ('/api/dashboard', '/api/notifications'))
+            if self.command == 'GET' and code == 200 and len(body) > 1024 and compressible:
+                headers['Vary'] = 'Accept-Encoding'
+                if accepts_gzip(self.headers.get('Accept-Encoding', '')):
+                    body = gzip.compress(body, compresslevel=1)
+                    headers['Content-Encoding'] = 'gzip'
             return super().send_content(body, content_type, cache, code, headers)
 
         def send_json(self, data, code=200):
