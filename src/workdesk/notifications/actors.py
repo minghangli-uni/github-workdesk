@@ -12,6 +12,18 @@ from ..workspace.work_item_links import WORK_LINK
 MAX_REQUESTS = 8
 LOOKUP_SECONDS = 8
 EVENT_SKEW_SECONDS = 30
+REVIEW_LABELS = {
+    'APPROVED': 'Approved',
+    'CHANGES_REQUESTED': 'Changes requested',
+    'COMMENTED': 'Commented',
+    'DISMISSED': 'Review dismissed',
+    'PENDING': 'Pending review',
+}
+
+
+def review_state(review):
+    state = review.get('state')
+    return state.strip().upper() if isinstance(state, str) else ''
 
 
 def login(user):
@@ -167,21 +179,31 @@ class Lookup:
         return isinstance(body, str) and bool(re.search(
             rf'(?<![\w@])@{re.escape(self.username)}(?![\w/-])', body, re.I))
 
-    def comment_label(self, comment, label, reason):
+    def comment_label(self, comment, prefix, reason):
         actor = login(comment.get('user'))
-        if not actor:
-            return ''
-        if comment.get('in_reply_to_id'):
-            label = 'Reply by'
         mention = ' · mentioned you' if reason == 'mention' and self.mentions_me(comment) else ''
+        if prefix == 'pullrequestreview-':
+            # A review's outcome belongs to this submission, not the current PR head.
+            state = review_state(comment)
+            outcome = REVIEW_LABELS.get(state)
+            if not actor:
+                return outcome + mention if outcome else ''
+            # A dismissed review names the reviewer, not the person who dismissed it.
+            label = 'Review dismissed · reviewer' if state == 'DISMISSED' else (outcome or 'PR review') + ' by'
+        elif not actor:
+            return ''
+        elif comment.get('in_reply_to_id'):
+            label = 'Reply by'
+        else:
+            label = 'Review comment by' if prefix == 'discussion_r' else 'Comment by'
         return f'{label} @{actor}{mention}'
 
     def comment_activity(self, repo, number, link, updated, reason):
         anchor = link.partition('#')[2]
-        for prefix, route, label in (
-            ('issuecomment-', 'issues/comments', 'Comment by'),
-            ('discussion_r', 'pulls/comments', 'Review comment by'),
-            ('pullrequestreview-', f'pulls/{number}/reviews', 'PR review by'),
+        for prefix, route in (
+            ('issuecomment-', 'issues/comments'),
+            ('discussion_r', 'pulls/comments'),
+            ('pullrequestreview-', f'pulls/{number}/reviews'),
         ):
             if not anchor.startswith(prefix) or not anchor[len(prefix):].isdigit():
                 continue
@@ -190,7 +212,7 @@ class Lookup:
                 break
             distance = min(time_distance(comment.get('submitted_at') or comment.get('created_at'), updated),
                            time_distance(comment.get('updated_at'), updated))
-            activity = self.comment_label(comment, label, reason)
+            activity = self.comment_label(comment, prefix, reason)
             if activity:
                 return activity, distance
             break
@@ -200,7 +222,7 @@ class Lookup:
         """Recover a missing or stale notification link without storing message bodies."""
         candidates = {}
 
-        def consider(comment, prefix, label):
+        def consider(comment, prefix):
             identifier = comment.get('id')
             if type(identifier) is not int or identifier <= 0:
                 return
@@ -213,33 +235,35 @@ class Lookup:
                            time_distance(comment.get('updated_at'), updated, past_only=True))
             if distance > EVENT_SKEW_SECONDS:
                 return
-            activity = self.comment_label(comment, label, item['reason'])
+            activity = self.comment_label(comment, prefix, item['reason'])
             if activity:
                 direct = item['reason'] == 'mention' and self.mentions_me(comment)
+                # Approvals and change requests are meaningful even without prose.
                 empty_review = prefix == 'pullrequestreview-' and not comment.get('body')
-                candidates[link] = ((not direct, empty_review, distance), activity)
+                placeholder = empty_review and review_state(comment) not in ('APPROVED', 'CHANGES_REQUESTED', 'DISMISSED')
+                check_inline = (empty_review and (placeholder or distance > 0)) or (item['reason'] == 'mention' and not direct)
+                candidates[link] = ((not direct, placeholder, distance), activity, check_inline)
 
         for event in timeline:
             if not isinstance(event, dict):
                 continue
             if event.get('event') == 'commented':
-                consider(event, 'issuecomment-', 'Comment by')
+                consider(event, 'issuecomment-')
             elif event.get('event') == 'reviewed':
-                consider(event, 'pullrequestreview-', 'PR review by')
+                consider(event, 'pullrequestreview-')
 
         # Inline replies are separate from the review summary in GitHub's timeline.
-        if not candidates or all(empty or (item['reason'] == 'mention' and indirect)
-                                 for (indirect, empty, _), _label in candidates.values()):
+        if all(check_inline for _, _, check_inline in candidates.values()):
             comments, _ = self.get(f'/repos/{repo}/pulls/{number}/comments',
                                    {'sort': 'updated', 'direction': 'desc', 'per_page': 30})
             if isinstance(comments, list):
                 for comment in comments:
                     if isinstance(comment, dict):
-                        consider(comment, 'discussion_r', 'Review comment by')
+                        consider(comment, 'discussion_r')
         if not candidates:
             return ''
-        best = min(rank for rank, _ in candidates.values())
-        matches = [(link, label) for link, (rank, label) in candidates.items() if rank == best]
+        best = min(rank for rank, _, _ in candidates.values())
+        matches = [(link, label) for link, (rank, label, _) in candidates.items() if rank == best]
         if len(matches) != 1:
             return ''
         item['comment_url'], activity = matches[0]

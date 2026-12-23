@@ -1,6 +1,16 @@
 import Foundation
 
 func testAlertPanelLayout() throws {
+    for (fragment, action) in [("pullrequestreview-123", "Open review"), ("discussion_r123", "Open comment"),
+                               ("issuecomment-123", "Open comment")] {
+        let card = Alert(id: 1, title: "Example PR", detail: "example/project",
+                         url: "https://github.com/example/project/pull/12#" + fragment,
+                         brief: false, reason: "author", kind: "PullRequest", updatedAt: "", focusNumber: nil,
+                         activity: "Approved by @reviewer\nPR opened by @author")
+        precondition(card.openLabel == action)
+        precondition(card.activityLines == ["Approved by @reviewer", "PR opened by @author"])
+    }
+
     let origin = "https://chat.example.test/"
     for path in ["id/42", "channel/123/topic/Two.20words/near/42", "dm/8,9/near/42"] {
         let url = URL(string: origin + "#narrow/" + path)!

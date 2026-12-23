@@ -281,6 +281,65 @@ class TestNotifications(unittest.TestCase):
                 self.assertEqual(item['comment_url'], link)
                 self.assertEqual(len(client.lookups), 1)
 
+    def test_review_alert_and_inbox_show_the_individual_submission_outcome(self):
+        self.monitor.poll(FakeClient())
+        url = 'https://github.com/example/demo/pull/42'
+        for number, (state, label) in enumerate([
+            ('APPROVED', 'Approved by'), ('changes_requested', 'Changes requested by'),
+            ('COMMENTED', 'Commented by'), ('dismissed', 'Review dismissed · reviewer'),
+            ('PENDING', 'Pending review by'), ('unrecognized', 'PR review by'), (None, 'PR review by')
+        ], start=1):
+            with self.subTest(state=state):
+                self.advance()
+                raw = thread(updated=n.stamp(self.clock), reason='author')
+                route = '/repos/example/demo/pulls/42/reviews/' + str(number)
+                raw['subject']['latest_comment_url'] = 'https://api.github.com' + route
+                link = url + '#pullrequestreview-' + str(number)
+                client = FakeClient([raw], detail={
+                    '/repos/example/demo/pulls/42': {'html_url':url, 'user':{'login':'creator'}},
+                    route: {'state':state, 'html_url':link, 'submitted_at':raw['updated_at'],
+                            'body':'', 'user':{'login':'reviewer'}},
+                })
+                self.assertEqual(self.monitor.poll(client)['new'], 1)
+                self.assertEqual(len(client.lookups), 2)
+                for record in (self.cards()[0], self.monitor.snapshot()['items'][0]):
+                    self.assertEqual(record['activity'], f'{label} @reviewer\nPR opened by @creator')
+                    self.assertEqual(record['comment_url'], link)
+        self.assertIn('Approved by @reviewer', self.cards()[-1]['activity'])
+
+    def test_review_preserves_a_verified_outcome_when_the_user_is_unavailable(self):
+        lookup = n.notification_actors.Lookup(FakeClient(), 'sample-user')
+        review = {'user':None, 'state':'approved'}
+        self.assertEqual(lookup.comment_label(review, 'pullrequestreview-', 'author'), 'Approved')
+        self.assertEqual(lookup.comment_label(review, 'discussion_r', 'author'), '')
+
+    def test_an_earlier_approval_does_not_hide_a_new_inline_reply(self):
+        item = n.normalize(thread(reason='author'))
+        item['comment_url'] = ''
+        url = item['url']
+        client = FakeClient(detail={
+            '/repos/example/demo/issues/42/timeline': [
+                {'event':'reviewed', 'id':22, 'html_url':url + '#pullrequestreview-22', 'state':'approved',
+                 'submitted_at':'2026-11-09T23:59:50Z', 'user':{'login':'reviewer'}, 'body':''}],
+            '/repos/example/demo/pulls/42/comments': [
+                {'id':23, 'html_url':url + '#discussion_r23', 'in_reply_to_id':10,
+                 'created_at':item['updated_at'], 'user':{'login':'peer'}}]})
+        self.assertEqual(n.notification_actors.Lookup(client, 'sample-user').activity(item), 'Reply by @peer')
+        self.assertEqual(item['comment_url'], url + '#discussion_r23')
+
+    def test_bodyless_approval_in_timeline_beats_an_older_comment(self):
+        item = n.normalize(thread(reason='author'))
+        item['comment_url'] = ''
+        url = item['url']
+        link = url + '#pullrequestreview-22'
+        client = FakeClient(detail={'/repos/example/demo/issues/42/timeline': [
+            {'event':'commented', 'id':21, 'html_url':url + '#issuecomment-21',
+             'created_at':'2026-11-09T23:59:50Z', 'user':{'login':'peer'}, 'body':'Thanks'},
+            {'event':'reviewed', 'id':22, 'html_url':link, 'state':'approved',
+             'submitted_at':item['updated_at'], 'user':{'login':'reviewer'}, 'body':''}]})
+        self.assertEqual(n.notification_actors.Lookup(client, 'sample-user').activity(item), 'Approved by @reviewer')
+        self.assertEqual(item['comment_url'], link)
+
     def test_missing_comment_url_recovers_review_mention_in_inbox_and_popup(self):
         self.monitor.poll(FakeClient())
         self.advance()
@@ -293,7 +352,7 @@ class TestNotifications(unittest.TestCase):
                                             'head': {'sha': 'a' * 40}},
             '/repos/example/demo/issues/42/timeline': [
                 {'event': 'reviewed', 'id': 123, 'html_url': link, 'user': {'login': 'reviewer'},
-                 'submitted_at': '2026-11-10T00:02:00Z', 'body': 'Please check @Sample-User.'},
+                 'submitted_at': '2026-11-10T00:02:00Z', 'state': 'changes_requested', 'body': 'Please check @Sample-User.'},
                 {'event': 'commented', 'id': 124, 'html_url': url + '#issuecomment-124',
                  'created_at': raw['updated_at'], 'user': {'login': 'other'}, 'body': '@sample-user-extra'},
             ],
@@ -302,7 +361,7 @@ class TestNotifications(unittest.TestCase):
         for record in (self.cards()[0], self.monitor.snapshot()['items'][0]):
             self.assertEqual(record['comment_url'], link)
             self.assertFalse(record['commit_url'])
-            self.assertEqual(record['activity'], 'PR review by @reviewer · mentioned you\nPR opened by @sample-user')
+            self.assertEqual(record['activity'], 'Changes requested by @reviewer · mentioned you\nPR opened by @sample-user')
         self.assertEqual(len(client.lookups), 2)
         self.advance()
         client.lookups.clear()

@@ -116,7 +116,7 @@ class TestWorkdesk(unittest.TestCase):
     def test_chat_adds_daily_work_locally_and_saves_the_confirmation(self):
         title = 'optimise Pan Antartica 4K configuration'
         day = '2026-12-03'
-        prompt = '帮我加一条今天的工作，就是 ' + title
+        prompt = 'Add a work item for today: ' + title
         payload = {'provider':'chatgpt','connection':'','chat_id':None,
                    'messages':[{'role':'user','content':prompt}],
                    'work_item':{'title':title,'date':day,'timestamp':'2026-12-02T20:00:00Z'}}
@@ -128,9 +128,9 @@ class TestWorkdesk(unittest.TestCase):
             linked = app.AI.chat(payload, app.save_daily_work_from_chat)
             provider.assert_not_called()
             self.assertEqual(lookup.call_count, 2)
-        self.assertIn('已加到', result['reply'])
-        self.assertIn('目前未找到', result['reply'])
-        self.assertIn('这条已在', again['reply'])
+        self.assertIn('Added to', result['reply'])
+        self.assertIn('No clearly related', result['reply'])
+        self.assertIn('Already in', again['reply'])
         self.assertIn(url, again['reply'])
         self.assertIn(url, linked['reply'])
         entries = app.daily_work_snapshot(day, day)['entries']

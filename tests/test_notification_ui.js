@@ -119,6 +119,10 @@ test('inbox and desktop alerts prefer a comment or pinned commit over the PR ove
   assert.equal(sandbox.notificationTarget({url}), url);
   assert.equal(sandbox.notificationTarget({url, commit_url}), commit_url);
   assert.equal(sandbox.notificationTarget({url, commit_url, comment_url}), comment_url);
+  const review = {url, comment_url:url + '#pullrequestreview-42'};
+  assert.equal(sandbox.notificationTarget(review), review.comment_url);
+  assert.equal(sandbox.notificationLinkLabel(review), 'Open review on GitHub');
+  assert.equal(sandbox.notificationLinkLabel({url, comment_url}), 'Open comment on GitHub');
 });
 
 test('Zulip mentions use their own cursor and never replay on account changes', () => {

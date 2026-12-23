@@ -117,8 +117,7 @@ class TestZulipSearch(unittest.TestCase):
         self.assertLess(len(json.dumps(report['matches'])), zulip_search.MAX_CONTEXT)
 
     def test_multilingual_variants_search_without_a_sender_and_deduplicate(self):
-        chinese = '\u91cd\u542f\u6587\u4ef6'
-        plan = {'queries':[chinese, 'restart files', 'restart checkpoint']}
+        plan = {'queries':['fichiers de reprise', 'restart files', 'restart checkpoint']}
 
         def get(_connection, route, params):
             self.assertEqual(route, 'messages')
@@ -143,7 +142,7 @@ class TestZulipSearch(unittest.TestCase):
         directory = [{'user_id':8, 'full_name':'Adele Example', 'email':'other@example.test'},
                      {'user_id':9, 'full_name':'Alan Example'}]
         for sender, expected in [({'name':'Adel'}, 8), ('self', 7),
-                                 ({'name':'\u963f\u9edb\u5c14', 'aliases':['Adele']}, 8)]:
+                                 ({'name':'ExampleAlias', 'aliases':['Adele']}, 8)]:
             with self.subTest(sender=sender):
                 def get(_connection, route, params):
                     if route == 'users':

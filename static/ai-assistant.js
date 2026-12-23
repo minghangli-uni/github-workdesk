@@ -852,34 +852,23 @@ function appendAIWorkItems(items, owner) {
 }
 
 function aiDailyWorkIntent(prompt) {
-  const text = prompt.trim().replace(/[。.!！]\s*(?:对|嗯|谢谢|thanks)[。.!！\s]*$/i, '');
+  const text = prompt.trim().replace(/[.!]\s*thanks[.!\s]*$/i, '');
   if (/[\r\n]/.test(text)) return null;
-  const chineseRequest = '(?:(?:请(?:你)?|麻烦(?:你)?)[，,\\s]*)?(?:(?:帮|给|替)我\\s*)?';
-  const chineseWork = '(?:Daily\\s*Work|工作(?:记录|事项|任务|项)?)';
-  const chineseDay = '(?<day>今天|今日|昨天|昨日)';
-  const chineseTitle = '(?:\\s*[，,：:]\\s*(?:就是\\s*)?|\\s*(?:就是|是)\\s*|\\s+)(?<title>.+)$';
-  const englishRequest = '(?:(?:please|(?:can|could|would) you(?: please)?)\\s+)?(?:add|log|record)\\s+';
-  const englishWork = '(?:daily work|work(?: item| log)?)';
-  const englishDay = '(?<day>today|yesterday)';
+  const requestPrefix = '(?:(?:please|(?:can|could|would) you(?: please)?)\\s+)?(?:add|log|record)\\s+';
+  const workLabel = '(?:daily work|work(?: item| log)?)';
+  const workDay = '(?<day>today|yesterday)';
   const patterns = [
-    new RegExp('^' + chineseRequest + '(?:添加|新增|记录|加上?|记(?:一下|上)?)\\s*(?:一个|一条|一项|个|条|项)?\\s*'
-      + chineseDay + '?\\s*的?\\s*' + chineseWork + '(?:的(?:东西|事项|内容))?'
-      + chineseTitle, 'i'),
-    new RegExp('^' + chineseRequest + '把\\s*(?<title>.+?)\\s*(?:加到|加进|记到|记进|记在|写进)\\s*(?:我的)?'
-      + chineseDay + '?\\s*的?\\s*' + chineseWork + '(?:里面|里|中)?[。！!]?$', 'i'),
-    new RegExp('^' + chineseRequest + '在\\s*' + chineseDay + '?\\s*的?\\s*' + chineseWork
-      + '(?:里面|里|中)\\s*(?:加上?|记(?:一下|上)?)(?:一条|一个|一项|条|个|项)?' + chineseTitle, 'i'),
-    new RegExp('^' + englishRequest + '(?:(?:a|an|one) )?' + englishWork
-      + '(?: (?:for|from) ' + englishDay + ')?\\s*[:–—-]\\s*(?<title>.+)$', 'i'),
-    new RegExp('^' + englishRequest + '(?<title>.+?)\\s+(?:to|in|for)\\s+(?:(?:my|the)\\s+)?(?:'
-      + englishDay + "(?:['’]s)?\\s+)?" + englishWork + '[.!?]?$', 'i'),
+    new RegExp('^' + requestPrefix + '(?:(?:a|an|one) )?' + workLabel
+      + '(?: (?:for|from) ' + workDay + ')?\\s*[:–—-]\\s*(?<title>.+)$', 'i'),
+    new RegExp('^' + requestPrefix + '(?<title>.+?)\\s+(?:to|in|for)\\s+(?:(?:my|the)\\s+)?(?:'
+      + workDay + "(?:['’]s)?\\s+)?" + workLabel + '[.!?]?$', 'i'),
   ];
   for (const pattern of patterns) {
     const match = pattern.exec(text);
     if (!match) continue;
-    const title = match.groups.title.trim().replace(/[。！!]+$/, '').replace(/^["“]([^"”]+)["”]$/, '$1');
-    if (!title || title.length > 300 || /^(?:怎么|如何|哪些|有哪些|都有哪些|是什么|能不能|可以吗)|[？?]$/.test(title)) return null;
-    return {title, yesterday:/^(?:昨天|昨日|yesterday)$/i.test(match.groups.day || '')};
+    const title = match.groups.title.trim().replace(/!+$/, '').replace(/^["“]([^"”]+)["”]$/, '$1');
+    if (!title || title.length > 300 || title.endsWith('?')) return null;
+    return {title, yesterday:match.groups.day?.toLowerCase() === 'yesterday'};
   }
   return null;
 }

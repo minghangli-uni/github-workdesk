@@ -674,7 +674,9 @@ struct Alert: Equatable {
         if isWorkdesk { return "Open Workdesk" }
         if isZulip { return "Open in Zulip" }
         if isCommit { return "Open commit" }
-        if URL(string: url)?.fragment != nil { return "Open comment" }
+        if let fragment = URL(string: url)?.fragment {
+            return fragment.hasPrefix("pullrequestreview-") ? "Open review" : "Open comment"
+        }
         if url == "https://github.com/notifications" { return "Open GitHub inbox" }
         return "Open GitHub"
     }

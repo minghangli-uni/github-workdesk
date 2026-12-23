@@ -1235,15 +1235,9 @@ def save_daily_work_from_chat(payload):
             con.execute('INSERT INTO daily_work_entries(id,title,timestamp,url) VALUES (?,?,?,?)',
                         ('manual:' + uuid.uuid4().hex, title, timestamp, url))
 
-    chinese = re.search(r'[\u3400-\u9fff]', payload['messages'][-1]['content'])
-    if chinese:
-        summary = '这条已在' if previous else '已加到'
-        prefix = f'{summary} **Daily Work**（{day}）。'
-        search_status = '暂时无法搜索 GitHub。' if unavailable else '目前未找到明确相关的 GitHub issue 或 PR。'
-    else:
-        summary = 'Already in' if previous else 'Added to'
-        prefix = f'{summary} **Daily Work** ({day}).'
-        search_status = 'GitHub search is temporarily unavailable.' if unavailable else 'No clearly related GitHub issue or PR found.'
+    summary = 'Already in' if previous else 'Added to'
+    prefix = f'{summary} **Daily Work** ({day}).'
+    search_status = 'GitHub search is temporarily unavailable.' if unavailable else 'No clearly related GitHub issue or PR found.'
     match = work_item_links.WORK_LINK.fullmatch(url)
     if match:
         repo, _, number = match.groups()

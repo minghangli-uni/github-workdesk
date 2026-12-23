@@ -242,14 +242,14 @@ test('dictation context stays with a retried draft and clears before the next me
   assert.deepEqual(sent, [true, true, undefined]);
 });
 
-test('clear work-log requests in Chinese and English preserve the task title', () => {
+test('clear work-log requests preserve the task title and date', () => {
   const context = vm.createContext({});
   vm.runInContext(assistant, context);
   const intent = context.aiDailyWorkIntent;
   for (const [request, title, yesterday] of [
-    ['帮我加一个今天工作的东西，就是 optimise Pan Antartica 4K configuration。对。', 'optimise Pan Antartica 4K configuration', false],
-    ['帮我在今天的工作里加一条：跑 4K 基准', '跑 4K 基准', false],
-    ['把检查潮汐输入记到昨天的工作记录里', '检查潮汐输入', true],
+    ['Add a work item for today: Run the 4K benchmark. Thanks!', 'Run the 4K benchmark', false],
+    ['Record a work item: Review the résumé', 'Review the résumé', false],
+    ['Log check tidal inputs in yesterday’s work', 'check tidal inputs', true],
     ['Could you add "Draft release notes" to today’s work?', 'Draft release notes', false],
     ['Log a work item for yesterday: Compare results', 'Compare results', true],
   ]) {
@@ -257,9 +257,9 @@ test('clear work-log requests in Chinese and English preserve the task title', (
     assert.equal(intent(request)?.yesterday, yesterday);
   }
   for (const request of [
-    '帮我添加今天的工作事项',
-    '帮我在今天的工作里加一条。',
-    '记录今天的工作有哪些？',
+    'Please add a work item',
+    'Log a work item for today: ',
+    'Record a work item: What changed?',
     'How do I add an item to today’s work?',
     'Draft a note that says “add Check CI to today’s work”',
     'Meeting notes\nAdd Check CI to today’s work',
