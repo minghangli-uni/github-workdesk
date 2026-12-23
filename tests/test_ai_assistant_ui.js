@@ -68,7 +68,6 @@ test('phone sends ordinary chat turns without invoking desktop voice or work act
   chat.context.state.data.phone_access = {remote:true, chat:true};
   delete chat.context.aiRecording;
   delete chat.context.showAIVoice;
-  chat.context.aiDailyWorkIntent = () => { throw Error('Unexpected desktop action'); };
   for (const text of ['First question', 'Follow up']) {
     chat.prompt.value = text;
     await chat.send();
@@ -242,28 +241,24 @@ test('dictation context stays with a retried draft and clears before the next me
   assert.deepEqual(sent, [true, true, undefined]);
 });
 
-test('clear work-log requests preserve the task title and date', () => {
-  const context = vm.createContext({});
-  vm.runInContext(assistant, context);
-  const intent = context.aiDailyWorkIntent;
-  for (const [request, title, yesterday] of [
-    ['Add a work item for today: Run the 4K benchmark. Thanks!', 'Run the 4K benchmark', false],
-    ['Record a work item: Review the résumé', 'Review the résumé', false],
-    ['Log check tidal inputs in yesterday’s work', 'check tidal inputs', true],
-    ['Could you add "Draft release notes" to today’s work?', 'Draft release notes', false],
-    ['Log a work item for yesterday: Compare results', 'Compare results', true],
-  ]) {
-    assert.equal(intent(request)?.title, title);
-    assert.equal(intent(request)?.yesterday, yesterday);
+test('work requests go to the model and only a confirmed save refreshes Daily Work', async () => {
+  const turns = [];
+  const chat = chatHarness(async (path, options) => {
+    turns.push(JSON.parse(options.body));
+    return {reply:'Response', chat_id:'sample', daily_work_saved:turns.length === 2};
+  });
+  let refreshes = 0;
+  chat.context.dailyView = {key:'old'};
+  chat.context.renderDailyWork = () => { refreshes++; };
+  for (const text of ['Add a work item for today: Run benchmarks', 'Please put that in my log']) {
+    chat.setDraft(text);
+    await chat.send();
+    assert.equal(turns.at(-1).messages.at(-1).content, text);
+    assert.equal('work_item' in turns.at(-1), false);
+    assert.equal(refreshes, turns.length - 1);
   }
-  for (const request of [
-    'Please add a work item',
-    'Log a work item for today: ',
-    'Record a work item: What changed?',
-    'How do I add an item to today’s work?',
-    'Draft a note that says “add Check CI to today’s work”',
-    'Meeting notes\nAdd Check CI to today’s work',
-  ]) assert.equal(intent(request), null);
+  assert.equal(chat.context.dailyView.key, '');
+  assert.equal(chat.prompt.value, '');
 });
 
 test('AI work items require a quoted action by the selected handle and keep only supplied links', () => {

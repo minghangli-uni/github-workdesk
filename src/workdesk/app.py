@@ -1204,15 +1204,11 @@ def find_chat_work_entry(con, title, timestamp):
                           ORDER BY url<>'' DESC, id LIMIT 1''', (title, timestamp)).fetchone()
 
 
-def save_daily_work_from_chat(payload):
-    item = payload.get('work_item')
-    if not isinstance(item, dict) or 'chat_id' not in payload:
-        raise ai_assistant.AIError('Choose a work item to add to this chat.')
-    try:
-        day = daily_work_day(item.get('date'))
-        title, timestamp = daily_work_values(item)
-    except ValueError as error:
-        raise ai_assistant.AIError(str(error)) from None
+def save_daily_work_from_chat(title, relative_day, today, zone):
+    day = today - timedelta(days=1) if relative_day == 'yesterday' else today
+    start = datetime(day.year, day.month, day.day, 7, tzinfo=zone)
+    timestamp = start.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    title, timestamp = daily_work_values({'title': title, 'timestamp': timestamp})
     with db_conn() as con:
         previous = find_chat_work_entry(con, title, timestamp)
         focus = get_settings(con)['focus_orgs']
@@ -1682,11 +1678,15 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
             return self.send_json({'models': AI.plan_models()})
         if path == '/api/ai/chat':
             if 'work_item' in payload:
-                return self.send_json(AI.chat(payload, save_daily_work_from_chat))
+                raise ai_assistant.AIError('Refresh Workdesk before adding a work item from chat.')
             if 'chat_id' in payload:
                 with closing(db_conn()) as con:
                     settings = get_settings(con)
-                today = datetime.now(ai_work_report.workspace_zone(settings)).date()
+                workspace_zone = ai_work_report.workspace_zone(settings)
+                today = datetime.now(workspace_zone).date()
+
+                def add_work(title, day):
+                    return save_daily_work_from_chat(title, day, today, workspace_zone)
 
                 def search_zulip(plan):
                     zone = settings.get('workspace_timezone', '')
@@ -1694,7 +1694,7 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
 
                 return self.send_json(AI.chat(payload, lookup=lookup_public_github, work_report=build_ai_work_report,
                                               zulip_lookup=search_zulip, profile_lookup=build_ai_work_profile,
-                                              today=today))
+                                              today=today, add_work=add_work))
             return self.send_json(AI.chat(payload))
         return self.send_json({'error': 'Not found'}, 404)
 

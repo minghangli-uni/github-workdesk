@@ -114,38 +114,48 @@ class TestWorkdesk(unittest.TestCase):
         self.assertEqual(updated['url'], first['url'])
 
     def test_chat_adds_daily_work_locally_and_saves_the_confirmation(self):
-        title = 'optimise Pan Antartica 4K configuration'
+        title = 'Run the 4K benchmark'
         day = '2026-12-03'
-        prompt = 'Add a work item for today: ' + title
-        payload = {'provider':'chatgpt','connection':'','chat_id':None,
-                   'messages':[{'role':'user','content':prompt}],
-                   'work_item':{'title':title,'date':day,'timestamp':'2026-12-02T20:00:00Z'}}
+        prompt = title + ' was on my list, please put that in my work log for yesterday.'
+        payload = {'provider':'openai','connection':'','chat_id':None, 'dictated':True,
+                   'messages':[{'role':'user','content':prompt}], 'context':'Sample workspace snapshot'}
+        plan = json.dumps({'action':'add_daily_work', 'title':title, 'day':'yesterday'})
         url = 'https://github.com/example/config/issues/42'
-        with patch.object(app.AI, 'complete') as provider, patch.object(app, 'github_token', return_value='fixture'), \
+        zone = app.ZoneInfo('Australia/Melbourne')
+
+        def save(task, when):
+            return app.save_daily_work_from_chat(task, when, app.date(2026, 12, 4), zone)
+
+        with patch.object(app.AI, 'complete', side_effect=[plan, '{"save":true}'] * 3) as provider, \
+                patch.object(app, 'github_token', return_value='fixture'), \
                 patch.object(app.work_item_links, 'find', side_effect=['', url]) as lookup:
-            result = app.AI.chat(payload, app.save_daily_work_from_chat)
-            again = app.AI.chat(payload, app.save_daily_work_from_chat)
-            linked = app.AI.chat(payload, app.save_daily_work_from_chat)
-            provider.assert_not_called()
+            settings = app.AI.configure({'provider':'openai','key':'fixture','model':'sample'})
+            payload['connection'] = settings['providers']['openai']['connection']
+            result = app.AI.chat(payload, add_work=save)
+            again = app.AI.chat(payload, add_work=save)
+            linked = app.AI.chat(payload, add_work=save)
+            self.assertIn('add_daily_work', provider.call_args_list[0].kwargs['instructions'])
+            self.assertEqual(json.loads(provider.call_args_list[1].args[4][0]['content']),
+                             {'latest':prompt,'title':title,'day':'yesterday'})
             self.assertEqual(lookup.call_count, 2)
+        self.assertTrue(result['daily_work_saved'])
         self.assertIn('Added to', result['reply'])
+        self.assertIn(day, result['reply'])
         self.assertIn('No clearly related', result['reply'])
         self.assertIn('Already in', again['reply'])
         self.assertIn(url, again['reply'])
         self.assertIn(url, linked['reply'])
         entries = app.daily_work_snapshot(day, day)['entries']
         self.assertEqual([(row['title'],row['status'],row['url']) for row in entries], [(title,'todo',url)])
+        self.assertEqual(entries[0]['timestamp'], '2026-12-02T20:00:00Z')
         self.assertEqual(app.AI.history(result['chat_id'])['messages'][-1]['content'], result['reply'])
 
     def test_chat_keeps_new_work_when_github_search_is_unavailable(self):
         day = '2026-12-03'
         title = 'Check forecast download timing'
-        payload = {'provider':'chatgpt','connection':'','chat_id':None,
-                   'messages':[{'role':'user','content':'Add ' + title + ' to today’s work'}],
-                   'work_item':{'title':title,'date':day,'timestamp':'2026-12-02T20:00:00Z'}}
         with patch.object(app, 'github_token', side_effect=RuntimeError('Not signed in')):
-            result = app.AI.chat(payload, app.save_daily_work_from_chat)
-        self.assertIn('temporarily unavailable', result['reply'])
+            reply = app.save_daily_work_from_chat(title, 'today', app.date.fromisoformat(day), app.timezone.utc)
+        self.assertIn('temporarily unavailable', reply)
         entries = app.daily_work_snapshot(day, day)['entries']
         self.assertEqual([(row['title'],row['url']) for row in entries], [(title,'')])
 
