@@ -236,7 +236,13 @@ def github_token():
     return proc.stdout.strip()
 
 
-NOTIFICATIONS = notifications.Monitor(db_conn, github_token,
+def remember_phone_comment(username, comment):
+    push = PHONE_ACCESS.push
+    if push and PHONE_ACCESS.verified:
+        push.phone.remember(username, comment)
+
+
+NOTIFICATIONS = notifications.Monitor(db_conn, github_token, preview=remember_phone_comment,
     mac_delivery=lambda: sys.platform == 'darwin' and HOSTED_TOKEN_PROVIDER is None)
 ZULIP_MENTIONS = zulip_mentions.Monitor(db_conn, ZULIP, NOTIFICATIONS.mac_delivery)
 BACKUPS = local_backups.Backups(db_conn, default_data_dir)
@@ -1255,9 +1261,14 @@ class WorkdeskAPI:
 
     def send_json(self, data, code=200):
         body = json.dumps(data, ensure_ascii=False, default=str).encode('utf-8')
+        return self.send_content(body, 'application/json; charset=utf-8', 'no-store', code)
+
+    def send_content(self, body, content_type, cache, code=200, headers=None):
         self.send_response(code)
-        self.send_header('Content-Type', 'application/json; charset=utf-8')
-        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Type', content_type)
+        self.send_header('Cache-Control', cache)
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
@@ -1274,14 +1285,7 @@ class WorkdeskAPI:
 
     def serve_static(self, file_name, content_type):
         path = ROOT / 'static' / file_name
-        data = path.read_bytes()
-        self.send_response(200)
-        self.send_header('Content-Type', content_type)
-        self.send_header('Cache-Control', 'no-cache')
-        self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Content-Length', str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        return self.send_content(path.read_bytes(), content_type, 'no-cache')
 
     def handle_error(self, exc):
         status = 404 if isinstance(exc, KeyError) else 400 if isinstance(exc, (ValueError, TypeError)) else 500

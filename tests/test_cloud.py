@@ -303,6 +303,114 @@ class CloudTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 start().device(apple['endpoint'], test=True)
 
+    def private_push(self):
+        from src.workdesk.hosting import phone_push
+        with core.db_conn() as con:
+            con.execute("UPDATE notification_monitor SET username='test-user' WHERE id=1")
+            con.execute("INSERT OR IGNORE INTO zulip_monitor(id,connection) VALUES(1,'account')")
+        return phone_push.create(core.default_data_dir(), {'owner':'owner@example.test'},
+                                 core.db_conn, 'https://mac.example.ts.net:8443')
+
+    def add_zulip(self, number):
+        with core.db_conn() as con:
+            con.execute("""INSERT INTO zulip_mentions(id,title,activity,repo,url,reason,updated_at)
+                           VALUES(?, 'Robin mentioned you','Planning','#team',?,'zulip_direct',?)""",
+                        (number, f'https://team.zulipchat.com/#narrow/channel/5/near/{number}', core.utcnow()))
+
+    def test_private_previews_and_counts_are_per_device_and_do_not_replay(self):
+        push = self.private_push()
+        self.add_zulip(1)
+        apple = self.subscription()
+        push.subscribe(dict(apple, previews=True), 'private')
+        push.subscribe(dict(self.subscription('two'), previews=False), 'private')
+        self.assertIs(push.device(apple['endpoint'])['previews'], True)
+        push = self.private_push()
+        reader = push.phone.reader = Mock()
+        reader.check_connection.return_value = {'site':'https://team.zulipchat.com'}
+        reader.message.return_value = {'content':'See the project plan'}
+        with patch('src.workdesk.hosting.cloud_push.webpush', return_value=Mock(status_code=201)) as send:
+            push.flush()
+            send.assert_not_called()
+            self.add_notification()
+            link = 'https://github.com/private/repo/issues/1#issuecomment-5'
+            push.phone.remember('test-user', {'html_url':link, 'body':'Looks good'})
+            with core.db_conn() as con:
+                con.execute("UPDATE notifications SET activity='Reply by @peer',comment_url=?", (link,))
+                con.execute("INSERT OR REPLACE INTO settings VALUES ('notification_focus','true')")
+            self.add_zulip(4)
+            push.flush()
+            send.assert_not_called()
+            with core.db_conn() as con:
+                con.execute("UPDATE settings SET value='false' WHERE key='notification_focus'")
+            push.flush()
+            push.flush()
+            self.assertEqual(send.call_count, 4)
+            detailed, counts = [], []
+            for call in send.call_args_list:
+                (detailed if call.kwargs['subscription_info'] == apple else counts).append(call.kwargs['data'])
+            for field in ('@peer', 'private/repo', 'Looks good', 'Robin', '#team', 'Planning', 'See the project plan', '/near/4'):
+                self.assertIn(field, ''.join(detailed))
+                self.assertNotIn(field, ''.join(counts))
+            self.assertIn('1 new Zulip update', ''.join(counts))
+            reader.message.assert_called_once()
+            push.subscribe(dict(apple, previews=False), 'private')
+            self.add_zulip(3)  # An older DM can arrive from the second feed.
+            push.flush()
+            self.assertEqual(send.call_count, 6)
+            reader.message.assert_called_once()
+            self.assertIs(push.device(apple['endpoint'])['previews'], False)
+
+    def test_zulip_retry_does_not_replay_github_or_require_a_message_body(self):
+        push = self.private_push()
+        push.subscribe(dict(self.subscription(), previews=True), 'private')
+        self.add_notification()
+        self.add_zulip(7)
+        with patch('src.workdesk.hosting.cloud_push.webpush',
+                   side_effect=[Mock(status_code=201), RuntimeError(), Mock(status_code=201)]) as send:
+            push.flush()
+            push.flush()
+            self.assertEqual(send.call_count, 2)
+            with push.identity.db() as con:
+                con.execute('UPDATE subscriptions SET retry_at=0')
+            push.flush()
+            push.flush()
+            self.assertEqual(send.call_count, 3)
+            self.assertIn('Robin', send.call_args.kwargs['data'])
+            self.assertNotIn('Private repository', send.call_args.kwargs['data'])
+            self.assertEqual(push.status()['errors'], [])
+
+    def test_preview_opt_out_during_zulip_request_blocks_stale_delivery(self):
+        push = self.private_push()
+        device = self.subscription()
+        push.subscribe(dict(device, previews=True), 'private')
+        self.add_zulip(12)
+
+        def opt_out(payload):
+            push.subscribe(dict(device, previews=False), 'private')
+            return {'content': 'Private update'}
+
+        push.phone.reader = Mock()
+        push.phone.reader.check_connection.return_value = {'site':'https://team.zulipchat.com'}
+        push.phone.reader.message.side_effect = opt_out
+        with patch('src.workdesk.hosting.cloud_push.webpush', return_value=Mock(status_code=201)) as send:
+            push.flush()
+            send.assert_not_called()
+            push.flush()
+            send.assert_called_once()
+            self.assertNotIn('Private update', send.call_args.kwargs['data'])
+            self.assertIn('1 new Zulip update', send.call_args.kwargs['data'])
+
+    def test_hosted_push_ignores_private_preview_preferences(self):
+        self.login()
+        self.post('/api/push/subscribe', dict(self.subscription(), previews=True))
+        self.add_notification()
+        self.add_zulip(5)
+        with patch('src.workdesk.hosting.cloud_push.webpush', return_value=Mock(status_code=201)) as send:
+            self.push.flush()
+            send.assert_called_once()
+            self.assertNotIn('Private repository', send.call_args.kwargs['data'])
+            self.assertNotIn('Robin', send.call_args.kwargs['data'])
+
     def test_push_baseline_and_delivery_are_deduplicated(self):
         self.login()
         self.add_notification(1)

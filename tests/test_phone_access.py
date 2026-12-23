@@ -1,5 +1,7 @@
 import copy
+import gzip
 import http.client
+import re
 import json
 import os
 from pathlib import Path
@@ -52,10 +54,34 @@ class TestPhoneHTTP(unittest.TestCase):
             conn.request(method, path, body=json.dumps(payload).encode() if payload is not None else None, headers=sent)
             response = conn.getresponse()
             content = response.read()
+            if response.getheader('Content-Encoding') == 'gzip':
+                content = gzip.decompress(content)
             data = json.loads(content) if 'application/json' in response.getheader('Content-Type', '') else content
             return response.status, data, dict(response.getheaders())
         finally:
             conn.close()
+
+    def test_phone_startup_compresses_workspace_but_only_reuses_versioned_assets(self):
+        accept = {'Accept-Encoding': 'br, gzip, deflate'}
+        _, data, headers = self.request('GET', '/api/dashboard', headers=accept)
+        self.assertTrue(data['phone_access']['remote'])
+        self.assertEqual(headers['Content-Encoding'], 'gzip')
+        self.assertEqual(headers['Vary'], 'Accept-Encoding')
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+        _, page, headers = self.request('GET', '/', headers=accept)
+        self.assertEqual(headers['Cache-Control'], 'no-cache')
+        self.assertEqual(headers['Content-Encoding'], 'gzip')
+        self.assertIn(b'rel="manifest"', page)
+        scripts = re.findall(rb'(?:src|href)="(/static/[^"]+\.(?:js|css)\?v=[a-f0-9]+)"', page)
+        self.assertGreater(len(scripts), 10)
+        for asset in scripts:
+            status, _, headers = self.request('GET', asset.decode(), headers=accept)
+            self.assertEqual(status, 200, asset)
+            self.assertIn('immutable', headers['Cache-Control'])
+        for url in ['/sw.js', '/static/mobile.js?v=wrong', '/static/mobile.js']:
+            _, _, headers = self.request('GET', url, headers={'Accept-Encoding': 'gzip;q=0, br'})
+            self.assertNotIn('Content-Encoding', headers)
+            self.assertEqual(headers['Cache-Control'], 'no-cache')
 
     def test_phone_listener_can_queue_a_full_page_of_parallel_asset_requests(self):
         status, page, _ = self.request('GET', '/')

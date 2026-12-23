@@ -242,7 +242,8 @@ def same_comment(old, item):
 
 
 class Monitor:
-    def __init__(self, db_conn, token_provider, mac_delivery=lambda: False):
+    def __init__(self, db_conn, token_provider, mac_delivery=lambda: False, preview=None):
+        self.preview = preview
         self.db_conn = db_conn
         self.cooldown = github_rate.Cooldown(db_conn)
         self.token_provider = token_provider
@@ -337,7 +338,7 @@ class Monitor:
                     old['followed_pr'] = item['followed_pr']
             items = list(combined.values())
             if account and items:
-                actors = notification_actors.Lookup(client, username)
+                actors = notification_actors.Lookup(client, username, self.preview)
                 with self.db_conn() as con:
                     for item in sorted(items, key=lambda item: item['updated_at'], reverse=True):
                         if not actors.available():

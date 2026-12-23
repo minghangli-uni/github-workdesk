@@ -6,6 +6,8 @@ This module never enables Funnel or changes another service's Serve mapping.
 """
 from email.header import decode_header, make_header
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import gzip
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,6 +18,7 @@ import tempfile
 import threading
 from urllib.parse import parse_qs, urlparse
 
+from .. import PROJECT_ROOT
 from ..ai.assistant import AIError
 from . import login_start, phone_push
 
@@ -110,6 +113,28 @@ def port_used(serve):
                for c in port_configs(serve))
 
 
+def asset_version(data):
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def phone_index(body):
+    # Only rewrite assets referenced by the packaged index, never a request path.
+    def version(match):
+        data = (PROJECT_ROOT / 'static' / match[1].decode()).read_bytes()
+        return match[0] + b'?v=' + asset_version(data).encode()
+
+    body = re.sub(rb'/static/((?:vendor/)?[a-zA-Z0-9.-]+\.(?:css|js))(?=")', version, body)
+    return body.replace(b'</head>', b'<link rel="manifest" href="/manifest.webmanifest"></head>')
+
+
+def accepts_gzip(value):
+    for encoding in value.lower().split(','):
+        match = re.fullmatch(r'gzip(?:\s*;\s*q\s*=\s*([01](?:\.\d{0,3})?))?', encoding.strip())
+        if match:
+            return 0 < float(match[1] or '1') <= 1
+    return False
+
+
 def gateway_handler(api, access):
     class PhoneHandler(api, BaseHTTPRequestHandler):
         local_storage = True
@@ -137,6 +162,23 @@ def gateway_handler(api, access):
             self.send_header('Content-Security-Policy', "frame-ancestors 'none'")
             self.send_header('Referrer-Policy', 'same-origin')
             super().end_headers()
+
+        def send_content(self, body, content_type, cache, code=200, headers=None):
+            uri = urlparse(self.path)
+            headers = dict(headers or {})
+            if self.command == 'GET' and code == 200:
+                if uri.path == '/':
+                    body = phone_index(body)
+                elif uri.path.startswith('/static/') and uri.path.endswith(('.js', '.css')):
+                    if parse_qs(uri.query).get('v') == [asset_version(body)]:
+                        cache = 'private, max-age=31536000, immutable'
+                if (len(body) > 1024 and (content_type.startswith('text/') or
+                                         uri.path in ('/api/dashboard', '/api/notifications'))):
+                    headers['Vary'] = 'Accept-Encoding'
+                    if accepts_gzip(self.headers.get('Accept-Encoding', '')):
+                        body = gzip.compress(body, compresslevel=1)
+                        headers['Content-Encoding'] = 'gzip'
+            return super().send_content(body, content_type, cache, code, headers)
 
         def send_json(self, data, code=200):
             if isinstance(data, dict) and 'tasks' in data and 'settings' in data:
@@ -305,9 +347,11 @@ class Access:
             self.server = None
 
     def info(self):
+        push = self.push_status()
         return {'enabled': bool(self.config), 'installed': bool(find_cli()),
                 'chat': self.chat_enabled,
-                'start_at_login': login_start.path().is_file(), 'push_error': self.push_error,
+                'start_at_login': login_start.path().is_file(),
+                'push_error': ' '.join(push['errors']), 'push_devices': push.get('devices', 0),
                 'verified': self.verified, 'message': self.message,
                 'url': f'https://{authority(self.config)}' if self.config else None}
 

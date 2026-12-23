@@ -58,7 +58,8 @@ def time_distance(value, reference, *, past_only=False):
 
 
 class Lookup:
-    def __init__(self, client, username):
+    def __init__(self, client, username, preview=None):
+        self.preview = preview
         self.client = client
         self.username = username
         self.teams = None
@@ -196,6 +197,8 @@ class Lookup:
             label = 'Reply by'
         else:
             label = 'Review comment by' if prefix == 'discussion_r' else 'Comment by'
+        if self.preview:
+            self.preview(self.username, comment)
         return f'{label} @{actor}{mention}'
 
     def comment_activity(self, repo, number, link, updated, reason):

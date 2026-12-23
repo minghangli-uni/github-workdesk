@@ -128,3 +128,50 @@ test('service worker notification clicks open the inbox without trusting payload
   await pending;
   assert.deepEqual(calls, ['/?view=notifications']);
 });
+
+test('phone saves preview choices per subscription and reports failed registration', async () => {
+  const h = harness({apple:true, installed:true});
+  h.context.state.data = {phone_access:{remote:true, push:{public_key:'YWJjZA'}}};
+  h.context.document = {addEventListener(){}};
+  h.context.window.addEventListener = () => {};
+  h.context.bindMobile();
+  const saved = [];
+  h.context.request = async (url, opts) => {
+    if (url.endsWith('/subscribe')) saved.push(JSON.parse(opts.body).previews);
+    return {subscribed:true, previews:saved.at(-1)};
+  };
+  const setting = h.elements.get('push-previews');
+  setting.checked = true;
+  await h.context.enableDevicePush();
+  assert.equal(h.elements.get('push-enable').disabled, true);
+  setting.checked = false;
+  setting.onchange();
+  assert.equal(h.elements.get('push-enable').disabled, false);
+  await h.context.enableDevicePush();
+  assert.deepEqual(saved, [true, false]);
+  assert.equal(setting.checked, false);
+  h.context.request = async () => ({subscribed:false});
+  await h.context.enableDevicePush();
+  assert.equal(h.calls.at(-1)[2], true);
+  assert.equal(h.elements.get('push-test').disabled, true);
+});
+
+test('lock screen shows sender and message and follows only trusted Zulip links', async () => {
+  const listeners = {}, calls = [], shown = [];
+  const self = {location: {origin: 'https://workdesk.example'}, addEventListener: (type, fn) => listeners[type] = fn,
+    registration: {showNotification: async (title, options) => shown.push({title, ...options})},
+    clients: {matchAll: async () => [], openWindow: async url => calls.push(url)}};
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'static/sw.js'), 'utf8'), {self, URL});
+  const url = 'https://sample.zulipchat.com/#narrow/channel/5/near/6';
+  let pending;
+  listeners.push({data:{json:() => ({title:'Zulip · Robin', body:'#team · Proposal', zulip_url:url})},
+    waitUntil: p => pending = p});
+  await pending;
+  assert.equal(shown[0].title, 'Zulip · Robin');
+  assert.equal(shown[0].body, '#team · Proposal');
+  for (const data of [shown[0].data, {zulip:'https://team.zulipchat.com.evil.example/#narrow/channel/5'}]) {
+    listeners.notificationclick({notification: {data, close(){}}, waitUntil: p => pending = p});
+    await pending;
+  }
+  assert.deepEqual(calls, [url, '/?view=notifications']);
+});

@@ -23,15 +23,24 @@ self.addEventListener('fetch', event => {
 self.addEventListener('push', event => {
   let message = {};
   try { message = event.data?.json() || {}; } catch (_) {}
-  event.waitUntil(self.registration.showNotification('GitHub Workdesk', {
+  event.waitUntil(self.registration.showNotification(message.title || 'GitHub Workdesk', {
     body: message.body || 'New GitHub activity. Open your inbox.',
     icon: '/static/icon-192.png', badge: '/static/icon-192.png',
-    tag: message.tag || 'workdesk', data: {url: '/?view=notifications'}
+    tag: message.tag || 'workdesk', data: {zulip: message.zulip_url}
   }));
 });
 self.addEventListener('notificationclick', event => {
   event.notification.close();
   event.waitUntil((async () => {
+    const target = event.notification.data?.zulip;
+    if (target) {
+      try {
+        const url = new URL(target);
+        if (url.protocol === 'https:' && url.hostname.endsWith('.zulipchat.com') &&
+            !url.username && !url.password && !url.port && url.pathname === '/' &&
+            !url.search && url.hash.startsWith('#narrow/')) return await self.clients.openWindow(url.href);
+      } catch (_) { /* Fall back to the inbox. */ }
+    }
     const windows = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
     for (const client of windows) {
       if (new URL(client.url).origin === self.location.origin) {

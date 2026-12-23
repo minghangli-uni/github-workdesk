@@ -82,9 +82,16 @@ voice uploads. Turning off chat blocks new requests. It cannot retract messages
 already delivered to a device or model provider.
 
 Optional phone alerts use Web Push. The browser push service sees the destination,
-timing and sender origin. The encrypted alert contains a generic count and inbox
-destination. Repository names, message contents and GitHub credentials stay out
-of the alert. Workdesk stores encrypted subscriptions and the signing key under
+timing and sender origin. On the private gateway, new subscriptions include
+GitHub and Zulip. With **Show lock screen previews** selected, encrypted alerts
+can include private names, repositories, titles, channels, topics, excerpts and
+Zulip message links. Anyone who can read device notifications may see this data.
+Workdesk reuses recent GitHub comment excerpts in memory and can request the
+latest matching Zulip message from the connected account for the preview.
+It does not save these excerpts in the subscription store or workspace database.
+Uncheck previews for counts only. Previously registered devices retain GitHub
+counts until explicitly updated. Hosted alerts remain GitHub counts only.
+Workdesk stores encrypted subscriptions and the signing key under
 `phone-push/`, separately from workspace backups. The local encryption secret
 lives alongside this store, so anyone with access to the whole directory can
 decrypt it. Protect the macOS account and disk. Turning off private access
