@@ -333,12 +333,40 @@
       <div id="ai-chat" class="ai-chat" tabindex="-1">
         <div class="ai-transcript" id="ai-transcript" role="log" aria-label="Conversation" tabindex="0">
           <div id="ai-welcome" class="ai-welcome">
-            <h3>What would you like to work on?</h3>
-            <div class="ai-starters">
-              <button type="button" data-ai-starter="daily">Daily Work recap <span aria-hidden="true">↗</span></button>
-              <button type="button" data-ai-starter="prs">Open PR overview <span aria-hidden="true">↗</span></button>
-              <button type="button" data-ai-starter="notifications">Notification overview <span aria-hidden="true">↗</span></button>
-              <button type="button" data-ai-starter="annual">Draft an annual report <span aria-hidden="true">↗</span></button>
+            <h3>Ask anything</h3>
+            <p>Type your own question or edit an example.</p>
+            <div class="ai-starters" role="group" aria-label="Example prompts">
+              <button type="button" data-ai-starter="daily">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18M8 15l3 3 5-5"/></svg>
+                Summarize my Daily Work
+              </button>
+              <button type="button" data-ai-starter="prs">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M6 7.5v9M18 16.5V9a4 4 0 0 0-4-4h-2m3-3-3 3 3 3"/></svg>
+                Show my open pull requests
+              </button>
+              <button type="button" data-ai-starter="notifications">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10a7 7 0 0 1 14 0c0 4 2 5 2 7H3c0-2 2-3 2-7Zm5 10a2.5 2.5 0 0 0 4 0"/></svg>
+                Which notifications need my attention?
+              </button>
+              <details id="ai-more-examples">
+                <summary><span>More examples</span><span>Fewer examples</span></summary>
+                <button type="button" data-ai-starter="reviews">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                  Which PRs need my review?
+                </button>
+                <button type="button" data-ai-starter="issues">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>
+                  Which issues are assigned to me?
+                </button>
+                <button type="button" data-ai-starter="standup">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6 4v-4a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2ZM8 9h8m-8 4h5"/></svg>
+                  Draft my stand-up update
+                </button>
+                <button type="button" data-ai-starter="rewrite">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 15 12-12a2 2 0 0 1 3 0l2 2a2 2 0 0 1 0 3L9 20l-6 1 1-6ZM14 5l5 5M4 15l5 5"/></svg>
+                  Help me rewrite a message
+                </button>
+              </details>
             </div>
           </div>
           <div id="ai-messages"></div>

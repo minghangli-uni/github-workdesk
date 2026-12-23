@@ -9,9 +9,12 @@ const aiPanel = {
 };
 const aiStarters = {
   daily: {sources:['daily'], prompt:'Summarize my Daily Work in this date range. Group completed work, work in progress, and reviews, with links.'},
-  prs: {sources:['prs'], prompt:'Give me an overview of my open pull requests and requested reviews. Highlight blockers and next steps.'},
+  prs: {sources:['prs'], prompt:'Summarize open pull requests I authored. Mark drafts and include links.'},
   notifications: {sources:['notifications'], prompt:'Summarize my notifications in this date range. Tell me what I should look at first and why.'},
-  annual: {sources:[], prompt:'Draft my annual work report using this year’s saved GitHub activity. Group related work by project and cite representative contributions.'},
+  reviews: {sources:['prs'], prompt:'List open pull requests where my review is requested. Group them by repository and include links.'},
+  issues: {sources:['issues'], prompt:'Which open issues are assigned to me? Group them by repository and link to each issue.'},
+  standup: {sources:['daily'], prompt:'Draft a short stand-up update from my Daily Work in this date range. Cover progress, next steps and any recorded blockers.'},
+  rewrite: {sources:[], prompt:'Rewrite the following message for clarity and concision. Keep my tone and meaning.\n\n'},
 };
 
 const aiPost = (path, payload = {}) => request('/api/ai/' + path, {method:'POST', body:JSON.stringify(payload)});
@@ -642,11 +645,12 @@ function showAIChat(chat) {
   resetAIChatCopy();
   $('ai-messages').replaceChildren();
   $('ai-welcome').hidden = !!aiPanel.messages.length;
+  $('ai-more-examples').open = false;
   $('ai-zulip-search').checked = false;
   showAIZulipNote();
   for (const {role, content, zulip_sources} of aiPanel.messages) appendAIMessage(role, content, false, zulip_sources);
   const transcript = $('ai-transcript');
-  transcript.scrollTop = transcript.scrollHeight;
+  transcript.scrollTop = aiPanel.messages.length ? transcript.scrollHeight : 0;
   aiStatus('ai-chat-status', canContinueAIChat() ? '' : 'This chat uses another AI connection. Start a new chat to use the active connection.');
 }
 
@@ -949,20 +953,20 @@ async function sendAIMessage(event) {
 }
 
 function applyAIStarter(key) {
-  setAIWorkItemMode(false);
+  if (!Object.hasOwn(aiStarters, key) || aiPanel.sending || aiPanel.configuring) return;
   const starter = aiStarters[key];
+  const prompt = $('ai-prompt');
+  const untouched = Object.values(aiStarters).some(example => example.prompt === prompt.value);
+  if (prompt.value.trim() && !untouched && !window.confirm('Replace your draft with this example?')) return;
+  setAIWorkItemMode(false);
   $('ai-context-options').querySelectorAll('input').forEach(input => {input.checked = starter.sources.includes(input.value);});
-  if (key === 'annual') {
-    const zone = workspaceTimeZone(state.data.settings);
-    const today = workspaceTimeParts(new Date(), zone).day;
-    setAIRange({...aiRange(), start:today.slice(0, 4) + '-01-01', end:today});
-  } else if (key === 'daily' && state.view === 'daily-work' && dailyView.report) {
+  if (starter.sources.includes('daily') && state.view === 'daily-work' && dailyView.report) {
     setAIRange(dailyView.report);
   }
   renderAISources();
-  $('ai-context').open = true;
+  $('ai-context').open = false;
   setAIPrompt(starter.prompt);
-  $('ai-prompt').focus();
+  prompt.focus();
 }
 
 function bindAIPanelResize() {
@@ -1068,6 +1072,9 @@ function bindAIAssistant() {
   $('ai-new').onclick = startAIChat;
   $('ai-copy-chat').onclick = copyAIChat;
   $('ai-chat').addEventListener('keydown', selectAIChatText);
+  $('ai-more-examples').ontoggle = event => {
+    if (event.target.open) event.target.scrollIntoView({block:'nearest'});
+  };
   $('ai-panel').querySelectorAll('[data-ai-starter]').forEach(button => {
     button.onclick = () => applyAIStarter(button.dataset.aiStarter);
   });
