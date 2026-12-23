@@ -14,7 +14,6 @@ const aiStarters = {
   reviews: {sources:['prs'], prompt:'List open pull requests where my review is requested. Group them by repository and include links.'},
   issues: {sources:['issues'], prompt:'Which open issues are assigned to me? Group them by repository and link to each issue.'},
   standup: {sources:['daily'], prompt:'Draft a short stand-up update from my Daily Work in this date range. Cover progress, next steps and any recorded blockers.'},
-  rewrite: {sources:[], prompt:'Rewrite the following message for clarity and concision. Keep my tone and meaning.\n\n'},
 };
 
 const aiPost = (path, payload = {}) => request('/api/ai/' + path, {method:'POST', body:JSON.stringify(payload)});

@@ -50,13 +50,13 @@ test('examples fill an editable draft and select only the matching Workdesk sour
   const [visible, more] = html.split('<details id="ai-more-examples">');
   const keys = markup => Array.from(markup.matchAll(/data-ai-starter="([^"]+)"/g), match => match[1]);
   assert.deepEqual(keys(visible), ['daily','prs','notifications']);
-  assert.deepEqual(keys(more), ['reviews','issues','standup','rewrite']);
+  assert.deepEqual(keys(more), ['reviews','issues','standup']);
   const chat = exampleHarness();
   const {context, get, prompt} = chat;
   context.state.view = 'daily-work';
   context.dailyView = {report:{start:'2026-12-01',end:'2026-12-04',from:'08:00',to:'17:00'}};
   const examples = {daily:['daily'], prs:['prs'], notifications:['notifications'], reviews:['prs'],
-    issues:['issues'], standup:['daily'], rewrite:[]};
+    issues:['issues'], standup:['daily']};
   for (const [key, expected] of Object.entries(examples)) {
     chat.focused = false;
     get('ai-start-date').value = '';
