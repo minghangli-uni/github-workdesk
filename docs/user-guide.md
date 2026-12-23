@@ -63,7 +63,9 @@ Ask AI can look up public GitHub issues, pull requests and matching comment exce
 
 For questions like “Did anyone ask me to review a PR in this repository?”, Workdesk verifies the active GitHub account and uses its login for the search. The reply identifies the account and distinguishes formal review requests from direct @mentions. These live searches cover public PRs. Workdesk shares the verified login and matching public records with the configured AI provider.
 
-Direct requests such as “Add draft release notes to today’s work” or “Log a work item for yesterday: Run the 4K benchmark” create a Daily Work item and save a confirmation in the chat. Workdesk uses the workspace time zone and searches GitHub using keywords from the item title. When it finds a clear issue or PR match, it adds the link to the item.
+In desktop chat, ask in your own language to log one task for today or yesterday. You can dictate, mix languages or refer to the task in your previous message. For example, say “I ran the benchmark, please log that for yesterday.” Leave **Search Zulip** off. If the task is unclear, give the exact title when asked.
+
+Workdesk uses your connected model to interpret the request and makes a second model call to verify a proposed save using only your own messages and the proposed item. The title must come from your current or preceding message. Workdesk records it at 07:00 in the workspace time zone, checks GitHub for a matching issue or PR using title keywords and confirms the result in chat. A repeated title at the same time reuses the existing item. To add work without a model or GitHub search, use **Daily Work → Add Work Item**.
 
 For meeting notes, select **Extract work items** and enter the GitHub handle used for you in the notes. Paste the notes and choose **Extract**. Review the individual actions, edit their titles, statuses and shared date, then choose **Add selected to Daily Work**. Entries are saved as local work items with any matching GitHub links from the notes.
 

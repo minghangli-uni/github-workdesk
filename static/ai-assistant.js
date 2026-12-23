@@ -851,40 +851,6 @@ function appendAIWorkItems(items, owner) {
   $('ai-transcript').scrollTop = form.offsetTop - $('ai-transcript').offsetTop;
 }
 
-function aiDailyWorkIntent(prompt) {
-  const text = prompt.trim().replace(/[.!]\s*thanks[.!\s]*$/i, '');
-  if (/[\r\n]/.test(text)) return null;
-  const requestPrefix = '(?:(?:please|(?:can|could|would) you(?: please)?)\\s+)?(?:add|log|record)\\s+';
-  const workLabel = '(?:daily work|work(?: item| log)?)';
-  const workDay = '(?<day>today|yesterday)';
-  const patterns = [
-    new RegExp('^' + requestPrefix + '(?:(?:a|an|one) )?' + workLabel
-      + '(?: (?:for|from) ' + workDay + ')?\\s*[:–—-]\\s*(?<title>.+)$', 'i'),
-    new RegExp('^' + requestPrefix + '(?<title>.+?)\\s+(?:to|in|for)\\s+(?:(?:my|the)\\s+)?(?:'
-      + workDay + "(?:['’]s)?\\s+)?" + workLabel + '[.!?]?$', 'i'),
-  ];
-  for (const pattern of patterns) {
-    const match = pattern.exec(text);
-    if (!match) continue;
-    const title = match.groups.title.trim().replace(/!+$/, '').replace(/^["“]([^"”]+)["”]$/, '$1');
-    if (!title || title.length > 300 || title.endsWith('?')) return null;
-    return {title, yesterday:match.groups.day?.toLowerCase() === 'yesterday'};
-  }
-  return null;
-}
-
-function aiDailyWorkEntry(action) {
-  const zone = workspaceTimeZone(state.data.settings);
-  let date = workspaceTimeParts(new Date(), zone).day;
-  if (action.yesterday) {
-    const previous = new Date(date + 'T00:00:00Z');
-    previous.setUTCDate(previous.getUTCDate() - 1);
-    date = previous.toISOString().slice(0, 10);
-  }
-  const {from} = dailySelectedRange(date, null);
-  return {title:action.title, date, timestamp:dateTimeInWorkspace(date + 'T' + from, zone)};
-}
-
 function offerAIZulipSearch() {
   aiStatus('ai-chat-status', 'Search Zulip is off. Searching sends matching messages to your selected model.');
   const search = aiTextButton('Search Zulip and retry');
@@ -913,8 +879,7 @@ async function sendAIMessage(event) {
   const extracting = aiPanel.extractWorkItems;
   const dictated = aiPanel.dictatedDraft;
   const searchZulip = !extracting && aiPanel.zulipConnection && $('ai-zulip-search').checked;
-  const workAction = extracting || searchZulip || phoneAI() ? null : aiDailyWorkIntent(prompt);
-  if (!aiPanel.settings || (!workAction && !aiReady())) {
+  if (!aiReady()) {
     if (phoneAI()) {
       aiStatus('ai-chat-status', 'Check the model on your Mac, then reopen Ask AI.', true);
       return;
@@ -947,13 +912,8 @@ async function sendAIMessage(event) {
     if (dictated) payload.dictated = true;
     if (!extracting && aiPanel.zulipConnection) payload.zulip_connection = aiPanel.zulipConnection;
     if (searchZulip) payload.search_zulip = true;
-    if (workAction) {
-      payload.work_item = aiDailyWorkEntry(workAction);
-      aiStatus('ai-chat-status', 'Checking GitHub and saving to Daily Work…');
-    } else {
-      payload.context = extracting ? prompt : await buildAIContext(state.data, aiSources(), aiRange());
-      aiStatus('ai-chat-status', 'Waiting for ' + aiProviders[provider] + '…');
-    }
+    payload.context = extracting ? prompt : await buildAIContext(state.data, aiSources(), aiRange());
+    aiStatus('ai-chat-status', 'Waiting for ' + aiProviders[provider] + '…');
     const reply = await aiPost('chat', payload);
     if (reply.zulip_required) {
       sent.remove();
@@ -969,7 +929,7 @@ async function sendAIMessage(event) {
       appendAIMessage('assistant', reply.reply, true, reply.zulip_sources);
       aiPanel.chat = {id:reply.chat_id, provider, connection};
       aiPanel.messages.push({role:'user', content:prompt}, {role:'assistant', content:reply.reply, zulip_sources:reply.zulip_sources});
-      if (workAction) {
+      if (reply.daily_work_saved) {
         dailyView.key = '';
         renderDailyWork();
       }
