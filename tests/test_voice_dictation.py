@@ -25,10 +25,10 @@ class TestVoiceDictation(TestCase):
         response = connection.return_value.getresponse.return_value
         response.status = 200
         response.read.return_value = (
-            '{"text":"帮我 review 这个 PR","engine":"' + ENGINE + '","model":"' + QUALITY_MODEL + '"}'
+            '{"text":"Review this PR for Zoë","engine":"' + ENGINE + '","model":"' + QUALITY_MODEL + '"}'
         ).encode()
         audio = recording()
-        self.assertEqual(transcribe(audio, QUALITY_MODEL), {'text': '帮我 review 这个 PR'})
+        self.assertEqual(transcribe(audio, QUALITY_MODEL), {'text': 'Review this PR for Zoë'})
         connection.assert_called_once_with('127.0.0.1', 8978, timeout=120)
         request = connection.return_value.request.call_args
         self.assertEqual(request.args, ('POST', '/v1/transcribe?await_download=1'))

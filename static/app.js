@@ -468,6 +468,13 @@ function notificationTarget(item) {
   return item.comment_url || item.commit_url || item.url;
 }
 
+function notificationLinkLabel(item) {
+  if (item.kind === 'Zulip') return 'Open in Zulip';
+  if (item.comment_url?.includes('#pullrequestreview-')) return 'Open review on GitHub';
+  if (item.comment_url) return 'Open comment on GitHub';
+  return item.commit_url ? 'Open commit on GitHub' : 'Open on GitHub';
+}
+
 function renderNotificationInbox() {
   if (!notificationData) return;
   const {items} = notificationData;
@@ -500,7 +507,7 @@ function renderNotificationInbox() {
       <div class="notification-content">
         <div class="notification-reason">${esc(notificationHeading(item))}</div>
         <a href="${esc(notificationTarget(item))}" target="_blank" rel="noopener noreferrer"
-          title="${item.kind === 'Zulip' ? 'Open in Zulip' : item.comment_url ? 'Open comment on GitHub' : item.commit_url ? 'Open commit on GitHub' : 'Open on GitHub'}">${esc(item.title)}</a>
+          title="${notificationLinkLabel(item)}">${esc(item.title)}</a>
         ${item.activity ? `<div class="event-meta">${esc(item.activity).replaceAll('\n', '<br>')}</div>` : ''}
         <div class="event-meta">${item.kind === 'Zulip' && !item.repo.startsWith('#') ? '' : esc(item.repo) + ' · '}${esc(formatTime(item.updated_at))}</div>
       </div>
