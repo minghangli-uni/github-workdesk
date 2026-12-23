@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 import requests
+from py_vapid import VapidException
 from pywebpush import webpush
 
 from . import phone_push
@@ -39,6 +40,26 @@ def validate_subscription(value):
         return {'endpoint': endpoint, 'keys': keys}
     except (ValueError, TypeError, KeyError, AttributeError):
         raise ValueError('Invalid push subscription. Use Safari, Chrome, or Firefox and enable notifications again.') from None
+
+
+def delivery_error(exc):
+    # Never show raw exception strings. They can contain the private endpoint.
+    status = getattr(exc, 'status_code', None) or getattr(getattr(exc, 'response', None), 'status_code', None)
+    if isinstance(exc, VapidException):
+        return 'Workdesk could not sign the push request. Check the server push configuration.'
+    if status in (404, 410):
+        return 'This subscription has expired. Turn notifications off on this device and enable them again.'
+    if status in (401, 403):
+        return 'The push service rejected the server signature. Check the server clock and push configuration.'
+    if status == 429:
+        return 'The push service is rate limiting requests. Try again later.'
+    if isinstance(exc, requests.exceptions.SSLError):
+        return 'Workdesk could not verify the push service certificate. Check the server clock and certificates.'
+    if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
+        return 'Workdesk could not reach the push service. Check the server network connection.'
+    if isinstance(status, int) and 400 <= status <= 599:
+        return f'The push service rejected the request (HTTP {status}).'
+    return 'Workdesk could not deliver the notification. Check the server push configuration.'
 
 
 class NoRedirectSession(requests.Session):
@@ -111,8 +132,8 @@ class Push:
                 raise ValueError('Enable notifications on this device first.')
             try:
                 self.send(row, 'Test notification. Open your Workdesk inbox.', 'workdesk-test')
-            except Exception:
-                raise ValueError('Test delivery failed. Check your connection or re-enable notifications.') from None
+            except Exception as exc:
+                raise ValueError('Test delivery failed. ' + delivery_error(exc)) from None
         if row and self.phone:
             return {'subscribed': True, 'previews': self.identity.decrypt(row['payload']).get('previews')}
         return {'subscribed': bool(row)}
@@ -127,11 +148,14 @@ class Push:
         message = {'title': title, 'body': body, 'tag': tag, 'url': '/?view=notifications'}
         if zulip_url:
             message['zulip_url'] = zulip_url
+        # py-vapid accepts an HTTPS subject without a port. Keep the actual
+        # origin (including the Tailscale port) for routing and device identity.
+        subject = 'https://' + urlsplit(self.identity.config['ORIGIN']).hostname
         with NoRedirectSession() as http:
             result = webpush(subscription_info=validate_subscription(self.identity.decrypt(device['payload'])),
                 data=json.dumps(message, ensure_ascii=False),
                 vapid_private_key=self.private_key,
-                vapid_claims={'sub': self.identity.config['ORIGIN']},
+                vapid_claims={'sub': subject},
                 ttl=3600, timeout=15, requests_session=http)
         if not 200 <= result.status_code < 300:
             raise RuntimeError('Push service did not accept the notification.')
@@ -217,5 +241,5 @@ class Push:
                 delay = min(3600, 60 * 2 ** min(device['failures'], 6))
                 con.execute('''UPDATE subscriptions SET failures=failures+1,retry_at=?,error=?
                                WHERE id=? AND payload=?''',
-                            (time.time() + delay, 'A device alert could not be delivered. Retrying automatically.',
+                            (time.time() + delay, delivery_error(exc) + ' Retrying automatically.',
                              device['id'], device['payload']))

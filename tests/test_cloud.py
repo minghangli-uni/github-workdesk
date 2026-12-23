@@ -481,6 +481,47 @@ class CloudTests(unittest.TestCase):
             NoRedirectSession().post(payload['endpoint'])
             self.assertFalse(send.call_args.kwargs['allow_redirects'])
 
+    def test_phone_signs_test_and_background_alerts_on_private_https_port(self):
+        # Keep the real signing and encryption stack, mocking only the HTTP transport.
+        push = self.private_push()
+        device = dict(self.subscription(), previews=True)
+        push.subscribe(device, 'private')
+        self.add_notification()
+        with patch('src.workdesk.hosting.cloud_push.NoRedirectSession.post',
+                   return_value=Mock(status_code=201)) as post:
+            push.device(device['endpoint'], test=True)
+            push.flush()
+            self.assertEqual(post.call_count, 2)
+            for call in post.call_args_list:
+                headers = {k.lower(): v for k, v in call.kwargs['headers'].items()}
+                self.assertTrue(headers['authorization'].startswith('vapid '))
+                self.assertIsInstance(call.kwargs['data'], bytes)
+                self.assertNotIn(b'Private repository', call.kwargs['data'])
+        self.assertEqual(push.identity.config['ORIGIN'], 'https://mac.example.ts.net:8443')
+        self.assertEqual(push.status()['errors'], [])
+
+    def test_delivery_errors_distinguish_signing_network_and_expired_devices(self):
+        from py_vapid import VapidException
+        import requests
+        push = self.private_push()
+        device = self.subscription()
+        push.subscribe(device, 'private')
+        expired = RuntimeError(device['endpoint'])
+        expired.response = Mock(status_code=410)
+        for failure, hint in [(VapidException(device['endpoint']), 'sign the push request'),
+                              (requests.Timeout(device['endpoint']), 'network connection'),
+                              (expired, 'subscription has expired')]:
+            with self.subTest(hint=hint), patch.object(push, 'send', side_effect=failure):
+                with self.assertRaisesRegex(ValueError, hint) as error:
+                    push.device(device['endpoint'], test=True)
+                self.assertNotIn(device['endpoint'], str(error.exception))
+        self.add_notification()
+        with patch.object(push, 'send', side_effect=VapidException(device['endpoint'])):
+            push.flush()
+        warning, = push.status()['errors']
+        self.assertIn('sign the push request', warning)
+        self.assertNotIn(device['endpoint'], warning)
+
     def test_real_push_encryption_without_network(self):
         self.login()
         self.post('/api/push/subscribe', self.subscription())
