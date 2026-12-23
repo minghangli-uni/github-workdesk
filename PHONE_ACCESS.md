@@ -69,16 +69,27 @@ python3 -m venv .venv  # only if you do not already have one
 
 If you switch Python environments, set up login startup again.
 
-1. Keep **Automatically check GitHub** on. On iPhone (iOS 16.4 or later), open
-   Workdesk from the Home Screen icon. On Android open it in Chrome.
-2. On each phone select **Settings → Workdesk everywhere → Enable device notifications**.
-   Allow notifications, then use **Send test alert**. Check the system notification
-   center. Banner and lock screen visibility follow your device settings.
-3. Alerts work with the web app closed. A notification shows only a count of
-   new GitHub updates. Tap it to open the inbox over Tailscale. Zulip stays on the Mac.
-   The first subscription skips existing activity. Workdesk Focus Mode pauses delivery
-   until switched off, then groups remaining unread updates. Desktop alerts are separate.
-4. Turn off notifications on that device to unsubscribe. Turning off phone access on
+1. On the Mac, enable **Automatically check GitHub** and connect Zulip with
+   alerts enabled. Keep Workdesk running and the Mac awake and online.
+2. On iPhone (iOS 16.4 or later), open Workdesk from the Home Screen icon.
+   On Android, open it in Chrome. Select **Set up notifications** or go to
+   **Settings → Workdesk everywhere**. New subscriptions default to **Show lock
+   screen previews**. Uncheck it for counts only. Select **Enable device
+   notifications**, allow notifications and use **Send test alert**.
+3. On iPhone, check **Settings → Notifications → Workdesk → Lock Screen**.
+   Select **Show Previews → Always** only if anyone nearby may read private
+   messages. Choose **When Unlocked** to require unlocking. On Android check
+   lock screen visibility and sensitive content in notification settings.
+4. Close the web app if you like. GitHub alerts show the activity, repository,
+   title and a recent comment excerpt when available. Zulip alerts show the
+   sender, channel and topic or DM type, and a short excerpt when available.
+   GitHub opens the inbox over Tailscale. Detailed Zulip alerts can open the
+   message on zulipchat.com. Other destinations fall back to the Workdesk inbox.
+5. Use **Update notifications** to change the preview setting. Existing GitHub-only
+   subscriptions keep their previous behavior until updated. The first subscription
+   skips existing activity. Focus Mode holds alerts until switched off. Each check
+   groups unread updates by service and previews the latest item.
+6. Turn off notifications on that device to unsubscribe. Turning off phone access on
    the Mac revokes subscriptions. Enable notifications again after reconnecting.
 
 ## What works and what must stay on
@@ -144,4 +155,6 @@ The owner login and private hostname are stored in `phone-access.json` beside th
 database with owner-only file permissions. They are excluded from database
 exports/backups; set up phone access again after moving to another Mac. No GitHub
 token or Tailscale password is copied into this file. The service worker caches
-only a generic offline page and its reconnect script, not API responses or saved work.
+only a generic offline page and its reconnect script. The browser can reuse
+versioned scripts and styles. The gateway compresses dashboard and inbox responses
+for compatible browsers and sends them with `Cache-Control: no-store`.

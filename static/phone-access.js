@@ -42,7 +42,8 @@ function renderPhoneAccess() {
   $('private-phone-chat').disabled = phoneAccessLoading || (!status?.verified && !status?.chat);
   $('private-phone-chat').textContent = status?.chat ? 'Turn off phone chat' : 'Enable phone chat';
   $('private-phone-hint').textContent = [status?.start_at_login ? 'Workdesk starts automatically at Mac login.' : '',
-    status?.push_error || 'Enable GitHub alerts in Settings on each phone.'].filter(Boolean).join(' ');
+    status?.push_error || (status?.push_devices ? 'Devices registered for alerts: ' + status.push_devices :
+      status?.verified ? 'No devices registered for alerts. Open Workdesk on your phone and go to Settings → Workdesk everywhere.' : '')].filter(Boolean).join(' ');
   if (!phoneAccessStarted || (!phoneAccessLoading && Date.now() - phoneStatusChecked > 30000)) loadPhoneAccess();
 }
 

@@ -20,8 +20,9 @@ function renderMobile() {
   $('phone-settings').classList.toggle('hidden', !hosted && !remote);
   $('hosted-import').classList.toggle('hidden', !hosted);
   $('push-test').classList.toggle('hidden', !remote);
+  $('push-preview-options').classList.toggle('hidden', !remote);
   if (remote) {
-    $('cloud-sync-note').textContent = 'Alerts show the number of new GitHub updates. Tap one to open your inbox. Your Mac must be running Workdesk. Focus Mode pauses delivery.';
+    $('cloud-sync-note').textContent = 'Receive GitHub updates, Zulip mentions and one-to-one messages even when this app is closed. Keep Workdesk running on your Mac with the relevant checks enabled. Focus Mode pauses delivery.';
     setupDevicePush(state.data.phone_access.push);
   }
   if (!hosted) return;
@@ -79,16 +80,26 @@ async function updateDeviceStatus(registration) {
   const subscription = registration?.pushManager ? await registration.pushManager.getSubscription() : null;
   const phone = state.data.phone_access;
   const available = !phone?.remote || !!phone.push?.public_key;
-  let active = !!subscription && available;
+  const blocked = window.Notification?.permission === 'denied';
+  let active = !!subscription && available && !blocked;
+  let legacy = false;
   if (active && phone?.remote) {
     const result = await request('/api/push/status', {method:'POST', body:JSON.stringify({endpoint:subscription.endpoint})});
     active = result.subscribed;
+    legacy = active && result.previews === null;
+    if (active) $('push-previews').checked = result.previews === true;
   }
   $('push-device-status').textContent = !available ? 'Phone alerts are unavailable on the Mac.' :
+    blocked ? 'Allow Workdesk notifications in your device settings, then enable them here.' :
+    legacy ? 'This device receives GitHub counts only. Update to include Zulip.' :
     active ? 'Notifications are enabled on this device.' : 'Notifications are off on this device.';
-  $('push-enable').disabled = active || !available;
+  $('push-enable').textContent = active && phone?.remote ? 'Update notifications' : 'Enable device notifications';
+  $('push-enable').disabled = (active && !legacy) || !available;
+  $('phone-alert-hint').classList.toggle('hidden', !phone?.remote || active || !available || !installedWorkdesk() ||
+    window.localStorage?.getItem('phone-alert-dismissed') === 'yes');
   $('push-test').disabled = !active;
   $('push-disable').disabled = !subscription || !available;
+  return active;
 }
 async function enableDevicePush() {
   if (appleMobile() && !installedWorkdesk()) {
@@ -112,8 +123,10 @@ async function enableDevicePush() {
     subscription ||= await registration.pushManager.subscribe({
       userVisibleOnly: true, applicationServerKey: key
     });
-    await request('/api/push/subscribe', {method: 'POST', body: JSON.stringify(subscription)});
-    await updateDeviceStatus(registration);
+    const payload = subscription.toJSON ? subscription.toJSON() : {...subscription};
+    if (state.data.phone_access?.remote) payload.previews = !!$('push-previews').checked;
+    await request('/api/push/subscribe', {method: 'POST', body: JSON.stringify(payload)});
+    if (!await updateDeviceStatus(registration)) throw Error('Could not verify device registration. Try again.');
     toast(state.data.phone_access?.remote ? 'Phone alerts enabled. Try sending a test alert.' : 'Notifications enabled on this device. Your Mac can be off.');
   } catch (error) { toast(error.message, true); }
 }
@@ -153,6 +166,17 @@ async function importWorkdeskBackup(event) {
   finally { event.target.value = ''; }
 }
 function bindMobile() {
+  $('phone-alert-setup').onclick = () => {
+    switchView('settings');
+    $('phone-settings').scrollIntoView({block:'center'});
+  };
+  $('phone-alert-dismiss').onclick = () => {
+    $('phone-alert-hint').classList.add('hidden');
+    window.localStorage?.setItem('phone-alert-dismissed', 'yes');
+  };
+  $('push-previews').onchange = () => {
+    if (state.data.phone_access?.push?.public_key) $('push-enable').disabled = false;
+  };
   $('push-test').onclick = async () => {
     $('push-test').disabled = true;
     try {

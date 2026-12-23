@@ -66,6 +66,10 @@
         <div id="workspace-loading" class="banner banner-info" role="status">
           Loading your workspace… If this takes too long, <a href="">reload the page</a>.
         </div>
+        <div id="phone-alert-hint" class="banner banner-info hidden">
+          Phone alerts are off. <button type="button" class="button button-outline" id="phone-alert-setup">Set up notifications</button>
+          <button type="button" class="button button-quiet" id="phone-alert-dismiss">Dismiss</button>
+        </div>
         <div id="banner" class="banner hidden" role="status"></div>
         <div id="notification-health-banner" class="banner banner-warning notification-health-banner hidden">
           <div role="status"><strong id="notification-health-title"></strong> <span id="notification-health-message"></span></div>
@@ -244,6 +248,10 @@
 </div>
 <p id="private-phone-hint" class="settings-note"></p></div><div id="phone-settings" class="panel settings-card hidden"><div class="eyebrow">YOUR DEVICES</div><h2>Workdesk everywhere</h2>
 <p id="install-help">On iPhone, open this site in Safari and choose <strong>Share → Add to Home Screen</strong>. Open the Workdesk icon to enable alerts. On Android, use Chrome and allow notifications. On Mac, use Safari’s <strong>File → Add to Dock</strong>.</p>
+<div id="push-preview-options" class="hidden">
+  <label class="checkbox-label"><input type="checkbox" id="push-previews" checked> Show lock screen previews</label>
+  <p class="settings-note">Anyone who can see your lock screen may see senders, repositories, channels and message excerpts, including private messages. Uncheck for counts only.</p>
+</div>
 <p id="push-device-status" role="status">Checking this device…</p><div class="button-row"><button id="push-enable" class="button button-primary">Enable device notifications</button><button id="push-test" class="button button-outline hidden" disabled>Send test alert</button><button id="push-disable" class="button button-quiet" disabled>Turn off on this device</button></div>
 <p id="push-server-status" class="settings-note" role="status"></p><p id="cloud-sync-note" class="settings-note"></p>
 <div id="hosted-import"><p><a href="/auth/login">Reconnect GitHub</a></p>
