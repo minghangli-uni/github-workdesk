@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..ai import chat_lookup
 from . import reader as zulip
-from .thread import ThreadLink, read_thread
+from .thread import ThreadLink, conversation, read_thread
 
 
 OPT_IN_INSTRUCTIONS = (
@@ -114,7 +114,9 @@ def search_plan(plan):
         raise ValueError
     terms = list(dict.fromkeys(filter(None, (plan_text(query, 130) for query in queries))))
     scope, mode = plan.get('scope', 'personal'), plan.get('mode', 'search')
-    if not isinstance(scope, str) or scope not in zulip.SCOPES or mode not in ('search', 'quote', 'explain', 'profile'):
+    if not isinstance(scope, str) or scope not in zulip.SCOPES or mode not in ('search', 'quote', 'explain', 'profile', 'review_requests'):
+        raise ValueError
+    if mode == 'review_requests' and not terms:
         raise ValueError
     sender = plan.get('sender')
     if sender is not None and sender != 'self':
@@ -246,13 +248,55 @@ def search(reader, connection_id, plan, timezone=''):
         return {'status': 'connection unavailable', 'matches': []}
 
 
+def review_followups(connection, hits, result, remaining):
+    """Check a bounded sample of replies, including ones without search terms."""
+    user = connection['user_id']
+
+    def fetch(anchor):
+        scope = conversation(anchor, user)
+        if not scope:
+            return None
+        key = anchor['id']
+        try:
+            rows, _ = zulip.fetch_messages(connection, [{'operator': 'with', 'operand': key}],
+                                           anchor=key, before=0, after=8, include=True)
+        except zulip.ZulipError:
+            return None
+        if not any(r['id'] == key and conversation(r, user) == scope for r in rows):
+            return None
+        return [{'from_you': r['sender_id'] == user, 'text': r['content'][:240]}
+                for r in rows if r['id'] > key and conversation(r, user) == scope
+                and r.get('sender_id') in (user, anchor['sender_id'])
+                and isinstance(r.get('content'), str)
+                and 0 <= r.get('timestamp', 0) - anchor['timestamp'] <= 48 * 3600][-4:]
+
+    items = sorted(result['matches'], key=lambda m: m['id'], reverse=True)
+    result['partial'] |= len(items) > 8
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for item, replies in zip(items, pool.map(fetch, [hits[m['id']] for m in items[:8]])):
+            size = len(json.dumps(replies, ensure_ascii=False)) + 16
+            if replies is None or size > remaining:
+                result['partial'] = True
+            elif replies:
+                item['follow_up'] = replies
+                remaining -= size
+
+
 def matching_messages(connection, terms, narrow, sender, start, end, mode, zone, limit, *, candidate_limit=None):
     last_date = None
     if end:
         last_date = datetime.combine(end + timedelta(days=1), datetime.min.time(), tzinfo=zone).astimezone().isoformat()
 
-    def fetch(term):
-        filters = [*narrow, {'operator': 'search', 'operand': term}] if term else narrow
+    reviews = mode == 'review_requests'
+    filters_to_search = [narrow]
+    if reviews:
+        # Incoming mentions and DMs are independent feeds. Do not sample unrelated channels.
+        filters_to_search = [[*narrow, {'operator': 'is', 'operand': 'mentioned'}]]
+        if not narrow:
+            filters_to_search.append(zulip.SCOPES['direct'])
+
+    def fetch(term, base):
+        filters = [*base, {'operator': 'search', 'operand': term}] if term else base
 
         def get_page(count, unanchored_count):
             if last_date:
@@ -278,7 +322,7 @@ def matching_messages(connection, terms, narrow, sender, start, end, mode, zone,
     hits, frequency, ranks = {}, Counter(), {}
     partial, reduced, errors = False, False, []
     with ThreadPoolExecutor(max_workers=min(3, len(terms) or 1)) as pool:
-        for pending in [pool.submit(fetch, term) for term in (terms or [''])]:
+        for pending in [pool.submit(fetch, term, base) for term in (terms or ['']) for base in filters_to_search]:
             try:
                 messages, page, smaller_page = pending.result()
             except zulip.ZulipError as error:
@@ -291,6 +335,11 @@ def matching_messages(connection, terms, narrow, sender, start, end, mode, zone,
                 if (sender and item.get('sender_id') != sender['id']) or not within_dates(item, start, end, zone):
                     continue
                 if not isinstance(item.get('content'), str):
+                    continue
+                if reviews and item.get('type') == 'stream' and (item.get('subject') or '').startswith('✔ '):
+                    continue
+                if reviews and (item.get('sender_id') in (None, connection['user_id']) or (
+                        item.get('type') != 'private' and 'mentioned' not in item.get('flags', []))):
                     continue
                 key = item['id']
                 hits[key] = item
@@ -313,11 +362,19 @@ def matching_messages(connection, terms, narrow, sender, start, end, mode, zone,
     remaining = MAX_CONTEXT
     for key in ordered[:MAX_MATCHES]:
         item = zulip.message_for_display(hits[key], connection)
+        if reviews:
+            item['date'] = datetime.fromtimestamp(item['timestamp'], zone).date().isoformat()
+            item['mentioned'] = 'mentioned' in hits[key].get('flags', [])
+            item['group_dm'] = item['direct'] and len(hits[key].get('display_recipient') or []) > 2
+            result['partial'] |= len(item['content']) > 1000
+            item['content'] = item['content'][:1000]
         size = len(json.dumps(item, ensure_ascii=False))
         if size <= remaining:
             result['matches'].append(item)
             remaining -= size
     result['partial'] |= len(result['matches']) < len(ordered)
+    if reviews and result['matches']:
+        review_followups(connection, hits, result, remaining)
     if mode in ('explain', 'profile') and result['matches']:
         anchors = result['matches'][:1]
         if mode == 'profile':
@@ -357,7 +414,7 @@ def matching_messages(connection, terms, narrow, sender, start, end, mode, zone,
     return result
 
 
-def answer_and_sources(answer, result, *, fallback=None):
+def answer_and_sources(answer, result, *, fallback=None, auto_cite=True):
     parsed = chat_lookup.read_json_object(answer, limit=32_000)
     reply = parsed.get('answer') if parsed else answer
     relevant = not parsed or parsed.get('relevant') is not False
@@ -395,7 +452,7 @@ def answer_and_sources(answer, result, *, fallback=None):
 
     quote_ids = selected(parsed.get('quote_ids')) if parsed else []
     sources = list(dict.fromkeys([*inline_ids, *selected(parsed.get('source_ids') if parsed else None)]))
-    if not sources and relevant and (not parsed or ('source_ids' not in parsed and not parsed.get('points'))):
+    if auto_cite and not sources and relevant and (not parsed or ('source_ids' not in parsed and not parsed.get('points'))):
         sources = [item['id'] for item in result['matches'][:4]]
     references = []
     for id_ in dict.fromkeys([*quote_ids, *sources]):

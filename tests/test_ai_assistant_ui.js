@@ -390,3 +390,127 @@ test('Ctrl+A and Command+A select only the draft or the current chat transcript'
     assert.deepEqual(press(message, {...modifiers, shiftKey:true}), {selected:undefined, prevented:false});
   }
 });
+
+test('Zulip adds a lookup option without replacing GitHub or Workdesk', () => {
+  const {context, get, show} = chatHarness();
+  context.setAIZulipConnection('test');
+  assert.equal(get('ai-zulip-option').hidden, false);
+  assert.doesNotMatch(get('ai-lookup-options').textContent, /Zulip/);
+  get('ai-zulip-search').checked = true;
+  context.showAIZulipNote();
+  assert.match(get('ai-lookup-options').textContent, /Public GitHub, Workdesk, Zulip/);
+  assert.equal(get('ai-zulip-note').hidden, false);
+  show(null);
+  assert.equal(get('ai-zulip-search').checked, false);
+  assert.doesNotMatch(get('ai-lookup-options').textContent, /Zulip/);
+  context.setAIZulipConnection(null);
+  assert.equal(get('ai-zulip-option').hidden, true);
+});
+
+test('lookup labels reflect only the current reply and leave older history unlabeled', () => {
+  const {context} = chatHarness();
+  assert.equal(context.aiReplyLabel(undefined), 'Assistant');
+  assert.match(context.aiReplyLabel([]), /No new lookup/);
+  assert.match(context.aiReplyLabel(['github', 'zulip']), /Public GitHub \+ Zulip/);
+  assert.doesNotMatch(context.aiReplyLabel(['workdesk']), /Zulip/);
+  const seen = [];
+  context.appendAIMessage = (role, text, scroll, sources, lookups) => seen.push(lookups);
+  context.showAIChat({messages:[{role:'user', content:'Question'}, {role:'assistant', content:'Reply', lookups:['github']}]});
+  assert.deepEqual(seen, [undefined, ['github']]);
+});
+
+test('saved reviews are scoped to the dashboard account and open requests', () => {
+  const {context} = chatHarness();
+  const pr = {source:'github', kind:'pr', role_review:true, github_state:'open', repo:'Example/Demo'};
+  const data = {settings:{last_synced_user:'tester'}, tasks:[pr, {...pr, repo:'other/repo'},
+    {...pr, role_review:false}, {...pr, github_state:'closed'}, {...pr, kind:'issue'}]};
+  assert.deepEqual(context.savedAIReviews({repo:'example/demo'}, data), [pr]);
+  assert.deepEqual(context.savedAIReviews({org:'example', viewer:'TESTER'}, data), [pr]);
+  assert.equal(context.savedAIReviews({viewer:'other'}, data).length, 0);
+  assert.equal(context.savedAIReviews({}, {...data, settings:{}}).length, 0);
+});
+
+function recallHarness() {
+  const chat = chatHarness(() => assert.fail('Recalling text must never send a request'));
+  const {prompt, context} = chat;
+  prompt.setSelectionRange = (start, end) => {
+    prompt.selectionStart = start;
+    prompt.selectionEnd = end;
+  };
+  chat.press = (key, options = {}) => {
+    let prevented = false;
+    context.recallAIPrompt({key, ...options, preventDefault() { prevented = true; }});
+    return prevented;
+  };
+  chat.saved = {provider:'compatible', connection:'test', messages:[
+    {role:'user', content:'First question'}, {role:'assistant', content:'First reply'},
+    {role:'user', content:'Second\nquestion'}, {role:'assistant', content:'Second reply'},
+  ]};
+  chat.show(chat.saved);
+  return chat;
+}
+
+test('empty composer browses only this conversation’s prompts in both directions', () => {
+  const {press, prompt, show, saved} = recallHarness();
+  assert.equal(press('ArrowUp'), true);
+  assert.equal(prompt.value, 'Second\nquestion');
+  assert.equal(prompt.selectionStart, prompt.value.length);
+  press('ArrowUp');
+  press('ArrowUp');
+  assert.equal(prompt.value, 'First question');
+  press('ArrowDown');
+  assert.equal(prompt.value, 'Second\nquestion');
+  press('ArrowDown');
+  assert.equal(prompt.value, '');
+  press('ArrowDown');
+  assert.equal(prompt.value, 'First question');
+  show(null);
+  assert.equal(prompt.value, '');
+  assert.equal(press('ArrowUp'), false);
+  show(saved);
+  press('ArrowUp');
+  assert.equal(prompt.value, 'Second\nquestion');
+});
+
+test('prompt recall respects drafts, cursor movement, shortcuts and IME composition', () => {
+  const {press, prompt, setDraft, saved} = recallHarness();
+  for (const options of [{isComposing:true}, {keyCode:229}, {altKey:true}, {ctrlKey:true},
+                         {metaKey:true}, {shiftKey:true}, {defaultPrevented:true}]) {
+    assert.equal(press('ArrowUp', options), false);
+  }
+  assert.equal(prompt.value, '');
+  setDraft('  ');
+  assert.equal(press('ArrowUp'), false);
+  setDraft('');
+  press('ArrowUp');
+  prompt.setSelectionRange(0, 3);
+  assert.equal(press('ArrowUp'), false);
+  setDraft('');
+  press('ArrowUp');
+  prompt.value += ' revised';
+  prompt.setSelectionRange(prompt.value.length, prompt.value.length);
+  assert.equal(press('ArrowDown'), false);
+  assert.equal(prompt.value, 'Second\nquestion revised');
+  assert.equal(saved.messages[2].content, 'Second\nquestion');
+  setDraft(saved.messages[2].content);
+  assert.equal(press('ArrowUp'), false);
+});
+
+test('after a send, the composer can recall the new prompt without moving focus from another control', async () => {
+  let otherControl;
+  const {context, prompt, send} = chatHarness(async () => {
+    context.document.activeElement = otherControl || context.document.body;
+    return {reply:'Reply', chat_id:1};
+  });
+  context.document = {body:{}, activeElement:prompt};
+  prompt.focus = () => { context.document.activeElement = prompt; };
+  prompt.setSelectionRange = () => {};
+  prompt.value = 'New prompt';
+  await send();
+  assert.equal(context.document.activeElement, prompt);
+  context.recallAIPrompt({key:'ArrowUp', preventDefault() {}});
+  assert.equal(prompt.value, 'New prompt');
+  otherControl = {};
+  await send();
+  assert.equal(context.document.activeElement, otherControl);
+});

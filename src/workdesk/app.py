@@ -362,16 +362,17 @@ def lookup_public_github(plan):
     return chat_lookup.github_lookup(GitHubClient('', timeout=6, text_matches=True), plan, chat_github_scopes)
 
 
-def build_ai_work_profile(plan, messages, zulip_lookup):
-    def github_client():
-        try:
-            return GitHubClient(github_token(), timeout=10)
-        except (OSError, RuntimeError, subprocess.SubprocessError):
-            return None
+def ai_github_client():
+    try:
+        return GitHubClient(github_token(), timeout=10)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return None
 
+
+def build_ai_work_profile(plan, messages, zulip_lookup):
     with closing(db_conn()) as con:
         zone = get_settings(con).get('workspace_timezone', '')
-    return work_profile.collect(plan, messages, zone, github_client, zulip_lookup)
+    return work_profile.collect(plan, messages, zone, ai_github_client, zulip_lookup)
 
 
 def build_ai_work_report(plan):
@@ -1698,7 +1699,8 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
 
                 return self.send_json(AI.chat(payload, lookup=lookup_public_github, work_report=build_ai_work_report,
                                               zulip_lookup=search_zulip, profile_lookup=build_ai_work_profile,
-                                              today=today, add_work=add_work))
+                                              today=today, add_work=add_work, review_client=ai_github_client,
+                                              zone=workspace_zone))
             return self.send_json(AI.chat(payload))
         return self.send_json({'error': 'Not found'}, 404)
 
@@ -1786,9 +1788,10 @@ def phone_chat(path, query, payload):
     if path != '/api/ai/chat' or not isinstance(payload, dict) or 'chat_id' not in payload or payload.keys() - fields:
         raise ai_assistant.AIError('Only text chat is available on this device.', 400)
     with closing(db_conn()) as con:
-        today = datetime.now(ai_work_report.workspace_zone(get_settings(con))).date()
+        zone = ai_work_report.workspace_zone(get_settings(con))
+        today = datetime.now(zone).date()
     return AI.chat(payload, active_only=True, lookup=lookup_public_github,
-                   work_report=build_ai_work_report, today=today)
+                   work_report=build_ai_work_report, today=today, review_client=ai_github_client, zone=zone)
 
 
 PHONE_ACCESS = phone_access.Access(default_data_dir, WorkdeskAPI, db_conn, phone_chat)

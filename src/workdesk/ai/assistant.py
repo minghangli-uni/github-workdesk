@@ -19,6 +19,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 import uuid
 
 from . import chat_lookup
+from . import review_queue
 from . import work_profile
 from . import work_report as ai_work_report
 from ..zulip import search as zulip_search
@@ -459,10 +460,12 @@ class Assistant:
             raise AIError('This chat changed in another tab. Reopen it from History before sending.', 409)
         return chat
 
-    def save_turn(self, payload, answer, zulip_sources=None):
+    def save_turn(self, payload, answer, zulip_sources=None, lookups=None):
         chat_id = payload['chat_id']
         prompt = payload['messages'][-1]['content']
         turn = [{'role':'user', 'content':prompt}, {'role':'assistant', 'content':answer}]
+        if lookups is not None:
+            turn[-1]['lookups'] = lookups
         if zulip_sources:
             turn[-1]['zulip_sources'] = zulip_sources
         now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
@@ -506,7 +509,7 @@ class Assistant:
         return {'reply': answer, 'chat_id': self.save_turn(payload, answer), 'daily_work_saved': True}
 
     def chat(self, payload, *, add_work=None, lookup=None, work_report=None, zulip_lookup=None, profile_lookup=None,
-             today=None, active_only=False):
+             today=None, active_only=False, review_client=None, zone=None):
         provider = payload.get('provider')
         if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
             raise AIError('Choose a supported model provider.')
@@ -535,7 +538,8 @@ class Assistant:
         try:
             chat_instructions = INSTRUCTIONS
             if today:
-                chat_instructions += f' Today in the workspace is {today.isoformat()}.'
+                chat_instructions += (f' Today in the workspace is {today.isoformat()}. Interpret recent as the '
+                                      'last 14 calendar days including today unless the user gives another range.')
             if payload.get('dictated') is True:
                 chat_instructions += (' The latest request may contain speech-to-text errors. Treat an unfamiliar project '
                                       'name as uncertain until it is supported by workspace evidence or clarified by the user.')
@@ -564,9 +568,20 @@ class Assistant:
 
                 routes['profile'] = (profile_evidence, 'GitHub and Zulip work profile evidence',
                                      work_profile.ANSWER_INSTRUCTIONS)
+            if lookup:
+                instructions += review_queue.PLAN_INSTRUCTIONS
+
+                def pending_reviews(plan):
+                    return review_queue.collect(plan, today, lookup,
+                                                zulip_lookup if 'zulip' in routes else None,
+                                                review_client=review_client, zone=zone)
+
+                routes['reviews'] = (pending_reviews, 'Review queue', review_queue.ANSWER_INSTRUCTIONS)
             if allow_work:
                 instructions += DAILY_WORK_INSTRUCTIONS
             zulip_sources = []
+            lookups = []
+            review_fallback = None
             # Use only links supplied by the user. Snapshot text, assistant citations and
             # model-generated filters must never select a private conversation by ID.
             link = previous_link = None
@@ -589,7 +604,11 @@ class Assistant:
 
                     return self.add_chat_work(payload, action, previous, verify, add_work)
                 plan = chat_lookup.read_request(answer) if routes or offer_zulip else None
-            if offer_zulip and plan and plan['lookup'] in ('zulip', 'profile'):
+            if (plan and plan['lookup'] == 'github' and plan.get('personal') in ('review', 'review_and_mentions')
+                    and review_client and 'reviews' in routes):
+                plan = {**plan, 'lookup': 'reviews', 'sources': ['github']}
+            if offer_zulip and plan and (plan['lookup'] in ('zulip', 'profile') or (
+                    plan['lookup'] == 'reviews' and 'zulip' in review_queue.requested_sources(plan))):
                 return {'zulip_required': True}
             if plan and plan['lookup'] in routes:
                 callback, label, guide = routes[plan['lookup']]
@@ -598,13 +617,28 @@ class Assistant:
                 if link:
                     guide += zulip_search.THREAD_INSTRUCTIONS
                 sources = callback(link or plan)
-                grounded_messages = [*messages[:-1], {'role': 'user', 'content':
-                    messages[-1]['content'] + '\n\n' + label + ' (reference data)\n' +
+                # Record the route actually invoked, independent of permissions or citations.
+                lookups = sources.get('lookups', []) if plan['lookup'] in ('profile', 'reviews') else [plan['lookup']]
+                # Previous answers and attached snapshots can contain stale pending lists.
+                # The planner already used them to resolve the current request.
+                turns = payload['messages'][-1:] if plan['lookup'] == 'reviews' else messages
+                grounded_messages = [*turns[:-1], {'role': 'user', 'content':
+                    turns[-1]['content'] + '\n\n' + label + ' (reference data)\n' +
                     json.dumps(sources, ensure_ascii=False)}]
                 answer = self.complete(provider, model, key, saved, grounded_messages,
                                        instructions=chat_instructions + guide)
                 if plan['lookup'] == 'zulip':
                     answer, zulip_sources = zulip_search.answer_and_sources(answer, sources)
+                if plan['lookup'] == 'reviews':
+                    github = sources.get('github', {})
+                    checks = github.get('checks', {})
+                    if 'github' in lookups and any(checks.get(name, {}).get('status') != 'verified'
+                                                   for name in ('direct review requests', 'review requests including teams')):
+                        review_fallback = {k: plan[k] for k in ('repo', 'org') if k in plan}
+                        review_fallback['viewer'] = github.get('viewer', '')
+                    answer, zulip_sources = zulip_search.answer_and_sources(answer, sources['zulip'], auto_cite=False)
+                    if sources.get('start') and sources.get('end'):
+                        answer = f"**{sources['start']} – {sources['end']}**\n\n{answer}"
                 if plan['lookup'] == 'profile':
                     answer, zulip_sources = work_profile.answer_and_sources(answer, sources)
                 if plan['lookup'] == 'github' and isinstance(answer, str) and answer.strip():
@@ -614,11 +648,15 @@ class Assistant:
         if not isinstance(answer, str) or not answer.strip():
             raise AIError('The model returned an empty reply. Try a different prompt.', 502)
         answer = answer.strip()
-        result = {'reply':answer, 'model':model}
+        result = {'reply':answer, 'model':model, 'lookups':lookups}
+        if review_fallback is not None:
+            # The browser can show the existing dashboard separately. Never send saved
+            # private titles or links to a provider or include them in AI history.
+            result['review_fallback'] = review_fallback
         if zulip_sources:
             result['zulip_sources'] = zulip_sources
         if 'chat_id' in payload:
-            result['chat_id'] = self.save_turn(payload, answer, zulip_sources)
+            result['chat_id'] = self.save_turn(payload, answer, zulip_sources, lookups)
         return result
 
     def complete(self, provider, model, key, saved, messages, *, instructions=INSTRUCTIONS):

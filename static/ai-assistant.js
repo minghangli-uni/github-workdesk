@@ -4,7 +4,7 @@ const aiProviders = {
   chatgpt:'ChatGPT plan', openai:'OpenAI API', claude:'Claude API', compatible:'Compatible API',
 };
 const aiPanel = {
-  settings:null, messages:[], chat:null, historyOpen:false, historyLoad:0, models:[], sending:false, configuring:false,
+  settings:null, messages:[], recalledIndex:null, chat:null, historyOpen:false, historyLoad:0, models:[], sending:false, configuring:false,
   loading:false, setup:false, initializedRange:false, extractWorkItems:false, dictatedDraft:false, zulipConnection:null, poll:null,
 };
 const aiStarters = {
@@ -139,6 +139,7 @@ function resizeAIPrompt() {
 }
 
 function setAIPrompt(value, dictated = false) {
+  aiPanel.recalledIndex = null;
   aiPanel.dictatedDraft = dictated;
   $('ai-prompt').value = value;
   resizeAIPrompt();
@@ -324,7 +325,10 @@ async function disconnectAI() {
 }
 
 function showAIZulipNote() {
-  $('ai-zulip-note').hidden = !$('ai-zulip-search').checked;
+  const enabled = $('ai-zulip-search').checked;
+  $('ai-lookup-options').textContent = enabled
+    ? 'Auto lookup · Public GitHub, Workdesk, Zulip' : 'Auto lookup · Public GitHub & Workdesk';
+  $('ai-zulip-note').hidden = !enabled;
 }
 
 function setAIZulipConnection(connection) {
@@ -333,6 +337,7 @@ function setAIZulipConnection(connection) {
     showAIZulipNote();
   }
   aiPanel.zulipConnection = connection;
+  $('ai-search-scope').hidden = aiPanel.extractWorkItems;
   $('ai-zulip-option').hidden = !connection || aiPanel.extractWorkItems;
 }
 
@@ -529,12 +534,40 @@ function aiZulipReferences(sources, expand = false) {
   return details;
 }
 
-function appendAIMessage(role, text, scroll = true, zulipSources = []) {
+function savedAIReviews(scope, data) {
+  const account = data.settings.last_synced_user?.toLowerCase();
+  if (!account || [scope.viewer, data.settings.github_username, data.contributions?.username]
+    .some(login => login && login.toLowerCase() !== account)) return [];
+  return data.tasks.filter(task => task.source === 'github' && task.kind === 'pr' && task.role_review &&
+    task.github_state === 'open' && (!scope.repo || task.repo.toLowerCase() === scope.repo.toLowerCase()) &&
+    (!scope.org || task.repo.toLowerCase().startsWith(scope.org.toLowerCase() + '/')));
+}
+
+function appendSavedAIReviews(message, scope) {
+  const items = savedAIReviews(scope, state.data);
+  if (!items.length) return;
+  const block = document.createElement('div');
+  block.className = 'ai-saved-reviews';
+  block.textContent = 'Live check incomplete. Saved reviews may be out of date.';
+  const open = aiTextButton('My reviews');
+  open.onclick = () => switchView('reviews');
+  block.append(open);
+  message.append(block);
+}
+
+function aiReplyLabel(lookups) {
+  if (!Array.isArray(lookups)) return 'Assistant';
+  const names = {github:'Public GitHub', workdesk:'Workdesk activity', zulip:'Zulip'};
+  const used = lookups.filter(key => Object.hasOwn(names, key)).map(key => names[key]);
+  return used.length ? 'Assistant · Lookup · ' + used.join(' + ') : 'Assistant · No new lookup';
+}
+
+function appendAIMessage(role, text, scroll = true, zulipSources = [], lookups) {
   const message = document.createElement('article');
   message.className = 'ai-message ai-' + role;
   const label = document.createElement('span');
   label.className = 'ai-message-label';
-  label.textContent = role === 'user' ? 'You' : 'Assistant';
+  label.textContent = role === 'user' ? 'You' : aiReplyLabel(lookups);
   const content = document.createElement('div');
   content.className = 'ai-message-content';
   const toggle = aiMarkdownView(content, text, {always:role === 'user', zulipSources});
@@ -639,6 +672,7 @@ function canContinueAIChat() {
 }
 
 function showAIChat(chat) {
+  if (aiPanel.recalledIndex !== null) setAIPrompt('');
   aiPanel.chat = chat;
   aiPanel.messages = chat?.messages || [];
   resetAIChatCopy();
@@ -647,7 +681,7 @@ function showAIChat(chat) {
   $('ai-more-examples').open = false;
   $('ai-zulip-search').checked = false;
   showAIZulipNote();
-  for (const {role, content, zulip_sources} of aiPanel.messages) appendAIMessage(role, content, false, zulip_sources);
+  for (const {role, content, zulip_sources, lookups} of aiPanel.messages) appendAIMessage(role, content, false, zulip_sources, lookups);
   const transcript = $('ai-transcript');
   transcript.scrollTop = aiPanel.messages.length ? transcript.scrollHeight : 0;
   aiStatus('ai-chat-status', canContinueAIChat() ? '' : 'This chat uses another AI connection. Start a new chat to use the active connection.');
@@ -855,7 +889,7 @@ function appendAIWorkItems(items, owner) {
 }
 
 function offerAIZulipSearch() {
-  aiStatus('ai-chat-status', 'Search Zulip is off. Searching sends matching messages to your selected model.');
+  aiStatus('ai-chat-status', 'Zulip search is off. Searching sends matching messages to your selected model.');
   const search = aiTextButton('Search Zulip and retry');
   search.onclick = () => {
     if (!aiPanel.zulipConnection || aiPanel.extractWorkItems) return;
@@ -903,6 +937,7 @@ async function sendAIMessage(event) {
   aiPanel.sending = true;
   resetAIChatCopy();
   if (!phoneAI()) showAIVoice('');
+  const restoreFocus = !phoneAI() && [$('ai-prompt'), $('ai-send')].includes(globalThis.document?.activeElement);
   const controls = ['ai-send','ai-prompt','ai-new','ai-history-toggle','ai-connections','ai-work-item-toggle','ai-work-item-owner','ai-zulip-search'];
   for (const id of controls) $(id).disabled = true;
   $('ai-context').open = false;
@@ -929,9 +964,10 @@ async function sendAIMessage(event) {
       appendAIWorkItems(parseAIWorkItems(reply.reply, prompt, owner), owner);
       setAIWorkItemMode(false);
     } else {
-      appendAIMessage('assistant', reply.reply, true, reply.zulip_sources);
+      const message = appendAIMessage('assistant', reply.reply, true, reply.zulip_sources, reply.lookups);
+      if (reply.review_fallback) appendSavedAIReviews(message, reply.review_fallback);
       aiPanel.chat = {id:reply.chat_id, provider, connection};
-      aiPanel.messages.push({role:'user', content:prompt}, {role:'assistant', content:reply.reply, zulip_sources:reply.zulip_sources});
+      aiPanel.messages.push({role:'user', content:prompt}, {role:'assistant', content:reply.reply, zulip_sources:reply.zulip_sources, lookups:reply.lookups});
       if (reply.daily_work_saved) {
         dailyView.key = '';
         renderDailyWork();
@@ -948,6 +984,9 @@ async function sendAIMessage(event) {
     resetAIChatCopy();
     for (const id of controls) $(id).disabled = false;
     if (!phoneAI()) showAIVoice('');
+    if (restoreFocus && document.activeElement === document.body && !$('ai-panel').hidden) {
+      $('ai-prompt').focus({preventScroll:true});
+    }
   }
 }
 
@@ -1014,6 +1053,36 @@ function bindAIPanelResize() {
   };
 }
 
+function recallAIPrompt(event) {
+  if (!['ArrowUp', 'ArrowDown'].includes(event.key) || event.defaultPrevented || event.isComposing ||
+      event.keyCode === 229 || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey ||
+      aiPanel.sending || aiPanel.configuring || (!phoneAI() && aiRecording)) return;
+  const prompt = $('ai-prompt');
+  const messages = aiPanel.messages;
+  const index = aiPanel.recalledIndex;
+  if (prompt.disabled || !messages.length || (event.repeat && !prompt.value)) return;
+  // Leave all cursor movement to the editor once the user changes the draft or selection.
+  if (prompt.value && (index === null || messages[index]?.content !== prompt.value ||
+      prompt.selectionStart !== prompt.value.length || prompt.selectionEnd !== prompt.value.length)) {
+    aiPanel.recalledIndex = null;
+    return;
+  }
+  const step = event.key === 'ArrowUp' ? -1 : 1;
+  const from = prompt.value ? index : (step < 0 ? messages.length : -1);
+  let next = from + step;
+  while (messages[next] && messages[next].role !== 'user') next += step;
+  if (!messages[next] && !prompt.value) return;
+  event.preventDefault();
+  if (next < 0) return;
+  if (next >= messages.length) {
+    setAIPrompt('');
+    return;
+  }
+  setAIPrompt(messages[next].content);
+  aiPanel.recalledIndex = next;
+  prompt.setSelectionRange(prompt.value.length, prompt.value.length);
+}
+
 function sendAIWithShortcut(event) {
   // Some input methods use key code 229 for Enter while composing text.
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key !== 'Enter'
@@ -1028,9 +1097,12 @@ function bindAIAssistant() {
   bindAIPanelResize();
   const prompt = $('ai-prompt');
   prompt.addEventListener('input', () => {
+    aiPanel.recalledIndex = null;
     if (!prompt.value.trim()) aiPanel.dictatedDraft = false;
     resizeAIPrompt();
   });
+  prompt.addEventListener('pointerdown', () => { aiPanel.recalledIndex = null; });
+  prompt.addEventListener('keydown', recallAIPrompt);
   prompt.addEventListener('keydown', sendAIWithShortcut);
   let promptWidth;
   new ResizeObserver(([entry]) => {

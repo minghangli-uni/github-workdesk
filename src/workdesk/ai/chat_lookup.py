@@ -1,9 +1,11 @@
 """Bounded, read-only GitHub lookup for ordinary Ask AI conversations."""
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
 import json
 import re
 
+from ..github.rate_limit import RateLimited
 from ..workspace.work_item_links import WORK_LINK, github_url
 
 
@@ -12,6 +14,7 @@ LOOKUP_INSTRUCTIONS = (
     'When the user wants a GitHub search or needs current facts about a public issue or pull request, '
     'request the lookup before answering. Interpret follow-ups using the conversation. For example, '
     'if the user supplies a repo after asking to find an issue, search that repo for the original clues. '
+    'For an overview of pending reviews or feedback requests use the reviews lookup described below. '
     'For questions about the signed-in user, use a personal lookup instead of looking for generic mentions of review. '
     'For example, “Has anyone asked me to review a PR in this repository?” requires '
     '{"lookup":"github","repo":"owner/repo","personal":"review_and_mentions"}. '
@@ -40,7 +43,7 @@ ANSWER_INSTRUCTIONS = (
     'Use the checks to distinguish direct pending review requests from direct mentions. '
     'A mention asks for review only if the supplied excerpt actually asks that viewer to review. '
     'Each check count is the GitHub search total and can exceed the number of examples linked. '
-    'If the identity is unavailable, explain that Workdesk could not verify the GitHub login. '
+    'If the identity is unavailable, report the supplied reason. Do not assume credentials expired. '
     'If the results are partial, unavailable or inconclusive, say so and give a useful next step. '
     'Do not make up a match or present search-result order as proof. Do not request another lookup.'
 )
@@ -49,7 +52,7 @@ ORG = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?', re.I | re.ASCII)
 REPO = re.compile(rf'{ORG.pattern}/(?!\.{{1,2}}$)[a-z0-9_.-]{{1,100}}', re.I | re.ASCII)
 COMMENT = re.compile(r'https://api\.github\.com/(?:repositories/\d+|repos/[^/]+/[^/]+)/issues/comments/(\d{1,20})')
 KEYWORDS = re.compile(r'[\w\s."+%-]{1,110}')
-PERSONAL_LOOKUPS = ('review', 'mentions', 'review_and_mentions', 'identity')
+PERSONAL_LOOKUPS = ('review', 'mentions', 'review_and_mentions', 'identity', 'review_queue')
 
 
 def read_json_object(answer, limit=2000):
@@ -71,7 +74,7 @@ def read_json_object(answer, limit=2000):
 
 def read_request(answer):
     plan = read_json_object(answer)
-    return plan if plan and plan.get('lookup') in ('github', 'workdesk', 'zulip', 'profile') else None
+    return plan if plan and plan.get('lookup') in ('github', 'workdesk', 'zulip', 'profile', 'reviews') else None
 
 
 def valid(value, pattern):
@@ -83,10 +86,10 @@ def matches_scope(repo, scopes):
     return not scopes or f'repo:{repo}' in scopes or f'org:{owner}' in scopes
 
 
-def evidence(groups):
+def evidence(groups, *, limit=6):
     by_url = {}
     # Take the best hits from each variant before spending the context budget on lower ranks.
-    for rank in range(6):
+    for rank in range(limit):
         for items in groups:
             if rank >= len(items):
                 continue
@@ -96,7 +99,7 @@ def evidence(groups):
                 continue
             result = by_url.get(url)
             if result is None:
-                if len(by_url) >= 6:
+                if len(by_url) >= limit:
                     continue
                 result = {'url': url, 'title': str(item.get('title') or '')[:250],
                           'state': item.get('state'), 'updated_at': item.get('updated_at'),
@@ -116,6 +119,12 @@ def lookup_scope(plan, workspace_scopes):
     repo = plan.get('repo')
     if valid(repo, REPO):
         return [f'repo:{repo.lower()}'], repo
+    if plan.get('personal') == 'review_queue':
+        org = plan.get('org')
+        if valid(org, ORG):
+            return [f'org:{org.lower()}'], org
+        # Personal requests can be outside the last ten active repositories.
+        return [], 'public GitHub'
     scopes = list(dict.fromkeys(workspace_scopes()))[:10]
     return scopes, 'Workdesk focus' if scopes else 'public GitHub'
 
@@ -169,22 +178,66 @@ def github_lookup(client, plan, workspace_scopes):
     return {'scope': scope_label, 'status': status, 'results': results}
 
 
+def verified_profile(client):
+    """Retry a transient identity failure once, always through the shared cooldown."""
+    try:
+        return client.get('/user')
+    except (OSError, RuntimeError) as error:
+        status = getattr(error, 'status', None)
+        network_error = not status and (isinstance(error, OSError) or isinstance(error.__cause__, OSError))
+        if isinstance(error, RateLimited) or not (network_error or status in (502, 503, 504)):
+            raise
+    return client.get('/user')
+
+
 def personal_lookup(client, plan, workspace_scopes):
     """Resolve identity using the current credential, then constrain every search to it."""
     scopes, label = lookup_scope(plan, workspace_scopes)
+    if plan['personal'] == 'review_queue':
+        try:
+            start, end = (date.fromisoformat(plan[field]) for field in ('start', 'end'))
+            if start > end or any(k in plan and not valid(plan[k], pattern) for k, pattern in
+                                  [('repo', REPO), ('org', ORG)]):
+                raise ValueError
+        except (KeyError, ValueError, TypeError):
+            return {'scope': label, 'status': 'invalid review scope', 'checks': {}, 'results': []}
     result = {'scope': label, 'viewer': '', 'status': 'identity unavailable', 'checks': {}, 'results': []}
+    if not client:
+        return {**result, 'detail': 'No GitHub credential available to Workdesk.'}
     try:
-        profile = client.get('/user') if client else None
-    except (OSError, RuntimeError, ValueError):
-        return result
+        profile = verified_profile(client)
+    except RateLimited as error:
+        return {**result, 'detail': 'GitHub rate limit', 'retry_at': error.retry_at}
+    except (OSError, RuntimeError, ValueError) as error:
+        status = getattr(error, 'status', None)
+        if status in (401, 403):
+            detail = f'GitHub denied account access (HTTP {status}).'
+        elif status:
+            detail = f'GitHub account check failed (HTTP {status}).'
+        elif isinstance(error, OSError) or isinstance(error.__cause__, OSError):
+            detail = 'Could not reach GitHub to verify the account.'
+        else:
+            detail = 'GitHub account check failed.'
+        return {**result, 'detail': detail}
     viewer = profile.get('login') if isinstance(profile, dict) else None
     if not valid(viewer, ORG):
         return result
     result.update(viewer=viewer, status='account verified')
     mode = plan['personal']
     queries = {}
-    if mode in ('review', 'review_and_mentions'):
+    queue = mode == 'review_queue'
+    size = 20 if queue else 6
+    if mode in ('review', 'review_and_mentions', 'review_queue'):
         queries['direct review requests'] = ['is:pr', 'is:open', f'user-review-requested:{viewer}']
+    if queue:
+        # Later comments can update a thread after the requested end day. Filter
+        # actual request and mention timestamps in the workspace zone afterwards.
+        window = f'updated:>={start - timedelta(days=1)}'
+        queries['direct review requests'].append(window)
+        queries['review requests including teams'] = ['is:pr', 'is:open', f'review-requested:{viewer}', window]
+        for kind in ('issue', 'pr'):
+            queries[f'{kind} mentions'] = [f'is:{kind}', 'is:open', window, f'mentions:{viewer}',
+                                          f'"@{viewer}"', 'in:title,body,comments']
     if mode in ('mentions', 'review_and_mentions'):
         qualifiers = [f'mentions:{viewer}', f'"@{viewer}"', 'in:title,body,comments']
         if mode == 'review_and_mentions':
@@ -197,25 +250,37 @@ def personal_lookup(client, plan, workspace_scopes):
 
     def check(filters):
         try:
-            data = client.get('/search/issues', {'q': ' '.join(['is:public', *scopes, *filters]), 'per_page': 6})
+            params = {'q': ' '.join(['is:public', *scopes, *filters]), 'per_page': size}
+            if queue:
+                params.update(sort='updated', order='desc')
+            data = client.get('/search/issues', params)
             count = data['total_count']
             if type(count) is int and count >= 0 and isinstance(data['items'], list):
                 items = scoped_items(data['items'], scopes)
-                partial = bool(data.get('incomplete_results')) or len(items) < min(count, 6)
+                partial = bool(data.get('incomplete_results')) or len(items) < min(count, size)
                 return items, {'count': count, 'status': 'partial' if partial else 'verified'}
         except (KeyError, OSError, RuntimeError, TypeError, ValueError):
             pass
         return [], {'count': None, 'status': 'unavailable'}
 
     if queries:
-        with ThreadPoolExecutor(max_workers=len(queries)) as pool:
+        with ThreadPoolExecutor(max_workers=min(2, len(queries))) as pool:
             checks = list(pool.map(check, queries.values()))
         result['checks'] = {name: status for name, (_, status) in zip(queries, checks)}
-        result['results'] = evidence([items for items, _ in checks])
+        result['results'] = evidence([items for items, _ in checks], limit=40 if queue else 6)
         membership = {name: {github_url(item) for item in items} for name, (items, _) in zip(queries, checks)}
         for item in result['results']:
             item['matched_by'] = [name for name, urls in membership.items() if item['url'] in urls]
+            if queue:
+                item['body'] = item['body'][:220]
+                item['matches'] = item['matches'][:2]
         incomplete = any(status['status'] != 'verified' for _, status in checks)
+        if queue:
+            for name in membership:
+                shown = sum(name in item['matched_by'] for item in result['results'])
+                if (result['checks'][name]['count'] or 0) > shown:
+                    incomplete = True
+                    result['checks'][name]['status'] = 'partial'
         result['status'] = 'partial' if incomplete else 'matches' if result['results'] else 'no matches'
     return result
 

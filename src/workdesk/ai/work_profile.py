@@ -17,7 +17,7 @@ PLAN_INSTRUCTIONS = (
     'For someone else, use person {"zulip":{"name":"Example Person"},"github":"example-login"}. '
     'Include the GitHub login only when the user explicitly supplied or confirmed it for that person. '
     'Never guess a GitHub login from a Zulip display name. Use the signed-in accounts for self. '
-    'Use inclusive ISO start and end dates for a requested date range. Default to last_30_days when unspecified. '
+    'Use inclusive ISO start and end dates for a requested date range. Use last_14_days for recent activity. Default to last_30_days when unspecified. '
     'Use github_scope {"organizations":["example-org"],"repositories":["owner/repo"]} when scoped to GitHub '
     'organizations or repositories. Use zulip_scope with channel, topic, scope, or queries for requested chat filters. '
     'Omit theme keywords for a broad profile. Use short independent variants for specific topics and preserve constraints '
@@ -288,15 +288,18 @@ def collect(plan, messages, timezone, github_client, zulip_lookup):
     zulip_plan = {**zulip_scope, 'sender': zulip_person, 'mode': 'profile',
                   'start': start.isoformat(), 'end': end.isoformat()}
 
+    use_github = person == 'self' or handle_in_user_text(github_handle, messages)
+    use_zulip = zulip_lookup is not None and (person == 'self' or isinstance(zulip_person, dict))
+
     def github_report():
-        if person != 'self' and not handle_in_user_text(github_handle, messages):
+        if not use_github:
             return {'status': 'Ask for the person\'s GitHub @handle or profile URL.', 'records': []}
         return github_activity(github_client(), github_handle, orgs, repos, start, end, zone)
 
     def zulip_report():
-        if not zulip_lookup:
+        if zulip_lookup is None:
             return empty_zulip('Zulip is unavailable or was not enabled for this turn.')
-        if person != 'self' and not isinstance(zulip_person, dict):
+        if not use_zulip:
             return empty_zulip('A Zulip name is needed.')
         return zulip_lookup(zulip_plan)
 
@@ -304,6 +307,7 @@ def collect(plan, messages, timezone, github_client, zulip_lookup):
         github = pool.submit(github_report)
         zulip = pool.submit(zulip_report)
         return {'start': start.isoformat(), 'end': end.isoformat(), 'github': github.result(), 'zulip': zulip.result(),
+                'lookups': (['github'] if use_github else []) + (['zulip'] if use_zulip else []),
                 'coverage': 'Bounded evidence samples. GitHub and Zulip may have additional activity.'}
 
 
