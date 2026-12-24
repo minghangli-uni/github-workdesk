@@ -430,75 +430,118 @@ test('saved reviews are scoped to the dashboard account and open requests', () =
   assert.equal(context.savedAIReviews({}, {...data, settings:{}}).length, 0);
 });
 
-function recallHarness() {
-  const chat = chatHarness(() => assert.fail('Recalling text must never send a request'));
+function recallHarness(request) {
+  const prompts = [{id:1, text:'continue'}, {id:2, text:'pass'}, {id:3, text:'Second\nquestion'}];
+  const chat = chatHarness(request || (async path => {
+    const [, direction, cursor] = /^\/api\/ai\/prompts\?(before|after)=(\d+)$/.exec(path);
+    const page = direction === 'before' ? prompts.filter(p => !+cursor || p.id < +cursor).reverse()
+      : prompts.filter(p => p.id > +cursor);
+    return {prompts:page.slice(0, 2)};
+  }));
   const {prompt, context} = chat;
   prompt.setSelectionRange = (start, end) => {
     prompt.selectionStart = start;
     prompt.selectionEnd = end;
   };
-  chat.press = (key, options = {}) => {
+  chat.press = async (key, options = {}) => {
     let prevented = false;
-    context.recallAIPrompt({key, ...options, preventDefault() { prevented = true; }});
+    await context.recallAIPrompt({key, ...options, preventDefault() { prevented = true; }});
     return prevented;
   };
   chat.saved = {provider:'compatible', connection:'test', messages:[
-    {role:'user', content:'First question'}, {role:'assistant', content:'First reply'},
+    {role:'user', content:'continue'}, {role:'assistant', content:'First reply'},
     {role:'user', content:'Second\nquestion'}, {role:'assistant', content:'Second reply'},
   ]};
   chat.show(chat.saved);
   return chat;
 }
 
-test('empty composer browses only this conversation’s prompts in both directions', () => {
+test('recall pages across chats in both directions and starts fresh after New chat', async () => {
   const {press, prompt, show, saved} = recallHarness();
-  assert.equal(press('ArrowUp'), true);
+  assert.equal(await press('ArrowUp'), true);
   assert.equal(prompt.value, 'Second\nquestion');
   assert.equal(prompt.selectionStart, prompt.value.length);
-  press('ArrowUp');
-  press('ArrowUp');
-  assert.equal(prompt.value, 'First question');
-  press('ArrowDown');
+  await press('ArrowUp');
+  assert.equal(prompt.value, 'pass');
+  await press('ArrowUp');
+  await press('ArrowUp');
+  assert.equal(prompt.value, 'continue');
+  await press('ArrowDown');
+  assert.equal(prompt.value, 'pass');
+  await press('ArrowDown');
   assert.equal(prompt.value, 'Second\nquestion');
-  press('ArrowDown');
+  await press('ArrowDown');
   assert.equal(prompt.value, '');
-  press('ArrowDown');
-  assert.equal(prompt.value, 'First question');
+  await press('ArrowDown');
+  assert.equal(prompt.value, 'continue');
   show(null);
   assert.equal(prompt.value, '');
-  assert.equal(press('ArrowUp'), false);
-  show(saved);
-  press('ArrowUp');
+  await press('ArrowUp');
   assert.equal(prompt.value, 'Second\nquestion');
+  show(saved);
+  assert.equal(prompt.value, '');
 });
 
-test('prompt recall respects drafts, cursor movement, shortcuts and IME composition', () => {
+test('rapid arrows recall pass then continue without adding any previous turns to a new chat', async () => {
+  const sends = [];
+  const chat = recallHarness(async (path, options) => {
+    if (path === '/api/ai/prompts?before=0') return {prompts:[{id:2,text:'pass'}, {id:1,text:'continue'}]};
+    assert.equal(path, '/api/ai/chat');
+    sends.push(JSON.parse(options.body));
+    return {reply:'OK', chat_id:'new'};
+  });
+  chat.show(null);
+  await Promise.all([chat.press('ArrowUp'), chat.press('ArrowUp')]);
+  assert.equal(chat.prompt.value, 'continue');
+  await chat.press('ArrowDown');
+  assert.equal(chat.prompt.value, 'pass');
+  assert.equal(sends.length, 0);
+  await chat.send();
+  assert.equal(sends[0].chat_id, null);
+  assert.deepEqual(sends[0].messages, [{role:'user', content:'pass'}]);
+});
+
+test('delayed recall cannot overwrite new input or a switched chat', async () => {
+  for (const action of ['type', 'switch']) {
+    let finish;
+    const chat = recallHarness(() => new Promise(resolve => {finish = resolve;}));
+    const loading = chat.press('ArrowUp');
+    if (action === 'type') chat.prompt.value = 'New draft';
+    else chat.show(null);
+    finish({prompts:[{id:1, text:'Old'}]});
+    await loading;
+    assert.equal(chat.prompt.value, action === 'type' ? 'New draft' : '');
+  }
+});
+
+test('prompt recall respects drafts, cursor movement, shortcuts and IME composition', async () => {
   const {press, prompt, setDraft, saved} = recallHarness();
   for (const options of [{isComposing:true}, {keyCode:229}, {altKey:true}, {ctrlKey:true},
                          {metaKey:true}, {shiftKey:true}, {defaultPrevented:true}]) {
-    assert.equal(press('ArrowUp', options), false);
+    assert.equal(await press('ArrowUp', options), false);
   }
   assert.equal(prompt.value, '');
   setDraft('  ');
-  assert.equal(press('ArrowUp'), false);
+  assert.equal(await press('ArrowUp'), false);
   setDraft('');
-  press('ArrowUp');
+  await press('ArrowUp');
   prompt.setSelectionRange(0, 3);
-  assert.equal(press('ArrowUp'), false);
+  assert.equal(await press('ArrowUp'), false);
   setDraft('');
-  press('ArrowUp');
+  await press('ArrowUp');
   prompt.value += ' revised';
   prompt.setSelectionRange(prompt.value.length, prompt.value.length);
-  assert.equal(press('ArrowDown'), false);
+  assert.equal(await press('ArrowDown'), false);
   assert.equal(prompt.value, 'Second\nquestion revised');
   assert.equal(saved.messages[2].content, 'Second\nquestion');
   setDraft(saved.messages[2].content);
-  assert.equal(press('ArrowUp'), false);
+  assert.equal(await press('ArrowUp'), false);
 });
 
 test('after a send, the composer can recall the new prompt without moving focus from another control', async () => {
   let otherControl;
-  const {context, prompt, send} = chatHarness(async () => {
+  const {context, prompt, send} = chatHarness(async path => {
+    if (path === '/api/ai/prompts?before=0') return {prompts:[{id:1, text:'New prompt'}]};
     context.document.activeElement = otherControl || context.document.body;
     return {reply:'Reply', chat_id:1};
   });
@@ -508,7 +551,7 @@ test('after a send, the composer can recall the new prompt without moving focus 
   prompt.value = 'New prompt';
   await send();
   assert.equal(context.document.activeElement, prompt);
-  context.recallAIPrompt({key:'ArrowUp', preventDefault() {}});
+  await context.recallAIPrompt({key:'ArrowUp', preventDefault() {}});
   assert.equal(prompt.value, 'New prompt');
   otherControl = {};
   await send();

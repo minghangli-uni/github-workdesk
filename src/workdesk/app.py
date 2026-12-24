@@ -1623,6 +1623,8 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
             return self.send_json({'error': 'AI Assistant is available on this Workdesk computer.'}, 403)
         if uri.path == '/api/ai/settings':
             return self.send_json(AI.settings())
+        if uri.path == '/api/ai/prompts':
+            return self.send_json(AI.prompt_history(parse_qs(uri.query, keep_blank_values=True)))
         if uri.path == '/api/ai/chats':
             return self.send_json(AI.history(parse_qs(uri.query, keep_blank_values=True).get('id', [None])[0]))
         if uri.path == '/api/ai/voice':
@@ -1774,6 +1776,8 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
 
 def phone_chat(path, query, payload):
     """Expose only the active model, saved text conversations and chat turns."""
+    if path == '/api/ai/prompts':
+        return AI.prompt_history(query)
     if path == '/api/ai/chats':
         return AI.history(query.get('id', [None])[0])
     if path == '/api/ai/phone-model':
