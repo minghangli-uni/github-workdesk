@@ -206,3 +206,115 @@ class TestReviewQueue(unittest.TestCase):
         saved = api.history(result['chat_id'])['messages'][-1]
         self.assertNotIn('review_fallback', saved)
         self.assertEqual(saved['lookups'], ['github', 'zulip'])
+
+    def test_mixed_message_keeps_independent_open_requests_and_preserves_original_quote(self):
+        urls = [PR[:-2] + str(i) for i in range(11, 18)]
+        chat = {**CHAT, 'content':'Please look at these ' + ' '.join(urls[:-1]), 'additional_links':[urls[-1]],
+                'date':'2026-12-23'}
+        client = Mock()
+        data = {'viewer':{'login':'tester'}}
+        for i, url in enumerate(urls):
+            thread = {'url':url, 'state':'OPEN', 'title':'Example'}
+            if i == 0:
+                thread['state'] = 'MERGED'
+            if i == 1:
+                thread['reviews'] = {'nodes':[{'state':'APPROVED', 'author':{'login':'tester'},
+                                                'submittedAt':'2026-12-23T18:00:00Z'}]}
+            if i == 2:
+                thread['author'] = {'login':'tester'}
+            if i == 3:
+                continue
+            data[f'r{i}'] = {'visibility':'PUBLIC', 'issueOrPullRequest':thread}
+        client.graphql.return_value = {'data':data}
+        github = Mock(return_value={'viewer':'tester', 'results':[]})
+        zulip = Mock(return_value={'matches':[chat]})
+        report = review_queue.collect(PLAN, TODAY, github, zulip, review_client=lambda:client)
+        self.assertTrue(zulip.call_args.args[0]['review_links'])
+        self.assertEqual(report['github']['unverified_threads'], 1)
+        self.assertEqual(report['zulip']['matches'][0]['verified_open'], urls[4:])
+        evidence = review_queue.model_evidence(report)
+        self.assertIn(urls[0], report['zulip']['matches'][0]['content'])
+        for excluded in urls[:4]:
+            self.assertNotIn(excluded, str(evidence))
+        for eligible in urls[4:]:
+            self.assertIn(eligible, str(evidence))
+        _, links = review_queue.complete_links('Check ' + urls[4].replace('demo', 'DEMO'), report)
+        self.assertEqual([item['url'] for item in links], urls[5:])
+        self.assertTrue(all(item['source'] == CHAT['url'] for item in links))
+
+    def test_link_search_without_review_phrases_stays_in_scope_and_skips_unrelated_messages(self):
+        reader = Mock()
+        reader.check_connection.return_value = {'user_id': 7, 'site':'https://example.test'}
+        base = {'type':'stream', 'sender_id':9, 'stream_id':22, 'subject':'Feedback', 'timestamp':CHAT['timestamp'],
+                'flags':['mentioned'], 'content':'Please check ' + PR, 'display_recipient':'Dev', 'id':1}
+
+        def fetch(connection, filters, **kwargs):
+            if filters[0]['operator'] == 'with':
+                return [base], {}
+            self.assertEqual(kwargs.get('anchor'), 'date')
+            self.assertTrue(kwargs.get('include'))
+            self.assertEqual(filters[0], {'operator':'stream', 'operand':'Dev'})
+            self.assertIn({'operator':'is', 'operand':'mentioned'}, filters)
+            if filters[-1]['operator'] == 'search':
+                return [], {}
+            self.assertEqual(filters[-1], {'operator':'has', 'operand':'link'})
+            return [base, {**base, 'id':2, 'sender_id':7}, {**base, 'id':3, 'content':'https://example.test'},
+                    {**base, 'id':4, 'flags':[]}, {**base, 'id':5, 'timestamp':123456},
+                    {**base, 'id':6, 'timestamp':CHAT['timestamp'] + 3 * 86400}], {}
+
+        plan = {'mode':'review_requests','queries':['review'], 'channel':'Dev',
+                'start':'2026-12-11', 'end':'2026-12-24'}
+        with patch.object(search.zulip, 'fetch_messages', side_effect=fetch):
+            self.assertEqual(search.search(reader, 'fixture', plan)['matches'], [])
+            result = search.search(reader, 'fixture', {**plan, 'review_links':True})
+        self.assertEqual([row['id'] for row in result['matches']], [1])
+
+    def test_model_omissions_do_not_hide_verified_reviews_or_repeat_links(self):
+        other = PR[:-2] + '110'
+        report = {'github':{'results':[{'url':PR, 'date':'2026-12-21', 'request':{'target':'team'}}]},
+                  'zulip':{'matches':[{**CHAT, 'date':'2026-12-20', 'verified_open':[PR, other]},
+                                      {**CHAT, 'date':'2026-12-22', 'verified_open':[other]}]}}
+        answer, refs = review_queue.complete_links('Other results', report)
+        self.assertIn('example/demo#11', answer)
+        self.assertEqual(refs, [{'url':other, 'date':'2026-12-22', 'source':CHAT['url']}])
+        answer, refs = review_queue.complete_links(PR + '#discussion_r42 ' + other, report)
+        self.assertFalse(refs)
+        self.assertNotIn('Pending reviews', answer)
+
+    def test_large_formal_queue_is_not_crowded_out_by_mentions(self):
+        client = Mock()
+
+        def get(path, params=None):
+            if path == '/user':
+                return {'login':'tester'}
+            start = 100 if 'mentions:' in params['q'] else 1
+            return {'total_count':35, 'items':[{'html_url':PR[:-2] + str(i)} for i in range(start, start + 35)]}
+
+        client.get.side_effect = get
+        result = chat_lookup.personal_lookup(client, {'personal':'review_queue', 'start':'2026-12-11',
+                                                      'end':'2026-12-24'}, lambda: [])
+        formal = [r for r in result['results'] if 'direct review requests' in r['matched_by']]
+        self.assertEqual(len(formal), 35)
+        self.assertEqual(result['checks']['direct review requests']['status'], 'verified')
+        self.assertEqual(result['status'], 'partial')
+
+    def test_unconfirmed_links_survive_chat_history_without_becoming_pending_tasks(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        api = assistant.Assistant(lambda: Path(folder.name), 'Test')
+        config = api.configure({'provider':'compatible', 'model':'test', 'endpoint':assistant.LOCAL_ENDPOINT})
+        data = {'provider':'compatible', 'connection':config['providers']['compatible']['connection'],
+                'chat_id':None, 'search_zulip':True, 'zulip_connection':'fixture',
+                'messages':[{'role':'user', 'content':'What am I asked to review?'}]}
+        client = Mock()
+        client.graphql.return_value = {'data':{'viewer':{'login':'tester'},
+            'r0':{'visibility':'PUBLIC', 'issueOrPullRequest':{'url':PR, 'state':'OPEN'}},
+            'r1':{'visibility':'PUBLIC', 'issueOrPullRequest':{'url':ISSUE, 'state':'CLOSED'}}}}
+        github = Mock(return_value={'viewer':'tester', 'results':[]})
+        zulip = Mock(return_value={'matches':[{**CHAT, 'date':'2026-12-23', 'content':PR + ' ' + ISSUE}]})
+        with patch.object(api, 'complete', side_effect=[json.dumps(PLAN), '{"answer":"No formal requests."}']) as model:
+            result = api.chat(data, lookup=github, zulip_lookup=zulip, today=TODAY, review_client=lambda:client)
+        self.assertNotIn(ISSUE, str(model.call_args.args))
+        self.assertNotIn(PR, result['reply'])
+        self.assertEqual(result['review_links'], [{'url':PR, 'date':'2026-12-23', 'source':CHAT['url']}])
+        self.assertEqual(api.history(result['chat_id'])['messages'][-1]['review_links'], result['review_links'])

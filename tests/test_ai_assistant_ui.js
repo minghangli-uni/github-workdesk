@@ -514,3 +514,22 @@ test('after a send, the composer can recall the new prompt without moving focus 
   await send();
   assert.equal(context.document.activeElement, otherControl);
 });
+
+test('unconfirmed review references stay separate, link to the source and survive copying a saved chat', () => {
+  const {context} = chatHarness();
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/ai-context.js'), 'utf8'), context);
+  context.document = {createElement:tag => ({tag, children:[], append(...items) { this.children.push(...items); }})};
+  const item = {url:'https://github.com/example/demo/pull/21', date:'2026-12-20',
+    source:'https://example.test/#narrow/channel/3/near/22'};
+  const details = context.aiReviewReferences([item, {...item, url:'https://example.test/other'}]);
+  assert.equal(details.tag, 'details');
+  assert.match(details.children[0].textContent, /\(1\).*unconfirmed/);
+  const [pr, day, source] = details.children[1].children;
+  assert.equal(pr.href, item.url);
+  assert.equal(pr.textContent, 'example/demo#21');
+  assert.equal(day, item.date);
+  assert.equal(source.href, item.source);
+  const copy = context.aiChatMarkdown([{role:'assistant', content:'No formal requests.', review_links:[item]}]);
+  assert.ok(copy.includes(item.url) && copy.includes(item.source));
+  assert.match(copy, /review unconfirmed/);
+});

@@ -226,7 +226,7 @@ def personal_lookup(client, plan, workspace_scopes):
     mode = plan['personal']
     queries = {}
     queue = mode == 'review_queue'
-    size = 20 if queue else 6
+    size = 50 if queue else 6
     if mode in ('review', 'review_and_mentions', 'review_queue'):
         queries['direct review requests'] = ['is:pr', 'is:open', f'user-review-requested:{viewer}']
     if queue:
@@ -267,7 +267,15 @@ def personal_lookup(client, plan, workspace_scopes):
         with ThreadPoolExecutor(max_workers=min(2, len(queries))) as pool:
             checks = list(pool.map(check, queries.values()))
         result['checks'] = {name: status for name, (_, status) in zip(queries, checks)}
-        result['results'] = evidence([items for items, _ in checks], limit=40 if queue else 6)
+        if queue:
+            # Give formal requests first claim on the verification budget.
+            formal = evidence([items for items, _ in checks[:2]], limit=size)
+            formal_urls = {row['url'] for row in formal}
+            mentions = evidence([items for items, _ in checks[2:]], limit=size)
+            extra = [row for row in mentions if row['url'] not in formal_urls]
+            result['results'] = formal + extra[:size - len(formal)]
+        else:
+            result['results'] = evidence([items for items, _ in checks], limit=6)
         membership = {name: {github_url(item) for item in items} for name, (items, _) in zip(queries, checks)}
         for item in result['results']:
             item['matched_by'] = [name for name, urls in membership.items() if item['url'] in urls]

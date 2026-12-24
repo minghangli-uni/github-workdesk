@@ -562,7 +562,40 @@ function aiReplyLabel(lookups) {
   return used.length ? 'Assistant · Lookup · ' + used.join(' + ') : 'Assistant · No new lookup';
 }
 
-function appendAIMessage(role, text, scroll = true, zulipSources = [], lookups) {
+function aiReviewReferences(items) {
+  const details = document.createElement('details');
+  details.className = 'ai-zulip-references ai-review-references';
+  const summary = document.createElement('summary');
+  details.append(summary);
+  let count = 0;
+  for (const item of items) {
+    const url = aiGitHubLink(item.url);
+    const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/.exec(url);
+    if (!match) continue;
+    const row = document.createElement('div');
+    row.className = 'ai-zulip-reference ai-zulip-reference-meta';
+    const link = (href, label) => {
+      const anchor = document.createElement('a');
+      anchor.href = href;
+      anchor.textContent = label;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      row.append(anchor);
+    };
+    link(url, match[1] + '#' + match[2]);
+    row.append(item.date);
+    const zulip = aiZulipSourceURL(item.source);
+    const github = aiGitHubLink(item.source);
+    if (zulip) link(zulip.href, 'Zulip message');
+    else if (github && github !== url) link(github, 'GitHub comment');
+    details.append(row);
+    count++;
+  }
+  summary.textContent = 'Other open PRs mentioned (' + count + ') · Review unconfirmed';
+  return details;
+}
+
+function appendAIMessage(role, text, scroll = true, zulipSources = [], lookups, reviewLinks = []) {
   const message = document.createElement('article');
   message.className = 'ai-message ai-' + role;
   const label = document.createElement('span');
@@ -585,6 +618,7 @@ function appendAIMessage(role, text, scroll = true, zulipSources = [], lookups) 
   actions.append(copy);
   if (toggle) actions.append(toggle);
   message.append(label, content, actions);
+  if (reviewLinks.length) message.append(aiReviewReferences(reviewLinks));
   if (zulipSources.length) message.append(aiZulipReferences(zulipSources, !content.querySelector('.ai-zulip-link')));
   $('ai-welcome').hidden = true;
   $('ai-messages').append(message);
@@ -596,8 +630,12 @@ function appendAIMessage(role, text, scroll = true, zulipSources = [], lookups) 
 }
 
 function aiChatMarkdown(messages) {
-  return messages.map(({role, content, zulip_sources = []}) => {
+  return messages.map(({role, content, zulip_sources = [], review_links = []}) => {
     const sections = [role === 'user' ? '## You' : '## Assistant', content];
+    if (review_links.length) {
+      sections.push('### Other open PRs mentioned (review unconfirmed)',
+        review_links.map(item => '- ' + item.date + ' · ' + item.url + (item.source !== item.url ? ' · ' + item.source : '')).join('\n'));
+    }
     const sources = [];
     for (const source of zulip_sources) {
       const url = aiZulipSourceURL(source.url);
@@ -681,7 +719,9 @@ function showAIChat(chat) {
   $('ai-more-examples').open = false;
   $('ai-zulip-search').checked = false;
   showAIZulipNote();
-  for (const {role, content, zulip_sources, lookups} of aiPanel.messages) appendAIMessage(role, content, false, zulip_sources, lookups);
+  for (const {role, content, zulip_sources, lookups, review_links} of aiPanel.messages) {
+    appendAIMessage(role, content, false, zulip_sources, lookups, review_links);
+  }
   const transcript = $('ai-transcript');
   transcript.scrollTop = aiPanel.messages.length ? transcript.scrollHeight : 0;
   aiStatus('ai-chat-status', canContinueAIChat() ? '' : 'This chat uses another AI connection. Start a new chat to use the active connection.');
@@ -964,10 +1004,11 @@ async function sendAIMessage(event) {
       appendAIWorkItems(parseAIWorkItems(reply.reply, prompt, owner), owner);
       setAIWorkItemMode(false);
     } else {
-      const message = appendAIMessage('assistant', reply.reply, true, reply.zulip_sources, reply.lookups);
+      const message = appendAIMessage('assistant', reply.reply, true, reply.zulip_sources, reply.lookups, reply.review_links);
       if (reply.review_fallback) appendSavedAIReviews(message, reply.review_fallback);
       aiPanel.chat = {id:reply.chat_id, provider, connection};
-      aiPanel.messages.push({role:'user', content:prompt}, {role:'assistant', content:reply.reply, zulip_sources:reply.zulip_sources, lookups:reply.lookups});
+      aiPanel.messages.push({role:'user', content:prompt}, {role:'assistant', content:reply.reply,
+        zulip_sources:reply.zulip_sources, lookups:reply.lookups, review_links:reply.review_links});
       if (reply.daily_work_saved) {
         dailyView.key = '';
         renderDailyWork();

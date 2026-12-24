@@ -9,7 +9,7 @@ from ..workspace.work_item_links import WORK_LINK
 
 
 BATCH_SIZE = 10
-MAX_THREADS = 50
+MAX_THREADS = 80
 
 
 def query(keys):
@@ -127,8 +127,11 @@ def verify(report, client, zone, scope=None):
     viewer = github.get('viewer', '').lower()
     start, end = (date.fromisoformat(report[key]) for key in ('start', 'end'))
     candidates = github.get('results', [])
-    links = {m['id']: {key for match in WORK_LINK.finditer(m.get('content', '')) if (key := key_for(match))}
-             for m in report['zulip']['matches']}
+    links = {}
+    for message in report['zulip']['matches']:
+        text = '\n'.join([message.get('content', ''), *message.pop('additional_links', [])])
+        links[message['id']] = list(dict.fromkeys(key for match in WORK_LINK.finditer(text)
+                                                 if (key := key_for(match))))
     keys = [key_for(WORK_LINK.fullmatch(item['url'])) for item in candidates]
     order = dict.fromkeys([*keys, *(key for group in links.values() for key in group)])
     order.pop(None, None)
@@ -162,13 +165,21 @@ def verify(report, client, zone, scope=None):
             remaining.append(message)
             continue
         sent = datetime.fromtimestamp(message['timestamp'], timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
-        if any(key not in threads or threads[key].get('state') != 'OPEN'
-               or last_review(threads[key], viewer) >= sent
-               or any(author(c) == viewer and c.get('createdAt', '') >= sent
-                      for c in nodes(threads[key], 'comments')) for key in linked):
-            continue
-        message['verified_open'] = [threads[key]['url'] for key in sorted(linked)]
-        remaining.append(message)
+        # One message can request several reviews. A merged, reviewed or
+        # inaccessible PR must not discard the other independent requests.
+        eligible = []
+        for key in linked:
+            thread = threads.get(key)
+            if not thread or thread.get('state') != 'OPEN' or last_review(thread, viewer) >= sent:
+                continue
+            if '/pull/' in thread['url'] and author(thread) == viewer:
+                continue
+            if any(author(c) == viewer and c.get('createdAt', '') >= sent for c in nodes(thread, 'comments')):
+                continue
+            eligible.append(thread['url'])
+        if eligible:
+            message['verified_open'] = eligible
+            remaining.append(message)
     report['zulip']['matches'] = remaining
     if not remaining and report['zulip'].get('status') == 'matches':
         report['zulip']['status'] = 'no remaining candidates'
