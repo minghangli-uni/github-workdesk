@@ -13,7 +13,10 @@ function chatHarness(request, writeText) {
     return elements.get(id);
   };
   const messages = [];
+  get('ai-send').firstChild = {};
+  get('ai-prompt').disabled = false;
   const context = vm.createContext({
+    crypto:require('node:crypto').webcrypto,
     $:get, request, aiRecording:false, state:{data:{}}, showAIVoice() {},
     navigator:{clipboard:{writeText}}, URL, clearTimeout, setTimeout:() => {},
     buildAIContext:async () => [],
@@ -575,4 +578,102 @@ test('unconfirmed review references stay separate, link to the source and surviv
   const copy = context.aiChatMarkdown([{role:'assistant', content:'No formal requests.', review_links:[item]}]);
   assert.ok(copy.includes(item.url) && copy.includes(item.source));
   assert.match(copy, /review unconfirmed/);
+});
+
+test('additions during an active turn produce a single combined answer and preserve the next draft', async () => {
+  const requests = [];
+  let resolveFirst;
+  const chat = chatHarness(async (path, options) => {
+    const payload = JSON.parse(options.body);
+    requests.push({path, payload});
+    if (path === '/api/ai/chat/interrupt') return {interrupted:true};
+    if (requests.length === 1) return new Promise(resolve => {resolveFirst = resolve;});
+    return {reply:'Together', chat_id:'chat'};
+  });
+  chat.setDraft('Summarize the tests.');
+  const sending = chat.send();
+  await new Promise(setImmediate);
+  assert.equal(chat.prompt.disabled, false);
+  assert.equal(chat.get('ai-send').firstChild.textContent, 'Add details ');
+  chat.setDraft('Only failing cases.', true);
+  await chat.send();
+  chat.setDraft('Include links.');
+  await chat.send();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].path, '/api/ai/chat/interrupt');
+  assert.equal(requests[1].payload.turn_id, requests[0].payload.turn_id);
+  chat.setDraft('Unsent thought');
+  resolveFirst({interrupted:true});
+  await sending;
+  assert.equal(requests.length, 3);
+  const revised = requests[2].payload;
+  const text = 'Summarize the tests.\n\nOnly failing cases.\n\nInclude links.';
+  assert.deepEqual(revised.messages, [{role:'user',content:text}]);
+  assert.equal(revised.revision, 0);
+  assert.equal(revised.dictated, true);
+  assert.equal(revised.refined, true);
+  assert.notEqual(revised.turn_id, requests[0].payload.turn_id);
+  assert.deepEqual(chat.messages, [{role:'user', text}, {role:'assistant', text:'Together'}]);
+  assert.equal(chat.prompt.value, 'Unsent thought');
+  assert.equal(chat.get('ai-send').firstChild.textContent, 'Send ');
+});
+
+test('additions during context preparation join the first request without interrupting it', async () => {
+  let prepared;
+  const calls = [];
+  const chat = chatHarness(async (path, options) => {
+    calls.push(JSON.parse(options.body));
+    return {reply:'OK',chat_id:'new'};
+  });
+  chat.context.buildAIContext = () => new Promise(resolve => {prepared = resolve;});
+  chat.setDraft('Question');
+  const posting = chat.send();
+  chat.setDraft('More');
+  await chat.send();
+  prepared('Snapshot');
+  await posting;
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].context, 'Snapshot');
+  assert.equal(calls[0].messages[0].content, 'Question\n\nMore');
+});
+
+test('a committed answer wins the race and a late addition follows using the saved revision', async () => {
+  const posts = [];
+  let finish;
+  const chat = chatHarness(async (path, options) => {
+    if (path === '/api/ai/chat/interrupt') return {interrupted:false};
+    posts.push(JSON.parse(options.body));
+    if (posts.length === 1) return new Promise(resolve => {finish = resolve;});
+    return {reply:'Updated',chat_id:'existing'};
+  });
+  chat.setDraft('First');
+  const posting = chat.send();
+  await new Promise(setImmediate);
+  chat.setDraft('Extra');
+  await chat.send();
+  finish({reply:'Done',chat_id:'existing'});
+  await posting;
+  assert.equal(posts[1].chat_id, 'existing');
+  assert.equal(posts[1].revision, 2);
+  assert.deepEqual(posts[1].messages.map(m => m.content), ['First','Done','Extra']);
+  assert.deepEqual(chat.messages.map(m => m.text), ['First','Done','Extra','Updated']);
+});
+
+test('failed revision restores the entire request and any unsent draft', async () => {
+  let finish;
+  const chat = chatHarness(async (path, options) => {
+    if (path === '/api/ai/chat/interrupt') return {interrupted:true};
+    if (JSON.parse(options.body).refined) throw Error('Offline');
+    return new Promise(resolve => {finish = resolve;});
+  });
+  chat.setDraft('First');
+  const posting = chat.send();
+  await new Promise(setImmediate);
+  chat.setDraft('Second');
+  await chat.send();
+  chat.setDraft('Third');
+  finish({interrupted:true});
+  await posting;
+  assert.equal(chat.prompt.value, 'First\n\nSecond\n\nThird');
+  assert.equal(chat.messages.length, 0);
 });

@@ -1,4 +1,5 @@
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 import hashlib
 import importlib.util
@@ -7,6 +8,7 @@ import json
 from pathlib import Path
 import stat
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -533,6 +535,93 @@ class TestAssistant(unittest.TestCase):
         self.assistant.disconnect('chatgpt')
         with self.assertRaisesRegex(ai.AIError, 'grant ChatGPT plan access'):
             self.assistant.plan_token()
+
+    def test_interrupted_turn_discards_the_result_and_does_not_save_or_trigger_a_lookup(self):
+        settings = self.assistant.configure({'provider':'compatible', 'model':'test', 'endpoint':ai.LOCAL_ENDPOINT})
+        token = {'turn_id':'b'*32}
+        payload = {'provider':'compatible', 'connection':settings['providers']['compatible']['connection'],
+                   **token, 'chat_id':None, 'messages':[{'role':'user','content':'What needs review?'}]}
+        started, done = threading.Event(), threading.Event()
+        lookup = Mock()
+
+        def reply(*args, **kwargs):
+            started.set()
+            self.assertTrue(done.wait(5))
+            return '{"lookup":"github","personal":"review"}'
+
+        with patch.object(self.assistant, 'complete', side_effect=reply), ThreadPoolExecutor(1) as pool:
+            post = pool.submit(self.assistant.chat, payload, lookup=lookup)
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertFalse(self.assistant.interrupt(token, active_only=True)['interrupted'])
+                with self.assertRaises(ai.AIError):
+                    self.assistant.chat(payload)
+                self.assertTrue(self.assistant.interrupt(token)['interrupted'])
+            finally:
+                done.set()
+            self.assertEqual(post.result(timeout=5), {'interrupted':True})
+        lookup.assert_not_called()
+        self.assertFalse(self.assistant.interrupt(token)['interrupted'])
+        self.assertEqual(self.assistant.history()['chats'], [])
+        payload.update(turn_id='c'*32, refined=True, messages=[{'role':'user','content':'What needs review? Only docs.'}])
+        with patch.object(self.assistant, 'complete', return_value='One item') as model:
+            final = self.assistant.chat(payload)
+        self.assertIn('combined request', model.call_args.kwargs['instructions'])
+        self.assertEqual([m['content'] for m in self.assistant.history(final['chat_id'])['messages']],
+                         ['What needs review? Only docs.', 'One item'])
+
+    def test_interrupt_before_work_save_and_late_addition_after_save_claim(self):
+        settings = self.assistant.configure({'provider':'compatible', 'model':'test', 'endpoint':ai.LOCAL_ENDPOINT})
+        token = {'turn_id':'a'*32}
+        payload = {'provider':'compatible', 'connection':settings['providers']['compatible']['connection'],
+                   **token, 'chat_id':None, 'messages':[{'role':'user','content':'Log Review CI today'}]}
+        action = '{"action":"add_daily_work","day":"today","title":"Review CI"}'
+        save = Mock()
+
+        def verify(*args, **kwargs):
+            if kwargs['instructions'] != ai.VERIFY_DAILY_WORK:
+                return action
+            self.assertTrue(self.assistant.interrupt(token)['interrupted'])
+            return '{"save":true}'
+
+        with patch.object(self.assistant, 'complete', side_effect=verify):
+            self.assertEqual(self.assistant.chat(payload, add_work=save), {'interrupted':True})
+        save.assert_not_called()
+        self.assertFalse(self.assistant.history()['chats'])
+
+        def commit(title, day):
+            self.assertFalse(self.assistant.interrupt(token)['interrupted'])
+            return 'Saved'
+
+        with patch.object(self.assistant, 'complete', side_effect=[action, '{"save":true}']):
+            self.assertTrue(self.assistant.chat(payload, add_work=commit)['daily_work_saved'])
+        self.assertEqual(len(self.assistant.history()['chats']), 1)
+
+    def test_interruption_during_lookup_skips_the_second_model_call(self):
+        settings = self.assistant.configure({'provider':'compatible', 'model':'test', 'endpoint':ai.LOCAL_ENDPOINT})
+        token = {'turn_id':'e'*32}
+        payload = {'provider':'compatible', 'connection':settings['providers']['compatible']['connection'],
+                   **token, 'chat_id':None, 'messages':[{'role':'user','content':'Find the issue'}]}
+
+        def lookup(plan):
+            self.assistant.interrupt(token)
+            return {'results':[]}
+
+        with patch.object(self.assistant, 'complete', return_value='{"lookup":"github"}') as model:
+            self.assertEqual(self.assistant.chat(payload, lookup=lookup), {'interrupted':True})
+        model.assert_called_once()
+        self.assertFalse(self.assistant.active_turns)
+        for bad in (None, '', [], 'wrong', 'a'*33):
+            with self.assertRaises(ai.AIError):
+                self.assistant.interrupt({'turn_id':bad})
+
+    def test_chatgpt_interruption_closes_stream_before_completion(self):
+        event = threading.Event()
+        stream = io.BytesIO(b'data: {"type":"response.output_text.delta","delta":"Old"}\n\n')
+        event.set()
+        with patch.object(ai, 'upstream', return_value=stream), self.assertRaises(ai.TurnInterrupted):
+            ai.plan_response('private-token', {'store':False}, event)
+        self.assertTrue(stream.closed)
 
     def test_chatgpt_stream_requires_a_completed_event(self):
         delta = b'data: {"type":"response.output_text.delta","delta":"Hello"}\n\n'

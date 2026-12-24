@@ -17,8 +17,9 @@ function showAIVoice(phase) {
   $('ai-voice-meter').hidden = !recording;
   showAIVoicePartial();
   for (const id of ['ai-new', 'ai-history-toggle', 'ai-connections']) $(id).disabled = !!phase || aiPanel.sending;
-  button.disabled = phase === 'starting' || phase === 'transcribing' || aiPanel.sending;
-  $('ai-send').disabled = !!phase || aiPanel.sending;
+  const locked = aiPanel.sending && !aiPanel.pending;
+  button.disabled = phase === 'starting' || phase === 'transcribing' || locked;
+  $('ai-send').disabled = !!phase || locked;
 }
 
 function showAIVoicePartial() {
@@ -324,7 +325,7 @@ async function stopAIVoice(session, notice = '') {
 }
 
 async function startAIVoice() {
-  if (aiRecording || aiPanel.sending) return;
+  if (aiRecording || (aiPanel.sending && !aiPanel.pending)) return;
   if (!window.AudioContext || !window.AudioWorkletNode || !navigator.mediaDevices?.getUserMedia) {
     aiStatus('ai-chat-status', 'Open local Workdesk in a browser with microphone support.', true);
     return;

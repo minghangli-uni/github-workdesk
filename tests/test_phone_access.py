@@ -152,7 +152,8 @@ class TestPhoneHTTP(unittest.TestCase):
         chat = Mock()
         with patch.object(self.access, 'chat', chat):
             for method, path in [('GET','/api/ai/chats'), ('GET','/api/ai/prompts'),
-                                 ('GET','/api/ai/phone-model'), ('POST','/api/ai/chat')]:
+                                 ('GET','/api/ai/phone-model'), ('POST','/api/ai/chat'),
+                                 ('POST','/api/ai/chat/interrupt')]:
                 self.assertEqual(self.request(method, path, {})[0], 403)
                 with patch.object(self.access, 'chat_enabled', True):
                     for headers in ({'Tailscale-User-Login':'other'}, {'Sec-Fetch-Site':'cross-site'}):
@@ -182,7 +183,10 @@ class TestPhoneHTTP(unittest.TestCase):
             inactive = {**payload, 'provider':'openai', 'connection':other['providers']['openai']['connection']}
             self.assertEqual(self.request('POST', '/api/ai/chat', inactive)[0], 409)
             model.assert_not_called()
-            status, reply, _ = self.request('POST', '/api/ai/chat', payload)
+            turn = {'turn_id':'a'*32}
+            self.assertEqual(self.request('POST', '/api/ai/chat/interrupt', turn)[:2], (200, {'interrupted':False}))
+            self.assertEqual(self.request('POST', '/api/ai/chat/interrupt', {**turn, 'extra':1})[0], 400)
+            status, reply, _ = self.request('POST', '/api/ai/chat', {**payload, **turn, 'refined':True})
             self.assertEqual(status, 200)
             saved = self.request('GET', '/api/ai/chats')[1]['chats'][0]
             self.assertEqual(saved['id'], reply['chat_id'])

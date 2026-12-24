@@ -258,7 +258,7 @@ def gateway_handler(api, access):
             if not self.allowed_host():
                 return self.send_json({'error': 'Your Tailscale account is required.'}, 403)
             path = urlparse(self.path).path
-            if path == '/api/ai/chat':
+            if path in ('/api/ai/chat', '/api/ai/chat/interrupt'):
                 return self.phone_chat(path, post=True)
             if path.startswith('/api/push/'):
                 try:
