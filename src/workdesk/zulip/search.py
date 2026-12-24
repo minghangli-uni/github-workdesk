@@ -114,7 +114,9 @@ def search_plan(plan):
         raise ValueError
     terms = list(dict.fromkeys(filter(None, (plan_text(query, 130) for query in queries))))
     scope, mode = plan.get('scope', 'personal'), plan.get('mode', 'search')
-    if not isinstance(scope, str) or scope not in zulip.SCOPES or mode not in ('search', 'quote', 'explain', 'profile'):
+    if not isinstance(scope, str) or scope not in zulip.SCOPES or mode not in ('search', 'quote', 'explain', 'profile', 'review_requests'):
+        raise ValueError
+    if mode == 'review_requests' and not terms:
         raise ValueError
     sender = plan.get('sender')
     if sender is not None and sender != 'self':
@@ -251,8 +253,16 @@ def matching_messages(connection, terms, narrow, sender, start, end, mode, zone,
     if end:
         last_date = datetime.combine(end + timedelta(days=1), datetime.min.time(), tzinfo=zone).astimezone().isoformat()
 
-    def fetch(term):
-        filters = [*narrow, {'operator': 'search', 'operand': term}] if term else narrow
+    reviews = mode == 'review_requests'
+    filters_to_search = [narrow]
+    if reviews:
+        # Incoming mentions and DMs are independent feeds. Do not sample unrelated channels.
+        filters_to_search = [[*narrow, {'operator': 'is', 'operand': 'mentioned'}]]
+        if not narrow:
+            filters_to_search.append(zulip.SCOPES['direct'])
+
+    def fetch(term, base):
+        filters = [*base, {'operator': 'search', 'operand': term}] if term else base
 
         def get_page(count, unanchored_count):
             if last_date:
@@ -278,7 +288,7 @@ def matching_messages(connection, terms, narrow, sender, start, end, mode, zone,
     hits, frequency, ranks = {}, Counter(), {}
     partial, reduced, errors = False, False, []
     with ThreadPoolExecutor(max_workers=min(3, len(terms) or 1)) as pool:
-        for pending in [pool.submit(fetch, term) for term in (terms or [''])]:
+        for pending in [pool.submit(fetch, term, base) for term in (terms or ['']) for base in filters_to_search]:
             try:
                 messages, page, smaller_page = pending.result()
             except zulip.ZulipError as error:
@@ -291,6 +301,9 @@ def matching_messages(connection, terms, narrow, sender, start, end, mode, zone,
                 if (sender and item.get('sender_id') != sender['id']) or not within_dates(item, start, end, zone):
                     continue
                 if not isinstance(item.get('content'), str):
+                    continue
+                if reviews and (item.get('sender_id') in (None, connection['user_id']) or (
+                        item.get('type') != 'private' and 'mentioned' not in item.get('flags', []))):
                     continue
                 key = item['id']
                 hits[key] = item
@@ -313,6 +326,11 @@ def matching_messages(connection, terms, narrow, sender, start, end, mode, zone,
     remaining = MAX_CONTEXT
     for key in ordered[:MAX_MATCHES]:
         item = zulip.message_for_display(hits[key], connection)
+        if reviews:
+            item['mentioned'] = 'mentioned' in hits[key].get('flags', [])
+            item['group_dm'] = item['direct'] and len(hits[key].get('display_recipient') or []) > 2
+            result['partial'] |= len(item['content']) > 1000
+            item['content'] = item['content'][:1000]
         size = len(json.dumps(item, ensure_ascii=False))
         if size <= remaining:
             result['matches'].append(item)

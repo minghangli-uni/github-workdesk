@@ -533,6 +533,37 @@ function aiZulipReferences(sources, expand = false) {
   return details;
 }
 
+function savedAIReviews(scope, data) {
+  const account = data.settings.last_synced_user?.toLowerCase();
+  if (!account || [scope.viewer, data.settings.github_username, data.contributions?.username]
+    .some(login => login && login.toLowerCase() !== account)) return [];
+  return data.tasks.filter(task => task.source === 'github' && task.kind === 'pr' && task.role_review &&
+    task.github_state === 'open' && (!scope.repo || task.repo.toLowerCase() === scope.repo.toLowerCase()) &&
+    (!scope.org || task.repo.toLowerCase().startsWith(scope.org.toLowerCase() + '/')));
+}
+
+function appendSavedAIReviews(message, scope) {
+  const items = savedAIReviews(scope, state.data);
+  if (!items.length) return;
+  const block = document.createElement('div');
+  block.className = 'ai-saved-reviews';
+  block.textContent = 'Saved reviews for @' + state.data.settings.last_synced_user +
+    ' · Live check incomplete. These requests may have changed.';
+  for (const item of items.slice(0, 10)) {
+    const link = document.createElement('a');
+    link.href = aiGitHubLink(item.url);
+    if (!link.getAttribute('href')) continue;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = item.repo + ' · ' + item.title;
+    block.append(link);
+  }
+  const open = aiTextButton('My reviews (' + items.length + ')');
+  open.onclick = () => switchView('reviews');
+  block.append(open);
+  message.append(block);
+}
+
 function aiReplyLabel(lookups) {
   if (!Array.isArray(lookups)) return 'Assistant';
   const names = {github:'Public GitHub', workdesk:'Workdesk activity', zulip:'Zulip'};
@@ -940,7 +971,8 @@ async function sendAIMessage(event) {
       appendAIWorkItems(parseAIWorkItems(reply.reply, prompt, owner), owner);
       setAIWorkItemMode(false);
     } else {
-      appendAIMessage('assistant', reply.reply, true, reply.zulip_sources, reply.lookups);
+      const message = appendAIMessage('assistant', reply.reply, true, reply.zulip_sources, reply.lookups);
+      if (reply.review_fallback) appendSavedAIReviews(message, reply.review_fallback);
       aiPanel.chat = {id:reply.chat_id, provider, connection};
       aiPanel.messages.push({role:'user', content:prompt}, {role:'assistant', content:reply.reply, zulip_sources:reply.zulip_sources, lookups:reply.lookups});
       if (reply.daily_work_saved) {

@@ -19,6 +19,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 import uuid
 
 from . import chat_lookup
+from . import review_queue
 from . import work_profile
 from . import work_report as ai_work_report
 from ..zulip import search as zulip_search
@@ -566,10 +567,19 @@ class Assistant:
 
                 routes['profile'] = (profile_evidence, 'GitHub and Zulip work profile evidence',
                                      work_profile.ANSWER_INSTRUCTIONS)
+            if lookup:
+                instructions += review_queue.PLAN_INSTRUCTIONS
+
+                def pending_reviews(plan):
+                    return review_queue.collect(plan, today, lookup,
+                                                zulip_lookup if 'zulip' in routes else None)
+
+                routes['reviews'] = (pending_reviews, 'Review queue', review_queue.ANSWER_INSTRUCTIONS)
             if allow_work:
                 instructions += DAILY_WORK_INSTRUCTIONS
             zulip_sources = []
             lookups = []
+            review_fallback = None
             # Use only links supplied by the user. Snapshot text, assistant citations and
             # model-generated filters must never select a private conversation by ID.
             link = previous_link = None
@@ -592,7 +602,8 @@ class Assistant:
 
                     return self.add_chat_work(payload, action, previous, verify, add_work)
                 plan = chat_lookup.read_request(answer) if routes or offer_zulip else None
-            if offer_zulip and plan and plan['lookup'] in ('zulip', 'profile'):
+            if offer_zulip and plan and (plan['lookup'] in ('zulip', 'profile') or (
+                    plan['lookup'] == 'reviews' and 'zulip' in review_queue.requested_sources(plan))):
                 return {'zulip_required': True}
             if plan and plan['lookup'] in routes:
                 callback, label, guide = routes[plan['lookup']]
@@ -602,7 +613,7 @@ class Assistant:
                     guide += zulip_search.THREAD_INSTRUCTIONS
                 sources = callback(link or plan)
                 # Record the route actually invoked, independent of permissions or citations.
-                lookups = sources.get('lookups', []) if plan['lookup'] == 'profile' else [plan['lookup']]
+                lookups = sources.get('lookups', []) if plan['lookup'] in ('profile', 'reviews') else [plan['lookup']]
                 grounded_messages = [*messages[:-1], {'role': 'user', 'content':
                     messages[-1]['content'] + '\n\n' + label + ' (reference data)\n' +
                     json.dumps(sources, ensure_ascii=False)}]
@@ -610,6 +621,14 @@ class Assistant:
                                        instructions=chat_instructions + guide)
                 if plan['lookup'] == 'zulip':
                     answer, zulip_sources = zulip_search.answer_and_sources(answer, sources)
+                if plan['lookup'] == 'reviews':
+                    github = sources.get('github', {})
+                    checks = github.get('checks', {})
+                    if 'github' in lookups and any(checks.get(name, {}).get('status') != 'verified'
+                                                   for name in ('direct review requests', 'review requests including teams')):
+                        review_fallback = {k: plan[k] for k in ('repo', 'org') if k in plan}
+                        review_fallback['viewer'] = github.get('viewer', '')
+                    answer, zulip_sources = zulip_search.answer_and_sources(answer, sources['zulip'])
                 if plan['lookup'] == 'profile':
                     answer, zulip_sources = work_profile.answer_and_sources(answer, sources)
                 if plan['lookup'] == 'github' and isinstance(answer, str) and answer.strip():
@@ -620,6 +639,10 @@ class Assistant:
             raise AIError('The model returned an empty reply. Try a different prompt.', 502)
         answer = answer.strip()
         result = {'reply':answer, 'model':model, 'lookups':lookups}
+        if review_fallback is not None:
+            # The browser can show the existing dashboard separately. Never send saved
+            # private titles or links to a provider or include them in AI history.
+            result['review_fallback'] = review_fallback
         if zulip_sources:
             result['zulip_sources'] = zulip_sources
         if 'chat_id' in payload:

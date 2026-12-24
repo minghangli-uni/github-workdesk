@@ -107,6 +107,9 @@ body:has(.toast-stack:not(:empty)) #ai-panel {
 .ai-message-content { min-width:0; padding:10px 12px; border:1px solid var(--border); border-radius:10px;
   font-size:13px; line-height:1.65; white-space:pre-wrap; overflow-wrap:anywhere }
 .ai-user .ai-message-content { background:var(--surface2) }
+.ai-saved-reviews { display:grid; justify-items:start; gap:6px; padding:10px; border-left:2px solid var(--accent);
+  background:var(--surface2); color:var(--sub); font-size:12px; overflow-wrap:anywhere }
+.ai-saved-reviews a { color:var(--accent) }
 .ai-message-actions { display:flex; flex-wrap:wrap; gap:2px 12px }
 .ai-zulip-option { margin:5px 0 9px; font-size:12px; color:var(--sub) }
 .ai-scope-line { display:flex; gap:3px 10px; flex-wrap:wrap; justify-content:space-between; font-size:11px }

@@ -418,3 +418,14 @@ test('lookup labels reflect only the current reply and leave older history unlab
   context.showAIChat({messages:[{role:'user', content:'Question'}, {role:'assistant', content:'Reply', lookups:['github']}]});
   assert.deepEqual(seen, [undefined, ['github']]);
 });
+
+test('saved reviews are scoped to the dashboard account and open requests', () => {
+  const {context} = chatHarness();
+  const pr = {source:'github', kind:'pr', role_review:true, github_state:'open', repo:'Example/Demo'};
+  const data = {settings:{last_synced_user:'tester'}, tasks:[pr, {...pr, repo:'other/repo'},
+    {...pr, role_review:false}, {...pr, github_state:'closed'}, {...pr, kind:'issue'}]};
+  assert.deepEqual(context.savedAIReviews({repo:'example/demo'}, data), [pr]);
+  assert.deepEqual(context.savedAIReviews({org:'example', viewer:'TESTER'}, data), [pr]);
+  assert.equal(context.savedAIReviews({viewer:'other'}, data).length, 0);
+  assert.equal(context.savedAIReviews({}, {...data, settings:{}}).length, 0);
+});
