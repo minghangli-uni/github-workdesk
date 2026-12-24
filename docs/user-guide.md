@@ -53,6 +53,8 @@ py -m venv .venv
 
 In Workdesk, choose **Continue with ChatGPT** and select a model.
 
+With **Message** empty, press **↑** to recall your last question or **↓** to start with your first. Use the arrows to browse your own messages in the current chat. Moving past the newest clears the box. You can edit the recalled text before sending. Open a saved conversation in **History** to reuse questions from that chat.
+
 Type any question in **Message**, or pick an example to fill in an editable draft. **More examples** includes review requests, assigned issues and stand-up updates. Examples preselect relevant Workdesk sources. Check or change the sources and dates under **Extra context** before choosing **Send**. Attachments contain selected titles, statuses, timestamps, and links. Open pull requests and issues reflect current state. When an attachment reaches its size limit, Workdesk includes record counts and as many recent rows as fit.
 
 Ask AI can look up your GitHub activity for annual reports, project recaps and follow-up questions. Ask for a few outcomes or name the integrations you want to highlight. Workdesk checks saved contributions and searches public GitHub discussions involving your verified account. It sends short topic queries to GitHub and shares public titles, links, descriptions and dated excerpts with your model. A discussion can provide context even when someone else opened it. Use **Extra context** to share other saved records, such as private work or manual Daily Work entries.
