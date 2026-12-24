@@ -1683,6 +1683,8 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
             return self.send_json({'url': AI.begin_oauth(self.server.server_address[1])})
         if path == '/api/ai/chatgpt/models':
             return self.send_json({'models': AI.plan_models()})
+        if path == '/api/ai/chat/interrupt':
+            return self.send_json(AI.interrupt(payload))
         if path == '/api/ai/chat':
             if 'work_item' in payload:
                 raise ai_assistant.AIError('Refresh Workdesk before adding a work item from chat.')
@@ -1788,7 +1790,9 @@ def phone_chat(path, query, payload):
                  else provider == 'compatible' or active['has_key'])
         return {'provider': provider, 'model': active['model'], 'connection': active['connection'],
                 'ready': bool(active['model'] and ready)}
-    fields = {'provider', 'connection', 'chat_id', 'revision', 'messages', 'context'}
+    if path == '/api/ai/chat/interrupt':
+        return AI.interrupt(payload, active_only=True)
+    fields = {'provider', 'connection', 'chat_id', 'revision', 'messages', 'context', 'turn_id', 'refined'}
     if path != '/api/ai/chat' or not isinstance(payload, dict) or 'chat_id' not in payload or payload.keys() - fields:
         raise ai_assistant.AIError('Only text chat is available on this device.', 400)
     with closing(db_conn()) as con:

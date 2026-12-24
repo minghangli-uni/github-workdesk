@@ -53,6 +53,10 @@ py -m venv .venv
 
 In Workdesk, choose **Continue with ChatGPT** and select a model.
 
+While Ask AI is working, type or dictate another detail and choose **Add details** or press **Shift+Enter**. Workdesk combines the submitted text into one question and runs the analysis again with the original context and source permissions. An interrupted answer is discarded. Each new analysis can use additional plan or API quota. Some providers and lookups must finish the current call before the update can start. If the previous answer was already being saved, your addition is sent as a follow-up in the same chat. Unsent drafts are kept separate from the model request.
+
+The combined question has a limit of 18,000 characters. **Extract work items** is a separate operation and needs to finish before you can submit more text.
+
 With **Message** empty, press **↑** to recall your latest question across all saved chats, even in **New chat**. Keep pressing **↑** for older questions or use **↓** for newer ones. Moving past the newest clears the box. Pressing **↓** in an empty box starts with the oldest. Edit the text and choose **Send** when ready. Recalling a prompt does not load the old conversation or contact the model. Deleting a chat removes its prompts from recall. Older chats without individual turn times are grouped by their last update.
 
 Type any question in **Message**, or pick an example to fill in an editable draft. **More examples** includes review requests, assigned issues and stand-up updates. Examples preselect relevant Workdesk sources. Check or change the sources and dates under **Extra context** before choosing **Send**. Attachments contain selected titles, statuses, timestamps, and links. Open pull requests and issues reflect current state. When an attachment reaches its size limit, Workdesk includes record counts and as many recent rows as fit.

@@ -4,7 +4,7 @@ const aiProviders = {
   chatgpt:'ChatGPT plan', openai:'OpenAI API', claude:'Claude API', compatible:'Compatible API',
 };
 const aiPanel = {
-  settings:null, messages:[], recall:null, chat:null, historyOpen:false, historyLoad:0, models:[], sending:false, configuring:false,
+  settings:null, messages:[], recall:null, chat:null, historyOpen:false, historyLoad:0, models:[], sending:false, pending:null, configuring:false,
   loading:false, setup:false, initializedRange:false, extractWorkItems:false, dictatedDraft:false, zulipConnection:null, poll:null,
 };
 const aiStarters = {
@@ -941,11 +941,115 @@ function offerAIZulipSearch() {
   $('ai-chat-status').append(' ', search);
 }
 
+function pendingText(parts) {
+  return parts.map(part => part.draft.trim()).join('\n\n');
+}
+
+function displayPending(turn) {
+  turn.message?.remove();
+  turn.message = appendAIMessage('user', pendingText(turn.parts));
+}
+
+function restorePending(turn) {
+  turn.message?.remove();
+  $('ai-welcome').hidden = !!$('ai-messages').childElementCount;
+  const draft = $('ai-prompt').value;
+  const original = turn.parts.map(part => part.draft).join('\n\n');
+  setAIPrompt(draft ? original + '\n\n' + draft : original,
+    aiPanel.dictatedDraft || turn.parts.some(part => part.dictated));
+}
+
+async function interruptAIAnalysis(turn, id) {
+  try {
+    let result = await aiPost('chat/interrupt', {turn_id:id});
+    if (!result.interrupted && turn.id === id) {
+      // The first chat request may still be reaching the server.
+      await new Promise(resolve => setTimeout(resolve, 150));
+      if (turn.id === id) result = await aiPost('chat/interrupt', {turn_id:id});
+    }
+    if (turn.id !== id || aiPanel.pending !== turn || (!phoneAI() && aiRecording)) return;
+    aiStatus('ai-chat-status', result.interrupted ? 'Updating the analysis with your additions…'
+      : 'Finishing the previous answer. Your addition will follow automatically.');
+  } catch {
+    // Only the original chat response can confirm that no answer was saved.
+    if (aiPanel.pending === turn && turn.id === id) {
+      aiStatus('ai-chat-status', 'Could not interrupt the reply. Your addition is queued.');
+    }
+  }
+}
+
+function addToAIAnalysis(turn, draft, dictated) {
+  const part = {draft, dictated};
+  if (pendingText([...turn.parts, part]).length > 18_000) {
+    aiStatus('ai-chat-status', 'Combined message exceeds 18,000 characters. Shorten the addition or send it after the reply.', true);
+    return;
+  }
+  turn.parts.push(part);
+  displayPending(turn);
+  setAIPrompt('');
+  aiStatus('ai-chat-status', 'Adding details to the current request…');
+  if (turn.id && !turn.interrupting) {
+    turn.interrupting = true;
+    void interruptAIAnalysis(turn, turn.id);
+  }
+}
+
+async function runAIAnalysis(turn, settings) {
+  const {provider, connection} = settings;
+  const context = await buildAIContext(state.data, aiSources(), aiRange());
+  while (turn.parts.length) {
+    const count = turn.parts.length;
+    const text = pendingText(turn.parts);
+    turn.id = crypto.randomUUID().replaceAll('-', '');
+    turn.interrupting = false;
+    const payload = {...settings, messages:aiRecentMessages(text), context, turn_id:turn.id,
+      chat_id:aiPanel.chat?.id ?? null, revision:aiPanel.messages.length};
+    if (turn.parts.some(part => part.dictated)) payload.dictated = true;
+    if (count > 1) payload.refined = true;
+    if (phoneAI() || !aiRecording) {
+      aiStatus('ai-chat-status', count > 1 ? 'Analyzing your combined request…'
+        : 'Analyzing… You can send more details to update this answer.');
+    }
+    const reply = await aiPost('chat', payload);
+    turn.id = null;
+    if (reply.interrupted && turn.parts.length > count) continue;
+    if (reply.interrupted) throw Error('The analysis was interrupted. Send your message to retry.');
+    if (reply.zulip_required) {
+      const editing = !!$('ai-prompt').value || (!phoneAI() && aiRecording);
+      restorePending(turn);
+      if (editing) aiStatus('ai-chat-status', 'Review your draft and enable Zulip search before resending.');
+      else offerAIZulipSearch();
+      return;
+    }
+    // If the server had already saved this answer, send any late additions
+    // against its new revision. Never repeat a completed work-item action.
+    turn.parts.splice(0, count);
+    if (turn.parts.length) {
+      turn.message.remove();
+      appendAIMessage('user', text);
+    }
+    aiPanel.chat = {id:reply.chat_id, provider, connection};
+    aiPanel.messages.push({role:'user', content:text}, {role:'assistant', content:reply.reply,
+      zulip_sources:reply.zulip_sources, lookups:reply.lookups, review_links:reply.review_links});
+    const message = appendAIMessage('assistant', reply.reply, true, reply.zulip_sources, reply.lookups, reply.review_links);
+    if (reply.review_fallback) appendSavedAIReviews(message, reply.review_fallback);
+    if (reply.daily_work_saved) {
+      dailyView.key = '';
+      renderDailyWork();
+    }
+    turn.message = null;
+    if (turn.parts.length) displayPending(turn);
+  }
+  if (phoneAI() || !aiRecording) aiStatus('ai-chat-status', '');
+}
+
 async function sendAIMessage(event) {
   event.preventDefault();
   const draft = $('ai-prompt').value;
   const prompt = draft.trim();
-  if (!prompt || (!phoneAI() && aiRecording) || aiPanel.sending || aiPanel.configuring) return;
+  if (!prompt || (!phoneAI() && aiRecording) || aiPanel.configuring) return;
+  if (aiPanel.pending) return addToAIAnalysis(aiPanel.pending, draft, aiPanel.dictatedDraft);
+  if (aiPanel.sending) return;
   if (prompt.length > $('ai-prompt').maxLength) {
     showAIDraftLimit();
     return;
@@ -974,59 +1078,44 @@ async function sendAIMessage(event) {
   const settings = aiPanel.settings;
   const provider = settings.provider;
   const connection = settings.providers[provider].connection;
-  const messages = extracting ? [aiWorkItemRequest(owner)] : aiRecentMessages(prompt);
+  const turn = {parts:[{draft, dictated}]};
   aiPanel.sending = true;
+  aiPanel.pending = extracting ? null : turn;
   resetAIChatCopy();
   if (!phoneAI()) showAIVoice('');
   const restoreFocus = !phoneAI() && [$('ai-prompt'), $('ai-send')].includes(globalThis.document?.activeElement);
-  const controls = ['ai-send','ai-prompt','ai-new','ai-history-toggle','ai-connections','ai-work-item-toggle','ai-work-item-owner','ai-zulip-search'];
+  const controls = ['ai-new','ai-history-toggle','ai-connections','ai-work-item-toggle','ai-work-item-owner','ai-zulip-search'];
+  if (extracting) controls.push('ai-send', 'ai-prompt');
+  else $('ai-send').firstChild.textContent = 'Add details ';
   for (const id of controls) $(id).disabled = true;
   $('ai-context').open = false;
   aiStatus('ai-chat-status', 'Preparing your message…');
-  const sent = appendAIMessage('user', prompt);
+  displayPending(turn);
   setAIPrompt('');
   try {
-    const savedChat = extracting ? {} : {chat_id: aiPanel.chat?.id ?? null, revision:aiPanel.messages.length};
-    const payload = {provider, connection, messages, ...savedChat};
-    if (dictated) payload.dictated = true;
-    if (!extracting && aiPanel.zulipConnection) payload.zulip_connection = aiPanel.zulipConnection;
-    if (searchZulip) payload.search_zulip = true;
-    payload.context = extracting ? prompt : await buildAIContext(state.data, aiSources(), aiRange());
-    aiStatus('ai-chat-status', 'Waiting for ' + aiProviders[provider] + '…');
-    const reply = await aiPost('chat', payload);
-    if (reply.zulip_required) {
-      sent.remove();
-      $('ai-welcome').hidden = !!$('ai-messages').childElementCount;
-      setAIPrompt(draft, dictated);
-      offerAIZulipSearch();
-      return;
-    }
     if (extracting) {
+      const reply = await aiPost('chat', {provider, connection, messages:[aiWorkItemRequest(owner)],
+        context:prompt, ...(dictated ? {dictated:true} : {})});
       appendAIWorkItems(parseAIWorkItems(reply.reply, prompt, owner), owner);
       setAIWorkItemMode(false);
+      aiStatus('ai-chat-status', '');
     } else {
-      const message = appendAIMessage('assistant', reply.reply, true, reply.zulip_sources, reply.lookups, reply.review_links);
-      if (reply.review_fallback) appendSavedAIReviews(message, reply.review_fallback);
-      aiPanel.chat = {id:reply.chat_id, provider, connection};
-      aiPanel.messages.push({role:'user', content:prompt}, {role:'assistant', content:reply.reply,
-        zulip_sources:reply.zulip_sources, lookups:reply.lookups, review_links:reply.review_links});
-      if (reply.daily_work_saved) {
-        dailyView.key = '';
-        renderDailyWork();
-      }
+      const options = {provider, connection};
+      if (aiPanel.zulipConnection) options.zulip_connection = aiPanel.zulipConnection;
+      if (searchZulip) options.search_zulip = true;
+      await runAIAnalysis(turn, options);
     }
-    aiStatus('ai-chat-status', '');
   } catch (error) {
-    sent.remove();
-    $('ai-welcome').hidden = !!$('ai-messages').childElementCount;
-    if (!$('ai-prompt').value) setAIPrompt(draft, dictated);
+    if (turn.parts.length) restorePending(turn);
     aiStatus('ai-chat-status', error.message, true);
   } finally {
+    aiPanel.pending = null;
     aiPanel.sending = false;
+    if (!extracting) $('ai-send').firstChild.textContent = 'Send ';
     resetAIChatCopy();
     for (const id of controls) $(id).disabled = false;
-    if (!phoneAI()) showAIVoice('');
-    if (restoreFocus && document.activeElement === document.body && !$('ai-panel').hidden) {
+    if (!phoneAI()) showAIVoice(aiRecording?.phase || '');
+    if (restoreFocus && document.activeElement === document.body && !$('ai-panel').hidden && !aiRecording) {
       $('ai-prompt').focus({preventScroll:true});
     }
   }
@@ -1096,7 +1185,7 @@ function bindAIPanelResize() {
 }
 
 function canRecallAIPrompt(prompt, recall) {
-  if (prompt.disabled || aiPanel.sending || aiPanel.configuring || (!phoneAI() && aiRecording)) return false;
+  if (prompt.disabled || (aiPanel.sending && !aiPanel.pending) || aiPanel.configuring || (!phoneAI() && aiRecording)) return false;
   if (!prompt.value) return true;
   return recall?.page[recall.index]?.text === prompt.value &&
     prompt.selectionStart === prompt.value.length && prompt.selectionEnd === prompt.value.length;

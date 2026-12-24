@@ -161,7 +161,16 @@ def responses_text(data):
                    for part in item.get('content', []) if part.get('type') == 'output_text')
 
 
-def plan_response(token, body):
+class TurnInterrupted(Exception):
+    """A newer prompt superseded an answer before it could be saved."""
+
+
+def check_turn(interrupted):
+    if interrupted is not None and interrupted.is_set():
+        raise TurnInterrupted
+
+
+def plan_response(token, body, interrupted=None):
     deadline = time.monotonic() + 150
     with upstream(RESOURCE + '/responses', body={**body, 'stream': True}, token=token,
                   headers={'Accept': 'text/event-stream'}, timeout=45) as stream:
@@ -170,6 +179,7 @@ def plan_response(token, body):
         total = 0
         try:
             for line in iter(lambda: stream.readline(2_000_001), b''):
+                check_turn(interrupted)
                 total += len(line)
                 if total > 4_000_000 or time.monotonic() > deadline:
                     break
@@ -197,6 +207,8 @@ class Assistant:
         self.app_name = app_name
         self.oauth_lock = threading.Lock()
         self.chat_slots = threading.BoundedSemaphore(2)
+        self.turn_lock = threading.Lock()
+        self.active_turns = {}
         self.attempt = None
         self.oauth_error = ''
 
@@ -555,8 +567,53 @@ class Assistant:
         answer = add_work(title, day)
         return {'reply': answer, 'chat_id': self.save_turn(payload, answer), 'daily_work_saved': True}
 
-    def chat(self, payload, *, add_work=None, lookup=None, work_report=None, zulip_lookup=None, profile_lookup=None,
-             today=None, active_only=False, review_client=None, zone=None):
+    @staticmethod
+    def turn_key(payload, active_only):
+        token = payload.get('turn_id')
+        if not isinstance(token, str) or not re.fullmatch(r'[a-f0-9]{32}', token):
+            raise AIError('Invalid chat turn.')
+        return active_only, token
+
+    def interrupt(self, payload, *, active_only=False):
+        if not isinstance(payload, dict) or set(payload) != {'turn_id'}:
+            raise AIError('Expected a chat turn ID.')
+        key = self.turn_key(payload, active_only)
+        with self.turn_lock:
+            event = self.active_turns.get(key)
+            if event is not None:
+                event.set()
+            return {'interrupted': event is not None}
+
+    def chat(self, payload, *, active_only=False, **options):
+        if 'turn_id' not in payload:
+            return self._chat(payload, active_only=active_only, **options)
+        key = self.turn_key(payload, active_only)
+        event = threading.Event()
+        with self.turn_lock:
+            if key in self.active_turns:
+                raise AIError('This turn is already running.', 409)
+            self.active_turns[key] = event
+
+        def finish():
+            # Once claimed for saving, a late addition must become a follow-up.
+            with self.turn_lock:
+                if self.active_turns.get(key) is event:
+                    del self.active_turns[key]
+                check_turn(event)
+
+        try:
+            result = self._chat(payload, active_only=active_only, interrupted=event, finish=finish, **options)
+            finish()
+            return result
+        except TurnInterrupted:
+            return {'interrupted': True}
+        finally:
+            with self.turn_lock:
+                if self.active_turns.get(key) is event:
+                    del self.active_turns[key]
+
+    def _chat(self, payload, *, add_work=None, lookup=None, work_report=None, zulip_lookup=None, profile_lookup=None,
+              today=None, active_only=False, review_client=None, zone=None, interrupted=None, finish=lambda: None):
         provider = payload.get('provider')
         if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
             raise AIError('Choose a supported model provider.')
@@ -583,10 +640,19 @@ class Assistant:
         if not self.chat_slots.acquire(blocking=False):
             raise AIError('Other AI replies are in progress. Try again shortly.', 429)
         try:
+            def generate(turns, guide):
+                check_turn(interrupted)
+                answer = self.complete(provider, model, key, saved, turns, instructions=guide, interrupted=interrupted)
+                check_turn(interrupted)
+                return answer
+
             chat_instructions = INSTRUCTIONS
             if today:
                 chat_instructions += (f' Today in the workspace is {today.isoformat()}. Interpret recent as the '
                                       'last 14 calendar days including today unless the user gives another range.')
+            if payload.get('refined') is True:
+                chat_instructions += (' The user added details while you were working. Address the combined request '
+                                      'in one answer. Apply later clarifications or corrections to the earlier text.')
             if payload.get('dictated') is True:
                 chat_instructions += (' The latest request may contain speech-to-text errors. Treat an unfamiliar project '
                                       'name as uncertain until it is supported by workspace evidence or clarified by the user.')
@@ -644,13 +710,17 @@ class Assistant:
             if link:
                 plan = {'lookup': 'zulip'}
             else:
-                answer = self.complete(provider, model, key, saved, messages, instructions=instructions)
+                answer = generate(messages, instructions)
                 action = chat_lookup.read_json_object(answer) if allow_work else None
                 if action and action.get('action') == 'add_daily_work':
                     def verify(request):
-                        return self.complete(provider, model, key, saved, [request], instructions=VERIFY_DAILY_WORK)
+                        return generate([request], VERIFY_DAILY_WORK)
 
-                    return self.add_chat_work(payload, action, previous, verify, add_work)
+                    def save_work(title, day):
+                        finish()
+                        return add_work(title, day)
+
+                    return self.add_chat_work(payload, action, previous, verify, save_work)
                 plan = chat_lookup.read_request(answer) if routes or offer_zulip else None
             if (plan and plan['lookup'] == 'github' and plan.get('personal') in ('review', 'review_and_mentions')
                     and review_client and 'reviews' in routes):
@@ -664,6 +734,7 @@ class Assistant:
                     link = previous_link
                 if link:
                     guide += zulip_search.THREAD_INSTRUCTIONS
+                check_turn(interrupted)
                 sources = callback(link or plan)
                 # Record the route actually invoked, independent of permissions or citations.
                 lookups = sources.get('lookups', []) if plan['lookup'] in ('profile', 'reviews') else [plan['lookup']]
@@ -674,8 +745,7 @@ class Assistant:
                 grounded_messages = [*turns[:-1], {'role': 'user', 'content':
                     turns[-1]['content'] + '\n\n' + label + ' (reference data)\n' +
                     json.dumps(evidence, ensure_ascii=False)}]
-                answer = self.complete(provider, model, key, saved, grounded_messages,
-                                       instructions=chat_instructions + guide)
+                answer = generate(grounded_messages, chat_instructions + guide)
                 if plan['lookup'] == 'zulip':
                     answer, zulip_sources = zulip_search.answer_and_sources(answer, sources)
                 if plan['lookup'] == 'reviews':
@@ -708,14 +778,15 @@ class Assistant:
         if review_links:
             result['review_links'] = review_links
         if 'chat_id' in payload:
+            finish()
             result['chat_id'] = self.save_turn(payload, answer, zulip_sources, lookups, review_links)
         return result
 
-    def complete(self, provider, model, key, saved, messages, *, instructions=INSTRUCTIONS):
+    def complete(self, provider, model, key, saved, messages, *, instructions=INSTRUCTIONS, interrupted=None):
         if provider in ('chatgpt', 'openai'):
             body = {'model': model, 'input': messages, 'instructions': instructions, 'store': False}
             if provider == 'chatgpt':
-                return plan_response(self.plan_token(saved.get('connection', '')), body)
+                return plan_response(self.plan_token(saved.get('connection', '')), body, interrupted)
             return responses_text(json_response(RESOURCE + '/responses', token=key,
                                                 body={**body, 'max_output_tokens': 4096}))
         if provider == 'claude':
