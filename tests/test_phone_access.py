@@ -151,7 +151,8 @@ class TestPhoneHTTP(unittest.TestCase):
     def test_chat_requires_mac_opt_in_and_only_accepts_verified_same_origin_requests(self):
         chat = Mock()
         with patch.object(self.access, 'chat', chat):
-            for method, path in [('GET','/api/ai/chats'), ('GET','/api/ai/phone-model'), ('POST','/api/ai/chat')]:
+            for method, path in [('GET','/api/ai/chats'), ('GET','/api/ai/prompts'),
+                                 ('GET','/api/ai/phone-model'), ('POST','/api/ai/chat')]:
                 self.assertEqual(self.request(method, path, {})[0], 403)
                 with patch.object(self.access, 'chat_enabled', True):
                     for headers in ({'Tailscale-User-Login':'other'}, {'Sec-Fetch-Site':'cross-site'}):
@@ -191,6 +192,9 @@ class TestPhoneHTTP(unittest.TestCase):
             self.assertEqual(self.request('POST', '/api/ai/chat', follow)[0], 200)
             self.assertEqual(self.request('POST', '/api/ai/chat', follow)[0], 409)
             self.assertEqual(len(assistant.history(saved['id'])['messages']), 4)
+            status, page, _ = self.request('GET', '/api/ai/prompts?before=0')
+            self.assertEqual(status, 200)
+            self.assertEqual([row['text'] for row in page['prompts']], ['Follow up', 'Question'])
             self.assertEqual(model.call_count, 2)
 
     def test_device_controls_require_verified_gateway_and_same_origin(self):

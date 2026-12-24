@@ -53,7 +53,7 @@ py -m venv .venv
 
 In Workdesk, choose **Continue with ChatGPT** and select a model.
 
-With **Message** empty, press **↑** to recall your last question or **↓** to start with your first. Use the arrows to browse your own messages in the current chat. Moving past the newest clears the box. You can edit the recalled text before sending. Open a saved conversation in **History** to reuse questions from that chat.
+With **Message** empty, press **↑** to recall your latest question across all saved chats, even in **New chat**. Keep pressing **↑** for older questions or use **↓** for newer ones. Moving past the newest clears the box. Pressing **↓** in an empty box starts with the oldest. Edit the text and choose **Send** when ready. Recalling a prompt does not load the old conversation or contact the model. Deleting a chat removes its prompts from recall. Older chats without individual turn times are grouped by their last update.
 
 Type any question in **Message**, or pick an example to fill in an editable draft. **More examples** includes review requests, assigned issues and stand-up updates. Examples preselect relevant Workdesk sources. Check or change the sources and dates under **Extra context** before choosing **Send**. Attachments contain selected titles, statuses, timestamps, and links. Open pull requests and issues reflect current state. When an attachment reaches its size limit, Workdesk includes record counts and as many recent rows as fit.
 

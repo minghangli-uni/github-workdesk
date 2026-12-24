@@ -376,6 +376,42 @@ class TestAssistant(unittest.TestCase):
             self.assertNotEqual(assistant.chat(request)['chat_id'], chat_id)
         self.assertEqual(len(assistant.history()['chats']), 2)
 
+    def test_prompt_order_spans_chats_restarts_and_deletions(self):
+        def save(text, chat_id=None):
+            payload = {'provider':'compatible', 'connection':'test', 'chat_id':chat_id, 'revision':2,
+                       'messages':[{'role':'user','content':text}]}
+            return self.assistant.save_turn(payload, 'Private answer', [{'quote':'Private quote'}])
+
+        first = save('continue')
+        second = save('pass')
+        save('Latest', first)
+        reopened = ai.Assistant(lambda: Path(self.folder.name), 'Test')
+        prompts = reopened.prompt_history({})['prompts']
+        self.assertEqual([item['text'] for item in prompts], ['Latest', 'pass', 'continue'])
+        self.assertTrue(all(set(item) == {'id','text'} for item in prompts))
+        self.assertEqual(reopened.prompt_history({'after':['0']})['prompts'], prompts[::-1])
+        reopened.delete_chat({'chat_id':second, 'updated_at':reopened.history(second)['updated_at']})
+        self.assertEqual(reopened.prompt_history({})['prompts'], [prompts[0], prompts[2]])
+        with reopened.db() as con:
+            self.assertFalse(con.execute('SELECT 1 FROM ai_prompt_order WHERE chat_id=?', (second,)).fetchone())
+
+    def test_legacy_prompt_index_preserves_turns_and_pages_without_duplicates(self):
+        with self.assistant.db() as con:
+            for i in (2, 1):
+                messages = [{'role':role, 'content':f'{i}-{j}' if role == 'user' else 'Reply'}
+                            for j in range(12) for role in ('user', 'assistant')]
+                con.execute('INSERT INTO ai_chats VALUES (?,?,?,?,?,?)',
+                            (str(i)*32, 'compatible', 'test', 'Chat', f'2026-01-0{i}', json.dumps(messages)))
+        newest = self.assistant.prompt_history({})['prompts']
+        older = self.assistant.prompt_history({'before':[str(newest[-1]['id'])]})['prompts']
+        self.assertEqual(len(newest), 20)
+        self.assertEqual([row['text'] for row in newest + older],
+                         [f'{i}-{j}' for i in (2,1) for j in reversed(range(12))])
+        self.assertEqual(self.assistant.prompt_history({'after':[str(older[0]['id'])]})['prompts'], newest[::-1])
+        for invalid in ({'before':['bad']}, {'after':['-1']}, {'after':['1'], 'before':['1']}, {'id':['1']}):
+            with self.assertRaises(ai.AIError):
+                self.assistant.prompt_history(invalid)
+
     def test_delete_chat_only_removes_the_selected_local_conversation(self):
         settings = self.assistant.configure({'provider':'compatible', 'model':'test', 'endpoint':ai.LOCAL_ENDPOINT})
         payload = {'provider':'compatible', 'connection':settings['providers']['compatible']['connection'],

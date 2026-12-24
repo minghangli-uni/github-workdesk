@@ -443,12 +443,53 @@ class Assistant:
             return {'chats':[{'id':chat_id, 'title':title, 'provider':provider, 'updated_at':updated_at}
                              for chat_id, title, provider, updated_at in rows]}
 
+    @staticmethod
+    def ensure_prompt_order(con):
+        # Legacy chats have one timestamp per conversation. Index those in
+        # last-update order once, then interleave new turns as they are saved.
+        if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_prompt_order'").fetchone():
+            return
+        con.execute("""CREATE TABLE ai_prompt_order (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL,
+            message_index INTEGER NOT NULL, UNIQUE(chat_id, message_index)
+        )""")
+        for chat_id, raw in con.execute('SELECT id, messages FROM ai_chats ORDER BY updated_at, rowid'):
+            con.executemany('INSERT INTO ai_prompt_order(chat_id, message_index) VALUES (?, ?)',
+                            ((chat_id, index) for index, message in enumerate(json.loads(raw))
+                             if message['role'] == 'user'))
+
+    def prompt_history(self, query):
+        """Page through saved user text without copying it to a separate history."""
+        direction = 'after' if 'after' in query else 'before'
+        values = query.get(direction, ['0'])
+        if (set(query) - {direction} or len(values) != 1 or not re.fullmatch(r'[0-9]{1,18}', values[0])):
+            raise AIError('Invalid prompt history cursor.')
+        cursor = int(values[0])
+        with self.db(write=True) as con:
+            self.ensure_prompt_order(con)
+            if direction == 'before':
+                rows = con.execute("""SELECT seq, chat_id, message_index FROM ai_prompt_order
+                                      WHERE seq < ? ORDER BY seq DESC LIMIT 20""", (cursor or 2**63 - 1,))
+            else:
+                rows = con.execute("""SELECT seq, chat_id, message_index FROM ai_prompt_order
+                                      WHERE seq > ? ORDER BY seq LIMIT 20""", (cursor,))
+            chats, prompts = {}, []
+            for seq, chat_id, index in rows:
+                if chat_id not in chats:
+                    chats[chat_id] = self.read_chat(con, chat_id)['messages']
+                message = chats[chat_id][index]
+                if message['role'] == 'user':
+                    prompts.append({'id':seq, 'text':message['content']})
+            return {'prompts':prompts}
+
     def delete_chat(self, payload):
         with self.db(write=True) as con:
             chat = self.read_chat(con, payload.get('chat_id'))
             if payload.get('updated_at') != chat['updated_at']:
                 raise AIError('This chat changed in another tab. Reopen History before deleting it.', 409)
+            self.ensure_prompt_order(con)
             con.execute('PRAGMA secure_delete=ON')
+            con.execute('DELETE FROM ai_prompt_order WHERE chat_id=?', (chat['id'],))
             con.execute('DELETE FROM ai_chats WHERE id=?', (chat['id'],))
         return {'deleted': chat['id']}
 
@@ -472,15 +513,19 @@ class Assistant:
             turn[-1]['review_links'] = review_links
         now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
         with self.db(write=True) as con:
+            self.ensure_prompt_order(con)
             if chat_id is None:
                 chat_id = uuid.uuid4().hex
+                index = 0
                 title = ' '.join(prompt.split())[:90]
                 con.execute(f'INSERT INTO ai_chats VALUES (?,?,?,?,{now},?)',
                             (chat_id, payload['provider'], payload.get('connection', ''), title, json.dumps(turn)))
             else:
                 chat = self.checked_chat(con, payload)
+                index = len(chat['messages'])
                 con.execute(f'UPDATE ai_chats SET updated_at={now}, messages=? WHERE id=?',
                             (json.dumps(chat['messages'] + turn), chat_id))
+            con.execute('INSERT INTO ai_prompt_order(chat_id, message_index) VALUES (?, ?)', (chat_id, index))
         return chat_id
 
     def add_chat_work(self, payload, action, previous, verify, add_work):

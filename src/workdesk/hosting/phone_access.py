@@ -248,7 +248,7 @@ def gateway_handler(api, access):
                      '/static/offline.html': ('offline.html', 'text/html; charset=utf-8'),
                      '/static/offline.js': ('offline.js', 'text/javascript; charset=utf-8')}
             path = urlparse(self.path).path
-            if path in ('/api/ai/phone-model', '/api/ai/chats'):
+            if path in ('/api/ai/phone-model', '/api/ai/chats', '/api/ai/prompts'):
                 return self.phone_chat(path)
             if path in extra:
                 return self.serve_static(*extra[path])

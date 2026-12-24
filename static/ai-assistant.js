@@ -4,7 +4,7 @@ const aiProviders = {
   chatgpt:'ChatGPT plan', openai:'OpenAI API', claude:'Claude API', compatible:'Compatible API',
 };
 const aiPanel = {
-  settings:null, messages:[], recalledIndex:null, chat:null, historyOpen:false, historyLoad:0, models:[], sending:false, configuring:false,
+  settings:null, messages:[], recall:null, chat:null, historyOpen:false, historyLoad:0, models:[], sending:false, configuring:false,
   loading:false, setup:false, initializedRange:false, extractWorkItems:false, dictatedDraft:false, zulipConnection:null, poll:null,
 };
 const aiStarters = {
@@ -139,7 +139,7 @@ function resizeAIPrompt() {
 }
 
 function setAIPrompt(value, dictated = false) {
-  aiPanel.recalledIndex = null;
+  aiPanel.recall = null;
   aiPanel.dictatedDraft = dictated;
   $('ai-prompt').value = value;
   resizeAIPrompt();
@@ -710,7 +710,7 @@ function canContinueAIChat() {
 }
 
 function showAIChat(chat) {
-  if (aiPanel.recalledIndex !== null) setAIPrompt('');
+  if (aiPanel.recall !== null) setAIPrompt('');
   aiPanel.chat = chat;
   aiPanel.messages = chat?.messages || [];
   resetAIChatCopy();
@@ -796,6 +796,7 @@ async function deleteAIChat(chat, row) {
   try {
     await aiPost('chats/delete', {chat_id:chat.id, updated_at:chat.updated_at});
     row.remove();
+    if (aiPanel.recall) setAIPrompt('');
     if (aiPanel.chat?.id === chat.id) showAIChat(null);
     aiStatus('ai-history-status', list.childElementCount ? 'Chat deleted.' : 'No saved chats.');
   } catch (error) {
@@ -1094,34 +1095,63 @@ function bindAIPanelResize() {
   };
 }
 
-function recallAIPrompt(event) {
+function canRecallAIPrompt(prompt, recall) {
+  if (prompt.disabled || aiPanel.sending || aiPanel.configuring || (!phoneAI() && aiRecording)) return false;
+  if (!prompt.value) return true;
+  return recall?.page[recall.index]?.text === prompt.value &&
+    prompt.selectionStart === prompt.value.length && prompt.selectionEnd === prompt.value.length;
+}
+
+async function recallAIPrompt(event) {
   if (!['ArrowUp', 'ArrowDown'].includes(event.key) || event.defaultPrevented || event.isComposing ||
-      event.keyCode === 229 || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey ||
-      aiPanel.sending || aiPanel.configuring || (!phoneAI() && aiRecording)) return;
+      event.keyCode === 229 || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
   const prompt = $('ai-prompt');
-  const messages = aiPanel.messages;
-  const index = aiPanel.recalledIndex;
-  if (prompt.disabled || !messages.length || (event.repeat && !prompt.value)) return;
-  // Leave all cursor movement to the editor once the user changes the draft or selection.
-  if (prompt.value && (index === null || messages[index]?.content !== prompt.value ||
-      prompt.selectionStart !== prompt.value.length || prompt.selectionEnd !== prompt.value.length)) {
-    aiPanel.recalledIndex = null;
+  if (!canRecallAIPrompt(prompt, aiPanel.recall)) {
+    aiPanel.recall = null;
     return;
   }
-  const step = event.key === 'ArrowUp' ? -1 : 1;
-  const from = prompt.value ? index : (step < 0 ? messages.length : -1);
-  let next = from + step;
-  while (messages[next] && messages[next].role !== 'user') next += step;
-  if (!messages[next] && !prompt.value) return;
+  if (event.repeat && !prompt.value) return;
   event.preventDefault();
-  if (next < 0) return;
-  if (next >= messages.length) {
-    setAIPrompt('');
-    return;
+  // Keep only one page in memory. Queue fast keystrokes while a page is loading.
+  const recall = aiPanel.recall ??= {page:[], index:0, steps:[]};
+  recall.steps.push(event.key === 'ArrowUp' ? -1 : 1);
+  if (recall.steps.length > 1) return;
+  try {
+    while (recall.steps.length) {
+      const step = recall.steps[0];
+      let next = recall.index + step;
+      if (!recall.page[next]) {
+        const cursor = recall.page[recall.index]?.id || 0;
+        const direction = step < 0 ? 'before' : 'after';
+        const {prompts} = await request('/api/ai/prompts?' + direction + '=' + cursor);
+        if (aiPanel.recall !== recall) return;
+        if (!canRecallAIPrompt(prompt, recall)) {
+          aiPanel.recall = null;
+          return;
+        }
+        if (!prompts.length) {
+          if (!cursor || step > 0) {
+            setAIPrompt('');
+            return;
+          }
+          // Already at the oldest saved prompt.
+          recall.steps.shift();
+          continue;
+        }
+        recall.page = step < 0 ? prompts.reverse() : prompts;
+        next = step < 0 ? recall.page.length - 1 : 0;
+      }
+      recall.index = next;
+      setAIPrompt(recall.page[next].text);
+      aiPanel.recall = recall;
+      prompt.setSelectionRange(prompt.value.length, prompt.value.length);
+      recall.steps.shift();
+    }
+  } catch (error) {
+    if (aiPanel.recall !== recall) return;
+    aiPanel.recall = null;
+    aiStatus('ai-chat-status', 'Could not load saved prompts. ' + error.message, true);
   }
-  setAIPrompt(messages[next].content);
-  aiPanel.recalledIndex = next;
-  prompt.setSelectionRange(prompt.value.length, prompt.value.length);
 }
 
 function sendAIWithShortcut(event) {
@@ -1138,11 +1168,16 @@ function bindAIAssistant() {
   bindAIPanelResize();
   const prompt = $('ai-prompt');
   prompt.addEventListener('input', () => {
-    aiPanel.recalledIndex = null;
+    aiPanel.recall = null;
     if (!prompt.value.trim()) aiPanel.dictatedDraft = false;
     resizeAIPrompt();
   });
-  prompt.addEventListener('pointerdown', () => { aiPanel.recalledIndex = null; });
+  for (const type of ['pointerdown', 'compositionstart']) {
+    prompt.addEventListener(type, () => { aiPanel.recall = null; });
+  }
+  prompt.addEventListener('blur', () => {
+    if (aiPanel.recall?.steps.length) aiPanel.recall = null;
+  });
   prompt.addEventListener('keydown', recallAIPrompt);
   prompt.addEventListener('keydown', sendAIWithShortcut);
   let promptWidth;
