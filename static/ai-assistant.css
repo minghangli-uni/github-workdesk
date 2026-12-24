@@ -109,7 +109,8 @@ body:has(.toast-stack:not(:empty)) #ai-panel {
 .ai-user .ai-message-content { background:var(--surface2) }
 .ai-message-actions { display:flex; flex-wrap:wrap; gap:2px 12px }
 .ai-zulip-option { margin:5px 0 9px; font-size:12px; color:var(--sub) }
-.ai-zulip-option label { display:flex; align-items:center; gap:7px }
+.ai-scope-line { display:flex; gap:3px 10px; flex-wrap:wrap; justify-content:space-between; font-size:11px }
+.ai-zulip-option label { display:flex; align-items:center; gap:7px; margin-top:6px; color:var(--text) }
 .ai-zulip-option input { width:auto; margin:0; accent-color:var(--accent) }
 .ai-zulip-references { margin:3px 0 0; font-size:12px; color:var(--sub) }
 .ai-zulip-references summary { cursor:pointer; font-weight:650 }

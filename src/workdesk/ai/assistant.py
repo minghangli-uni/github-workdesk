@@ -459,10 +459,12 @@ class Assistant:
             raise AIError('This chat changed in another tab. Reopen it from History before sending.', 409)
         return chat
 
-    def save_turn(self, payload, answer, zulip_sources=None):
+    def save_turn(self, payload, answer, zulip_sources=None, lookups=None):
         chat_id = payload['chat_id']
         prompt = payload['messages'][-1]['content']
         turn = [{'role':'user', 'content':prompt}, {'role':'assistant', 'content':answer}]
+        if lookups is not None:
+            turn[-1]['lookups'] = lookups
         if zulip_sources:
             turn[-1]['zulip_sources'] = zulip_sources
         now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
@@ -567,6 +569,7 @@ class Assistant:
             if allow_work:
                 instructions += DAILY_WORK_INSTRUCTIONS
             zulip_sources = []
+            lookups = []
             # Use only links supplied by the user. Snapshot text, assistant citations and
             # model-generated filters must never select a private conversation by ID.
             link = previous_link = None
@@ -598,6 +601,8 @@ class Assistant:
                 if link:
                     guide += zulip_search.THREAD_INSTRUCTIONS
                 sources = callback(link or plan)
+                # Record the route actually invoked, independent of permissions or citations.
+                lookups = sources.get('lookups', []) if plan['lookup'] == 'profile' else [plan['lookup']]
                 grounded_messages = [*messages[:-1], {'role': 'user', 'content':
                     messages[-1]['content'] + '\n\n' + label + ' (reference data)\n' +
                     json.dumps(sources, ensure_ascii=False)}]
@@ -614,11 +619,11 @@ class Assistant:
         if not isinstance(answer, str) or not answer.strip():
             raise AIError('The model returned an empty reply. Try a different prompt.', 502)
         answer = answer.strip()
-        result = {'reply':answer, 'model':model}
+        result = {'reply':answer, 'model':model, 'lookups':lookups}
         if zulip_sources:
             result['zulip_sources'] = zulip_sources
         if 'chat_id' in payload:
-            result['chat_id'] = self.save_turn(payload, answer, zulip_sources)
+            result['chat_id'] = self.save_turn(payload, answer, zulip_sources, lookups)
         return result
 
     def complete(self, provider, model, key, saved, messages, *, instructions=INSTRUCTIONS):

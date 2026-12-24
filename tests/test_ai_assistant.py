@@ -66,6 +66,7 @@ class TestWorkProfile(unittest.TestCase):
         report = work_profile.collect(plan, messages, '', client, zulip)
         client.assert_not_called()
         self.assertIn('Ask for', report['github']['status'])
+        self.assertEqual(report['lookups'], ['zulip'])
         zulip.assert_called_once_with({'sender': {'name': 'Dougie Example'}, 'channel': 'Development',
                                        'mode': 'profile', 'start': '2026-12-01', 'end': '2026-12-10'})
         self.assertFalse(work_profile.handle_in_user_text('different-login', [
@@ -161,6 +162,7 @@ class TestAssistant(unittest.TestCase):
         plan = {'lookup':'workdesk', 'period':'last_30_days', 'scope':{'organizations':['example-org']}}
         with patch.object(self.assistant, 'complete', side_effect=[json.dumps(plan), 'Grounded activity report.']) as complete:
             result = self.assistant.chat(payload, work_report=lambda supplied: evidence if supplied == plan else None)
+        self.assertEqual(result['lookups'], ['workdesk'])
         self.assertIn('meaning of the conversation', complete.call_args_list[0].kwargs['instructions'])
         self.assertIn('speech-to-text errors', complete.call_args_list[0].kwargs['instructions'])
         supplied = complete.call_args.args[4][-1]['content']
@@ -277,6 +279,7 @@ class TestAssistant(unittest.TestCase):
         self.assertEqual([ref['quote'] for ref in result['zulip_sources']], ['  Restart **ready**.\n'])
         saved = self.assistant.history(result['chat_id'])['messages'][-1]
         self.assertEqual(saved['zulip_sources'], result['zulip_sources'])
+        self.assertEqual(saved['lookups'], ['zulip'])
         self.assertNotIn('Other retrieved context', json.dumps(saved))
         self.assertEqual(ai.chat_messages({'messages':[payload['messages'][0], saved,
             {'role':'user','content':'Follow-up'}]})[1], {'role':'assistant', 'content':response['answer']})
@@ -289,7 +292,7 @@ class TestAssistant(unittest.TestCase):
         plan = {'lookup': 'profile', 'person': 'self'}
         github_url = 'https://github.com/example/project/pull/3'
         zulip_url = 'https://team.example.test/#narrow/channel/2/topic/Restart/near/8'
-        evidence = {'github': {'records': [{'id': 1, 'url': github_url}]}, 'zulip': {'matches': [
+        evidence = {'lookups': ['github', 'zulip'], 'github': {'records': [{'id': 1, 'url': github_url}]}, 'zulip': {'matches': [
             {'id': 8, 'sender': 'Adele Example', 'url': zulip_url, 'timestamp': 1770222000,
              'topic': 'Restart', 'conversation': 'Development', 'content': 'Discussion excerpt'}]}}
         zulip_lookup = Mock()
@@ -305,6 +308,7 @@ class TestAssistant(unittest.TestCase):
             result = self.assistant.chat({**payload, 'search_zulip': True}, zulip_lookup=zulip_lookup,
                                          profile_lookup=profile_lookup)
         profile_lookup.assert_called_once_with(plan, payload['messages'], zulip_lookup)
+        self.assertEqual(result['lookups'], ['github', 'zulip'])
         self.assertIn(github_url, result['reply'])
         self.assertIn(zulip_url, result['reply'])
         self.assertNotIn('999', result['reply'])
@@ -417,11 +421,28 @@ class TestAssistant(unittest.TestCase):
             result = self.assistant.chat(payload, lookup=lookup)
         lookup.assert_called_once_with(plan)
         first, second = complete.call_args_list
-        self.assertEqual(first.args[4], payload['messages'])
+        self.assertEqual(first.args[4], ai.chat_messages(payload))
         self.assertIn('original clues', first.kwargs['instructions'])
         self.assertIn('original unabridged evidence', second.args[4][-1]['content'])
         self.assertIn(url, result['reply'])
         self.assertNotIn('original unabridged evidence', json.dumps(self.assistant.history(chat_id)))
+
+    def test_allowing_zulip_still_permits_github_or_no_lookup(self):
+        settings = self.assistant.configure({'provider':'compatible', 'model':'test', 'endpoint':ai.LOCAL_ENDPOINT})
+        payload = {'provider':'compatible', 'connection':settings['providers']['compatible']['connection'],
+                   'chat_id':None, 'search_zulip':True, 'zulip_connection':'test',
+                   'messages':[{'role':'user','content':'Find issues in example/project.'}]}
+        github = Mock(return_value={'scope':'example/project', 'status':'no matches', 'results':[]})
+        zulip = Mock()
+        with patch.object(self.assistant, 'complete', side_effect=['{"lookup":"github"}', 'No matches.']):
+            result = self.assistant.chat(payload, lookup=github, zulip_lookup=zulip)
+        self.assertEqual(result['lookups'], ['github'])
+        self.assertEqual(self.assistant.history(result['chat_id'])['messages'][-1]['lookups'], ['github'])
+        with patch.object(self.assistant, 'complete', return_value='Direct answer.'):
+            direct = self.assistant.chat(payload, lookup=github, zulip_lookup=zulip)
+        self.assertEqual(direct['lookups'], [])
+        github.assert_called_once()
+        zulip.assert_not_called()
 
     def test_general_chat_with_lookup_available_uses_one_completion(self):
         settings = self.assistant.configure({'provider':'compatible', 'model':'test', 'endpoint':ai.LOCAL_ENDPOINT})

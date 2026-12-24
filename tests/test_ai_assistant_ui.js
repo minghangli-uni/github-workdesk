@@ -390,3 +390,31 @@ test('Ctrl+A and Command+A select only the draft or the current chat transcript'
     assert.deepEqual(press(message, {...modifiers, shiftKey:true}), {selected:undefined, prevented:false});
   }
 });
+
+test('Zulip adds a lookup option without replacing GitHub or Workdesk', () => {
+  const {context, get, show} = chatHarness();
+  context.setAIZulipConnection('test');
+  assert.equal(get('ai-zulip-option').hidden, false);
+  assert.doesNotMatch(get('ai-lookup-options').textContent, /Zulip/);
+  get('ai-zulip-search').checked = true;
+  context.showAIZulipNote();
+  assert.match(get('ai-lookup-options').textContent, /Public GitHub, Workdesk, Zulip/);
+  assert.equal(get('ai-zulip-note').hidden, false);
+  show(null);
+  assert.equal(get('ai-zulip-search').checked, false);
+  assert.doesNotMatch(get('ai-lookup-options').textContent, /Zulip/);
+  context.setAIZulipConnection(null);
+  assert.equal(get('ai-zulip-option').hidden, true);
+});
+
+test('lookup labels reflect only the current reply and leave older history unlabeled', () => {
+  const {context} = chatHarness();
+  assert.equal(context.aiReplyLabel(undefined), 'Assistant');
+  assert.match(context.aiReplyLabel([]), /No new lookup/);
+  assert.match(context.aiReplyLabel(['github', 'zulip']), /Public GitHub \+ Zulip/);
+  assert.doesNotMatch(context.aiReplyLabel(['workdesk']), /Zulip/);
+  const seen = [];
+  context.appendAIMessage = (role, text, scroll, sources, lookups) => seen.push(lookups);
+  context.showAIChat({messages:[{role:'user', content:'Question'}, {role:'assistant', content:'Reply', lookups:['github']}]});
+  assert.deepEqual(seen, [undefined, ['github']]);
+});

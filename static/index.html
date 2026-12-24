@@ -395,12 +395,18 @@
               <label>Daily Work to<input id="ai-to-time" type="time"></label>
             </div>
             <p id="ai-context-note" class="ai-note"></p>
-            <p class="ai-note">Ask AI can look up public GitHub activity for work reports. To share other saved records, select Extra context.</p>
+            <p class="ai-note">Ask AI can answer directly or choose a lookup. Extra context attaches the records you select here.</p>
             <p class="ai-note">GitHub lookups send search terms to GitHub. Your AI provider receives public matches and your verified GitHub username for personal lookups.</p>
           </details>
-          <div id="ai-zulip-option" class="ai-zulip-option" hidden>
-            <label><input id="ai-zulip-search" type="checkbox" aria-describedby="ai-zulip-note"> Search Zulip</label>
-            <p id="ai-zulip-note" class="ai-note" hidden>Paste a Zulip message link for a summary, ask for updates or request a reply draft. Matching messages are sent to your selected model. Source links and displayed quotes are saved with this chat.</p>
+          <div id="ai-search-scope" class="ai-zulip-option">
+            <div class="ai-scope-line">
+              <span id="ai-lookup-options">Auto lookup · Public GitHub &amp; Workdesk</span>
+              <span>No web search</span>
+            </div>
+            <div id="ai-zulip-option" hidden>
+              <label><input id="ai-zulip-search" type="checkbox" aria-describedby="ai-lookup-options ai-zulip-note"> Allow Zulip search</label>
+              <p id="ai-zulip-note" class="ai-note" hidden>Ask AI picks a source per question. Work profiles can combine GitHub and Zulip. Zulip matches, including DMs, go to your model. Quotes and links stay in history. Direct Daily Work saving is paused.</p>
+            </div>
           </div>
           <div id="ai-work-item-options" class="ai-work-item-options" hidden>
             <label for="ai-work-item-owner">GitHub handle in the notes</label>
