@@ -460,7 +460,7 @@ class Assistant:
             raise AIError('This chat changed in another tab. Reopen it from History before sending.', 409)
         return chat
 
-    def save_turn(self, payload, answer, zulip_sources=None, lookups=None):
+    def save_turn(self, payload, answer, zulip_sources=None, lookups=None, review_links=None):
         chat_id = payload['chat_id']
         prompt = payload['messages'][-1]['content']
         turn = [{'role':'user', 'content':prompt}, {'role':'assistant', 'content':answer}]
@@ -468,6 +468,8 @@ class Assistant:
             turn[-1]['lookups'] = lookups
         if zulip_sources:
             turn[-1]['zulip_sources'] = zulip_sources
+        if review_links:
+            turn[-1]['review_links'] = review_links
         now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
         with self.db(write=True) as con:
             if chat_id is None:
@@ -582,6 +584,7 @@ class Assistant:
             zulip_sources = []
             lookups = []
             review_fallback = None
+            review_links = []
             # Use only links supplied by the user. Snapshot text, assistant citations and
             # model-generated filters must never select a private conversation by ID.
             link = previous_link = None
@@ -622,9 +625,10 @@ class Assistant:
                 # Previous answers and attached snapshots can contain stale pending lists.
                 # The planner already used them to resolve the current request.
                 turns = payload['messages'][-1:] if plan['lookup'] == 'reviews' else messages
+                evidence = review_queue.model_evidence(sources) if plan['lookup'] == 'reviews' else sources
                 grounded_messages = [*turns[:-1], {'role': 'user', 'content':
                     turns[-1]['content'] + '\n\n' + label + ' (reference data)\n' +
-                    json.dumps(sources, ensure_ascii=False)}]
+                    json.dumps(evidence, ensure_ascii=False)}]
                 answer = self.complete(provider, model, key, saved, grounded_messages,
                                        instructions=chat_instructions + guide)
                 if plan['lookup'] == 'zulip':
@@ -637,6 +641,7 @@ class Assistant:
                         review_fallback = {k: plan[k] for k in ('repo', 'org') if k in plan}
                         review_fallback['viewer'] = github.get('viewer', '')
                     answer, zulip_sources = zulip_search.answer_and_sources(answer, sources['zulip'], auto_cite=False)
+                    answer, review_links = review_queue.complete_links(answer, sources)
                     if sources.get('start') and sources.get('end'):
                         answer = f"**{sources['start']} – {sources['end']}**\n\n{answer}"
                 if plan['lookup'] == 'profile':
@@ -655,8 +660,10 @@ class Assistant:
             result['review_fallback'] = review_fallback
         if zulip_sources:
             result['zulip_sources'] = zulip_sources
+        if review_links:
+            result['review_links'] = review_links
         if 'chat_id' in payload:
-            result['chat_id'] = self.save_turn(payload, answer, zulip_sources, lookups)
+            result['chat_id'] = self.save_turn(payload, answer, zulip_sources, lookups, review_links)
         return result
 
     def complete(self, provider, model, key, saved, messages, *, instructions=INSTRUCTIONS):

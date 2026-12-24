@@ -10,6 +10,7 @@ import unicodedata
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..ai import chat_lookup
+from ..workspace.work_item_links import WORK_LINK
 from . import reader as zulip
 from .thread import ThreadLink, conversation, read_thread
 
@@ -237,7 +238,8 @@ def search(reader, connection_id, plan, timezone=''):
         else:
             candidates = max(limit, LATEST_FALLBACK_CANDIDATES) if limit is not None and terms else None
             report = matching_messages(connection, terms, narrow, person, start, end, mode, zone, limit,
-                                       candidate_limit=candidates)
+                                       candidate_limit=candidates,
+                                       review_links=mode == 'review_requests' and plan.get('review_links') is True)
         if limit is not None:
             report['requested_limit'] = limit
         reader.check_connection(connection_id)
@@ -282,7 +284,8 @@ def review_followups(connection, hits, result, remaining):
                 remaining -= size
 
 
-def matching_messages(connection, terms, narrow, sender, start, end, mode, zone, limit, *, candidate_limit=None):
+def matching_messages(connection, terms, narrow, sender, start, end, mode, zone, limit, *,
+                      candidate_limit=None, review_links=False):
     last_date = None
     if end:
         last_date = datetime.combine(end + timedelta(days=1), datetime.min.time(), tzinfo=zone).astimezone().isoformat()
@@ -296,20 +299,26 @@ def matching_messages(connection, terms, narrow, sender, start, end, mode, zone,
             filters_to_search.append(zulip.SCOPES['direct'])
 
     def fetch(term, base):
-        filters = [*base, {'operator': 'search', 'operand': term}] if term else base
+        if term is None:
+            filters = [*base, {'operator': 'has', 'operand': 'link'}]
+        else:
+            filters = [*base, {'operator': 'search', 'operand': term}] if term else base
 
         def get_page(count, unanchored_count):
             if last_date:
                 try:
-                    return zulip.fetch_messages(connection, filters, anchor='date', anchor_date=last_date, before=count)
+                    # A future date can anchor on the newest match. Keep it and
+                    # apply the inclusive workspace date range locally below.
+                    return zulip.fetch_messages(connection, filters, anchor='date', anchor_date=last_date,
+                                                before=count, include=True)
                 except zulip.ZulipError as error:
                     if error.status not in (400, 502):
                         raise
             return zulip.fetch_messages(connection, filters, before=unanchored_count, include=True)
 
-        count = candidate_limit or limit or RESULTS_PER_QUERY
+        count = 100 if term is None else candidate_limit or limit or RESULTS_PER_QUERY
         try:
-            messages, page = get_page(count, RESULTS_PER_QUERY if last_date else count)
+            messages, page = get_page(count, RESULTS_PER_QUERY if last_date and term is not None else count)
             return messages, page, False
         except zulip.ZulipError as error:
             if error.status != 504 or not term or count == 1:
@@ -321,20 +330,30 @@ def matching_messages(connection, terms, narrow, sender, start, end, mode, zone,
     # in-scope hit up to the shared result and context budget.
     hits, frequency, ranks = {}, Counter(), {}
     partial, reduced, errors = False, False, []
-    with ThreadPoolExecutor(max_workers=min(3, len(terms) or 1)) as pool:
-        for pending in [pool.submit(fetch, term, base) for term in (terms or ['']) for base in filters_to_search]:
+    # A teammate can share a PR without using any of the planner's search phrases.
+    # Preserve the existing mention/DM boundaries and keep only GitHub work links.
+    searches = list(terms or [''])
+    if reviews and review_links:
+        searches.append(None)
+    with ThreadPoolExecutor(max_workers=min(3, len(searches))) as pool:
+        jobs = [(pool.submit(fetch, term, base), term is None) for term in searches for base in filters_to_search]
+        for pending, links_only in jobs:
             try:
                 messages, page, smaller_page = pending.result()
             except zulip.ZulipError as error:
                 errors.append(str(error))
                 continue
             reduced |= smaller_page
+            reached_start = reviews and start and messages and not within_dates(messages[0], start, None, zone)
             partial |= bool(page.get('history_limited') or (
-                (limit is None or candidate_limit is not None) and page.get('found_oldest') is False))
+                (limit is None or candidate_limit is not None) and page.get('found_oldest') is False
+                and not reached_start))
             for rank, item in enumerate(reversed(messages)):
                 if (sender and item.get('sender_id') != sender['id']) or not within_dates(item, start, end, zone):
                     continue
                 if not isinstance(item.get('content'), str):
+                    continue
+                if links_only and not WORK_LINK.search(item['content']):
                     continue
                 if reviews and item.get('type') == 'stream' and (item.get('subject') or '').startswith('✔ '):
                     continue
@@ -360,14 +379,22 @@ def matching_messages(connection, terms, narrow, sender, start, end, mode, zone,
     if not ordered and result['partial']:
         result['status'] = 'incomplete search'
     remaining = MAX_CONTEXT
-    for key in ordered[:MAX_MATCHES]:
+    # Reserve room for link-only candidates without evicting text matches.
+    capacity = MAX_MATCHES * 2 if reviews and review_links else MAX_MATCHES
+    for key in ordered[:capacity]:
         item = zulip.message_for_display(hits[key], connection)
         if reviews:
             item['date'] = datetime.fromtimestamp(item['timestamp'], zone).date().isoformat()
             item['mentioned'] = 'mentioned' in hits[key].get('flags', [])
             item['group_dm'] = item['direct'] and len(hits[key].get('display_recipient') or []) > 2
             result['partial'] |= len(item['content']) > 1000
-            item['content'] = item['content'][:1000]
+            content = item['content']
+            item['content'] = content[:1000]
+            if review_links and len(content) > 1000:
+                # Keep references after the excerpt so each can be checked independently.
+                urls = dict.fromkeys(m[0] for m in WORK_LINK.finditer(content) if m.end() > 1000)
+                if urls:
+                    item['additional_links'] = list(urls)[:20]
         size = len(json.dumps(item, ensure_ascii=False))
         if size <= remaining:
             result['matches'].append(item)
