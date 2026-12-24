@@ -509,7 +509,7 @@ class Assistant:
         return {'reply': answer, 'chat_id': self.save_turn(payload, answer), 'daily_work_saved': True}
 
     def chat(self, payload, *, add_work=None, lookup=None, work_report=None, zulip_lookup=None, profile_lookup=None,
-             today=None, active_only=False):
+             today=None, active_only=False, review_client=None, zone=None):
         provider = payload.get('provider')
         if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
             raise AIError('Choose a supported model provider.')
@@ -538,7 +538,8 @@ class Assistant:
         try:
             chat_instructions = INSTRUCTIONS
             if today:
-                chat_instructions += f' Today in the workspace is {today.isoformat()}.'
+                chat_instructions += (f' Today in the workspace is {today.isoformat()}. Interpret recent as the '
+                                      'last 14 calendar days including today unless the user gives another range.')
             if payload.get('dictated') is True:
                 chat_instructions += (' The latest request may contain speech-to-text errors. Treat an unfamiliar project '
                                       'name as uncertain until it is supported by workspace evidence or clarified by the user.')
@@ -572,7 +573,8 @@ class Assistant:
 
                 def pending_reviews(plan):
                     return review_queue.collect(plan, today, lookup,
-                                                zulip_lookup if 'zulip' in routes else None)
+                                                zulip_lookup if 'zulip' in routes else None,
+                                                review_client=review_client, zone=zone)
 
                 routes['reviews'] = (pending_reviews, 'Review queue', review_queue.ANSWER_INSTRUCTIONS)
             if allow_work:
@@ -602,6 +604,9 @@ class Assistant:
 
                     return self.add_chat_work(payload, action, previous, verify, add_work)
                 plan = chat_lookup.read_request(answer) if routes or offer_zulip else None
+            if (plan and plan['lookup'] == 'github' and plan.get('personal') in ('review', 'review_and_mentions')
+                    and review_client and 'reviews' in routes):
+                plan = {**plan, 'lookup': 'reviews', 'sources': ['github']}
             if offer_zulip and plan and (plan['lookup'] in ('zulip', 'profile') or (
                     plan['lookup'] == 'reviews' and 'zulip' in review_queue.requested_sources(plan))):
                 return {'zulip_required': True}
@@ -614,8 +619,11 @@ class Assistant:
                 sources = callback(link or plan)
                 # Record the route actually invoked, independent of permissions or citations.
                 lookups = sources.get('lookups', []) if plan['lookup'] in ('profile', 'reviews') else [plan['lookup']]
-                grounded_messages = [*messages[:-1], {'role': 'user', 'content':
-                    messages[-1]['content'] + '\n\n' + label + ' (reference data)\n' +
+                # Previous answers and attached snapshots can contain stale pending lists.
+                # The planner already used them to resolve the current request.
+                turns = payload['messages'][-1:] if plan['lookup'] == 'reviews' else messages
+                grounded_messages = [*turns[:-1], {'role': 'user', 'content':
+                    turns[-1]['content'] + '\n\n' + label + ' (reference data)\n' +
                     json.dumps(sources, ensure_ascii=False)}]
                 answer = self.complete(provider, model, key, saved, grounded_messages,
                                        instructions=chat_instructions + guide)
@@ -628,7 +636,9 @@ class Assistant:
                                                    for name in ('direct review requests', 'review requests including teams')):
                         review_fallback = {k: plan[k] for k in ('repo', 'org') if k in plan}
                         review_fallback['viewer'] = github.get('viewer', '')
-                    answer, zulip_sources = zulip_search.answer_and_sources(answer, sources['zulip'])
+                    answer, zulip_sources = zulip_search.answer_and_sources(answer, sources['zulip'], auto_cite=False)
+                    if sources.get('start') and sources.get('end'):
+                        answer = f"**{sources['start']} – {sources['end']}**\n\n{answer}"
                 if plan['lookup'] == 'profile':
                     answer, zulip_sources = work_profile.answer_and_sources(answer, sources)
                 if plan['lookup'] == 'github' and isinstance(answer, str) and answer.strip():

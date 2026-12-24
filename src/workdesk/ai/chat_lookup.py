@@ -1,7 +1,7 @@
 """Bounded, read-only GitHub lookup for ordinary Ask AI conversations."""
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, timedelta
 import json
 import re
 
@@ -230,8 +230,11 @@ def personal_lookup(client, plan, workspace_scopes):
     if mode in ('review', 'review_and_mentions', 'review_queue'):
         queries['direct review requests'] = ['is:pr', 'is:open', f'user-review-requested:{viewer}']
     if queue:
-        window = f'updated:{start}..{end}'
-        queries['review requests including teams'] = ['is:pr', 'is:open', f'review-requested:{viewer}']
+        # Later comments can update a thread after the requested end day. Filter
+        # actual request and mention timestamps in the workspace zone afterwards.
+        window = f'updated:>={start - timedelta(days=1)}'
+        queries['direct review requests'].append(window)
+        queries['review requests including teams'] = ['is:pr', 'is:open', f'review-requested:{viewer}', window]
         for kind in ('issue', 'pr'):
             queries[f'{kind} mentions'] = [f'is:{kind}', 'is:open', window, f'mentions:{viewer}',
                                           f'"@{viewer}"', 'in:title,body,comments']

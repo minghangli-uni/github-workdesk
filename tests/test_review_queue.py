@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta, timezone
 import json
 from pathlib import Path
 import tempfile
@@ -30,11 +30,10 @@ class TestReviewQueue(unittest.TestCase):
             self.assertIn('is:open', q)
             self.assertIn('verified-viewer', q)
             self.assertNotIn('repo:', q)
+            self.assertIn('updated:>=2026-12-10', q)
             if 'mentions:' in q:
-                self.assertIn('updated:2026-11-25..2026-12-24', q)
                 url = ISSUE if 'is:issue' in q else PR
             else:
-                self.assertNotIn('updated:', q)
                 url = PR
             return {'total_count': 1, 'items': [{'html_url': url}]}
 
@@ -93,9 +92,87 @@ class TestReviewQueue(unittest.TestCase):
                 {**base, 'id': 3, 'sender_id': 7, 'flags': ['mentioned']},
                 {**base, 'id': 4, 'type': 'private', 'display_recipient': [{'id': 7}, {'id': 9}]}]
         with patch.object(search.zulip, 'fetch_messages', return_value=(rows, {})) as fetch:
-            result = search.search(reader, 'fixture', {'mode': 'review_requests', 'queries': ['review']})
+            result = search.search(reader, 'fixture', {'mode': 'review_requests', 'queries': ['review']}, 'UTC')
         self.assertEqual({row['id'] for row in result['matches']}, {1, 4})
-        self.assertEqual({c.args[1][0]['operand'] for c in fetch.call_args_list}, {'mentioned', 'private'})
+        self.assertEqual({c.args[1][0]['operand'] for c in fetch.call_args_list}, {'mentioned', 'private', 1, 4})
+        self.assertEqual(result['matches'][0]['date'], '2026-12-23')
+
+    def test_reply_context_is_limited_to_the_requester_and_viewer_in_the_same_topic(self):
+        reader = Mock()
+        reader.check_connection.return_value = {'user_id': 7, 'site': 'https://example.test'}
+        request = {'type': 'stream', 'sender_id': 9, 'stream_id': 22, 'subject': 'Review',
+                   'timestamp': CHAT['timestamp'], 'content': 'Can you review and summarize?',
+                   'display_recipient': 'Dev', 'id': 1, 'flags':['mentioned']}
+
+        def fetch(connection, filters, **options):
+            if filters[0]['operator'] != 'with':
+                return [request, {**request, 'id': 6, 'subject': '✔ Finished'}], {}
+            return [request, {**request, 'id': 2, 'sender_id': 7, 'content': 'Here is the summary.'},
+                    {**request, 'id': 3, 'sender_id': 8}, {**request, 'id': 4, 'subject': 'Other'},
+                    {**request, 'id': 5, 'timestamp': CHAT['timestamp'] + 200000}], {}
+
+        with patch.object(search.zulip, 'fetch_messages', side_effect=fetch):
+            matches = search.search(reader, 'fixture', {'mode':'review_requests', 'queries':['review']})['matches']
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]['follow_up'], [{'text':'Here is the summary.', 'from_you':True}])
+
+    def test_review_window_is_inclusive_and_shared_across_sources(self):
+        for plan, start, end in [({}, '2026-12-11', '2026-12-24'),
+                                 ({'period':'previous_week_to_today'}, '2026-12-14', '2026-12-24'),
+                                 ({'start':'2026-11-01', 'end':'2026-11-12'}, '2026-11-01', '2026-11-12')]:
+            github, zulip = Mock(return_value={}), Mock(return_value={'matches':[]})
+            result = review_queue.collect({**PLAN, **plan}, TODAY, github, zulip)
+            for data in [result, github.call_args.args[0], zulip.call_args.args[0]]:
+                self.assertEqual((data['start'], data['end']), (start, end))
+
+    def verified(self, thread, *, chat=None, viewer='tester', visibility='PUBLIC'):
+        client = Mock()
+        client.graphql.return_value = {'data':{'viewer':{'login':viewer}, 'r0':{
+            'visibility':visibility, 'issueOrPullRequest':{'title':'Demo', 'url':PR, 'state':'OPEN', **thread}}}}
+        github = Mock(return_value={'viewer':'tester', 'results':[{'url':PR, 'matched_by':['direct review requests']}]})
+        zulip = Mock(return_value={'matches':[chat] if chat else []})
+        report = review_queue.collect(PLAN, TODAY, github, zulip, review_client=lambda: client,
+                                      zone=timezone(timedelta(hours=11)))
+        self.assertNotIn(CHAT['content'], str(client.graphql.call_args))
+        return report
+
+    def test_closed_or_unverified_links_cannot_return_from_zulip(self):
+        chat = {**CHAT, 'content':CHAT['content'] + ' ' + PR + '#issuecomment-1'}
+        for options in [{'thread':{'state':'MERGED'}}, {'thread':{'state':'CLOSED'}},
+                        {'thread':{}, 'viewer':'other'}, {'thread':{}, 'visibility':'PRIVATE'},
+                        {'thread':{'reviews':{'nodes':[{'author':{'login':'tester'}, 'state':'APPROVED',
+                                                         'submittedAt':'2026-12-24T00:00:00Z'}]}}}]:
+            result = self.verified(**options, chat=chat)
+            self.assertFalse(result['zulip']['matches'])
+            self.assertFalse(result['github']['results'])
+
+    def test_actual_request_date_and_a_later_rerequest(self):
+        target = {'requestedReviewer':{'login':'tester'}}
+        event = {**target, 'actor':{'login':'requester'}, 'createdAt':'2026-12-10T13:00:00Z'}
+        thread = {'reviewRequests':{'nodes':[target]}, 'timelineItems':{'nodes':[event]}}
+        result = self.verified(thread)['github']['results']
+        self.assertEqual(result[0]['date'], '2026-12-11')
+        self.assertEqual(result[0]['request']['by'], 'requester')
+        event['createdAt'] = '2026-12-10T12:59:59Z'
+        self.assertFalse(self.verified(thread)['github']['results'])
+        event['createdAt'] = '2026-12-16T12:00:00Z'
+        thread['reviews'] = {'nodes':[{'state':'COMMENTED', 'submittedAt':'2026-12-17T00:00:00Z',
+                                      'author':{'login':'tester'}}]}
+        self.assertFalse(self.verified(thread)['github']['results'])
+        event['createdAt'] = '2026-12-18T00:00:00Z'
+        self.assertTrue(self.verified(thread)['github']['results'])
+        thread['reviewRequests']['nodes'].clear()
+        self.assertFalse(self.verified(thread)['github']['results'])
+
+    def test_recent_updates_do_not_revive_old_or_answered_mentions(self):
+        mention = {'author':{'login':'other'}, 'bodyText':'@tester please review', 'createdAt':'2026-11-01T00:00:00Z'}
+        comments = [mention]
+        thread = {'comments':{'nodes':comments}}
+        self.assertFalse(self.verified(thread)['github']['results'])
+        mention['createdAt'] = '2026-12-22T00:00:00Z'
+        self.assertIn('mention', self.verified(thread)['github']['results'][0])
+        comments.append({'author':{'login':'tester'}, 'bodyText':'Done', 'createdAt':'2026-12-23T00:00:00Z'})
+        self.assertFalse(self.verified(thread)['github']['results'])
 
     def test_opt_in_and_partial_answer_with_local_fallback(self):
         folder = tempfile.TemporaryDirectory()
@@ -111,12 +188,18 @@ class TestReviewQueue(unittest.TestCase):
             self.assertEqual(api.chat(data, lookup=github, zulip_lookup=zulip), {'zulip_required': True})
         github.assert_not_called()
         zulip.assert_not_called()
+        data['messages'] = [{'role':'user', 'content':'What was pending yesterday?'},
+                            {'role':'assistant', 'content':'Stale pending list'}, *data['messages']]
+        data['context'] = 'Stale saved review'
         answer = {'points':[{'text':'Check the docs', 'source_ids':[81, 82]}]}
         with patch.object(api, 'complete', side_effect=[json.dumps(PLAN), json.dumps(answer)]) as complete:
             result = api.chat({**data, 'search_zulip': True}, lookup=github, zulip_lookup=zulip, today=TODAY)
         self.assertIn('"lookup":"reviews"', complete.call_args_list[0].kwargs['instructions'])
+        self.assertIn('Stale pending list', str(complete.call_args_list[0].args))
+        self.assertNotIn('Stale', str(complete.call_args.args))
         self.assertEqual(result['lookups'], ['github', 'zulip'])
         self.assertEqual(result['review_fallback'], {'viewer':''})
+        self.assertIn('2026-12-11 – 2026-12-24', result['reply'])
         self.assertIn(CHAT['url'], result['reply'])
         self.assertEqual(len(result['zulip_sources']), 1)
         self.assertNotIn('sensitive error', str(complete.call_args))

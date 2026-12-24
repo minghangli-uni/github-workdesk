@@ -17,7 +17,7 @@ PLAN_INSTRUCTIONS = (
     'For someone else, use person {"zulip":{"name":"Example Person"},"github":"example-login"}. '
     'Include the GitHub login only when the user explicitly supplied or confirmed it for that person. '
     'Never guess a GitHub login from a Zulip display name. Use the signed-in accounts for self. '
-    'Use inclusive ISO start and end dates for a requested date range. Default to last_30_days when unspecified. '
+    'Use inclusive ISO start and end dates for a requested date range. Use last_14_days for recent activity. Default to last_30_days when unspecified. '
     'Use github_scope {"organizations":["example-org"],"repositories":["owner/repo"]} when scoped to GitHub '
     'organizations or repositories. Use zulip_scope with channel, topic, scope, or queries for requested chat filters. '
     'Omit theme keywords for a broad profile. Use short independent variants for specific topics and preserve constraints '

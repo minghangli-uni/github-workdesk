@@ -547,18 +547,8 @@ function appendSavedAIReviews(message, scope) {
   if (!items.length) return;
   const block = document.createElement('div');
   block.className = 'ai-saved-reviews';
-  block.textContent = 'Saved reviews for @' + state.data.settings.last_synced_user +
-    ' · Live check incomplete. These requests may have changed.';
-  for (const item of items.slice(0, 10)) {
-    const link = document.createElement('a');
-    link.href = aiGitHubLink(item.url);
-    if (!link.getAttribute('href')) continue;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.textContent = item.repo + ' · ' + item.title;
-    block.append(link);
-  }
-  const open = aiTextButton('My reviews (' + items.length + ')');
+  block.textContent = 'Live check incomplete. Saved reviews may be out of date.';
+  const open = aiTextButton('My reviews');
   open.onclick = () => switchView('reviews');
   block.append(open);
   message.append(block);

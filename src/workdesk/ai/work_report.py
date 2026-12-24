@@ -21,7 +21,7 @@ TOOL_INSTRUCTIONS = (
     'and projects for project names and transcribed aliases. Pass uncertain names as heard, so Workdesk can '
     'compare them with verified repository names. Use a canonical slug when the user names or confirms it. '
     'Use explicit inclusive ISO start and end dates when specified, or period year_to_date, previous_year, '
-    'last_7_days, last_14_days, or last_30_days. Reuse the most recent report dates and requested language '
+    'last_7_days, last_14_days, previous_week_to_today, or last_30_days. Use last_14_days for recent work. Reuse the most recent report dates and requested language '
     'on follow-ups unless changed. For corrections and requests to emphasize different work, retrieve a fresh '
     'workdesk report even if an earlier answer omitted those topics. Prefer this tool for personal work summaries. '
     'Include optional "topics" with up to four short independent public search phrases for the user’s priorities. '
@@ -88,6 +88,8 @@ def report_range(plan, today):
         except (KeyError, ValueError, TypeError):
             return None
     period = plan.get('period')
+    if period == 'previous_week_to_today':
+        return today - timedelta(days=today.weekday() + 7), today
     if period == 'year_to_date':
         return date(today.year, 1, 1), today
     if period == 'previous_year':
