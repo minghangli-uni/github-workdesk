@@ -10,6 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 import re
+from ..workspace.work_item_links import WORK_LINK
 from ..github import contributions
 from ..github import rate_limit as github_rate
 from . import mac_alerts
@@ -241,6 +242,29 @@ def same_comment(old, item):
             and bool(item['comment_url']) and item['comment_url'].casefold() == old['comment_url'].casefold())
 
 
+def verified_resolutions(client, candidates):
+    """Check current state in bounded read-only batches before changing the local inbox."""
+    resolved = []
+    unknown = 0
+    for start in range(0, len(candidates), 40):
+        batch = candidates[start:start + 40]
+        fields = []
+        for index, (_, repo, number, field) in enumerate(batch):
+            owner, name = repo.split('/')
+            fields.append(f'r{index}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) '
+                          f'{{ {field}(number: {number}) {{ state }} }}')
+        result = client.graphql('query WorkdeskInboxStates { ' + ' '.join(fields) + ' }')
+        data = result.get('data') or {}
+        for index, (row, _, _, field) in enumerate(batch):
+            repository = data.get(f'r{index}') or {}
+            state = (repository.get(field) or {}).get('state')
+            if state == ('MERGED' if field == 'pullRequest' else 'CLOSED'):
+                resolved.append(row)
+            elif state not in ('OPEN', 'CLOSED'):
+                unknown += 1
+    return resolved, unknown
+
+
 class Monitor:
     def __init__(self, db_conn, token_provider, mac_delivery=lambda: False, preview=None):
         self.preview = preview
@@ -446,17 +470,56 @@ class Monitor:
                 'desktop': opts['desktop_notifications'], 'interval': opts['notification_interval'],
                 'github_retry_at': retry_at}
 
+    def read_selection(self, con, payload):
+        items = payload.get('items')
+        if not isinstance(items, list) or len(items) > 200 or any(
+                not isinstance(i, dict) or not isinstance(i.get('thread_id'), str)
+                or not isinstance(i.get('revision'), str) for i in items):
+            raise ValueError('Expected up to 200 notification IDs and revisions.')
+        username = (self.settings(con).get('github_username') or con.execute(
+            'SELECT username FROM notification_monitor WHERE id=1').fetchone()[0]).lower()
+        if payload.get('username') != username:
+            raise ValueError('The notification account changed. Refresh the inbox.')
+        return username, {i['thread_id']: i['revision'] for i in items}
+
     def mark_read(self, payload):
         # The caller sends the versions it saw, so a racing new reply stays unread.
-        items = payload.get('items')
-        if not isinstance(items, list) or len(items) > 200 or any(not isinstance(i, dict) or not isinstance(i.get('thread_id'), str) or not isinstance(i.get('revision'), str) for i in items):
-            raise ValueError('Expected up to 200 notification IDs and revisions.')
         with self.db_conn() as con:
-            username = (self.settings(con).get('github_username') or con.execute('SELECT username FROM notification_monitor WHERE id=1').fetchone()[0]).lower()
-            if payload.get('username') != username:
-                raise ValueError('The notification account changed. Refresh the inbox.')
-            con.executemany('UPDATE notifications SET unread=0 WHERE username=? AND thread_id=? AND revision=?',
-                            [(username, i['thread_id'], i['revision']) for i in items])
+            con.execute('BEGIN IMMEDIATE')
+            username, selection = self.read_selection(con, payload)
+            return con.executemany(
+                'UPDATE notifications SET unread=0 WHERE username=? AND thread_id=? AND revision=? AND unread=1',
+                [(username, key, revision) for key, revision in selection.items()]).rowcount
+
+    def mark_resolved_read(self, payload, client):
+        # Use only stored destinations for the selected account, never URLs supplied by the browser.
+        with self.db_conn() as con:
+            username, selection = self.read_selection(con, payload)
+            if not selection:
+                return {'marked': 0, 'unverified': 0}
+            placeholders = ','.join('?' for _ in selection)
+            rows = con.execute(f"""SELECT thread_id,revision,kind,url FROM notifications
+                                   WHERE username=? AND unread=1 AND kind IN ('PullRequest','Issue')
+                                   AND thread_id IN ({placeholders})""", (username, *selection)).fetchall()
+        candidates = []
+        unknown = 0
+        for row in rows:
+            if selection.get(row['thread_id']) != row['revision']:
+                continue
+            match = WORK_LINK.fullmatch(row['url'])
+            is_pr = row['kind'] == 'PullRequest'
+            if not match or match[2] != ('pull' if is_pr else 'issues'):
+                unknown += 1
+                continue
+            candidates.append((dict(row), match[1], match[3], 'pullRequest' if is_pr else 'issue'))
+        if not candidates:
+            return {'marked': 0, 'unverified': unknown}
+        if not username or str(client.get('/user').get('login') or '').lower() != username:
+            raise ValueError('GitHub sign-in does not match this inbox. Check the account and try again.')
+        resolved, missing = verified_resolutions(client, candidates)
+        # Recheck account and revisions after the network calls, with no DB lock held during lookup.
+        marked = self.mark_read({'username': username, 'items': resolved})
+        return {'marked': marked, 'unverified': unknown + missing}
 
     def run(self):
         while not self.stop.is_set():

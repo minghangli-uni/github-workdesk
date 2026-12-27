@@ -1442,6 +1442,9 @@ class WorkdeskAPI:
                     con.execute('BEGIN IMMEDIATE')
                     result = pr_dependencies.update(con, contributions.account(con), p)
                 return self.send_json(result)
+            if uri.path == '/api/notifications/read-resolved':
+                client = GitHubClient(github_token(), timeout=10)
+                return self.send_json(NOTIFICATIONS.mark_resolved_read(p, client))
             if uri.path == '/api/notifications/read':
                 NOTIFICATIONS.mark_read(p)
                 return self.send_json({'ok': True})

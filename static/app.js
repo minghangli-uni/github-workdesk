@@ -410,6 +410,7 @@ function renderNotificationHealth() {
   return warning;
 }
 
+let markingResolved = false;
 const notificationInboxFields = ['read', 'reason', 'kind', 'repo'];
 const notificationKindLabels = {
   PullRequest: 'Pull request',
@@ -450,6 +451,7 @@ function visibleNotificationItems(items, filters = notificationInboxFilters()) {
 }
 
 function resetNotificationInboxFilters() {
+  $('notification-read-feedback').textContent = '';
   for (const field of notificationInboxFields) $('notification-filter-' + field).value = '';
 }
 
@@ -475,6 +477,49 @@ function notificationLinkLabel(item) {
   return item.commit_url ? 'Open commit on GitHub' : 'Open on GitHub';
 }
 
+function canCheckResolution(item) {
+  return item.unread && (item.kind === 'PullRequest' || item.kind === 'Issue');
+}
+
+function updateResolvedButton(visible) {
+  const button = $('notifications-read-resolved');
+  button.disabled = markingResolved || !visible.some(canCheckResolution);
+  button.setAttribute('aria-busy', String(markingResolved));
+  button.textContent = markingResolved ? 'Checking GitHub status…' : 'Mark merged PRs & closed issues as read';
+}
+
+async function markResolvedNotificationsRead() {
+  if (markingResolved || !notificationData) return;
+  const items = visibleNotificationItems(notificationData.items).filter(canCheckResolution);
+  if (!items.length) return;
+  const feedback = $('notification-read-feedback');
+  const username = notificationData.username;
+  markingResolved = true;
+  updateResolvedButton(items);
+  feedback.dataset.tone = 'info';
+  feedback.textContent = 'Checking displayed unread pull requests and issues on GitHub…';
+  try {
+    const result = await request('/api/notifications/read-resolved', {method:'POST', body:JSON.stringify({
+      username, items:items.map(({thread_id, revision}) => ({thread_id, revision})),
+    })});
+    await notificationRequest;
+    await refreshNotifications();
+    if (notificationData.username !== username) return;
+    const message = result.marked
+      ? `Marked ${result.marked} notification${result.marked === 1 ? '' : 's'} as read in Workdesk.`
+      : 'No matching notifications were marked as read.';
+    feedback.dataset.tone = result.unverified ? 'warning' : 'info';
+    feedback.textContent = message + (result.unverified
+      ? ` Could not verify ${result.unverified} on GitHub. Left those unread.` : '');
+  } catch (error) {
+    feedback.dataset.tone = 'error';
+    feedback.textContent = 'Could not mark merged PRs and closed issues as read. ' + error.message;
+  } finally {
+    markingResolved = false;
+    updateResolvedButton(visibleNotificationItems(notificationData?.items || []));
+  }
+}
+
 function renderNotificationInbox() {
   if (!notificationData) return;
   const {items} = notificationData;
@@ -489,6 +534,7 @@ function renderNotificationInbox() {
   const filters = notificationInboxFilters();
   const filtered = Object.values(filters).some(Boolean);
   const visible = visibleNotificationItems(items, filters);
+  updateResolvedButton(visible);
   $('notifications-read-all').disabled = !visible.some(item => item.unread);
   $('notification-filter-summary').classList.toggle('hidden', !filtered);
   const count = $('notification-filter-count');
@@ -526,6 +572,7 @@ function bindNotificationInbox() {
     renderNotificationInbox();
     $('notification-filter-read').focus();
   };
+  $('notifications-read-resolved').onclick = markResolvedNotificationsRead;
   $('notifications-read-all').onclick = () => {
     const unread = visibleNotificationItems(notificationData?.items || []).filter(item => item.unread);
     if (unread.length) markNotificationsRead(unread);

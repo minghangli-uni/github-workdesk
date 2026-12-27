@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from email.message import Message
 from pathlib import Path
@@ -119,6 +120,72 @@ class TestNotifications(unittest.TestCase):
     def setting(self, key, value):
         with app.db_conn() as con:
             con.execute('UPDATE settings SET value=? WHERE key=?', (json.dumps(value), key))
+
+    def test_resolved_read_confirms_only_displayed_merged_prs_and_closed_issues(self):
+        def subject(kind, number):
+            path = 'pulls' if kind == 'PullRequest' else 'issues'
+            return {'type': kind, 'url': f'https://api.github.com/repos/example/demo/{path}/{number}'}
+
+        rows = [thread(str(i), subject=subject(kind, i)) for i, kind in enumerate(
+            ['PullRequest', 'PullRequest', 'Issue', 'Issue', 'PullRequest', 'Issue'], 1)]
+        rows.extend([thread('hidden', subject=subject('Issue', 7)),
+                     thread('read', subject=subject('Issue', 8), unread=False),
+                     thread('other', subject=subject('Discussion', 9))])
+        self.monitor.poll(FakeClient(rows))
+        items = [item for item in self.monitor.snapshot()['items'] if item['thread_id'] != 'hidden']
+        for item in items:
+            item['url'] = 'https://github.com/other/repo/issues/99'
+        client = Mock()
+        client.get.return_value = {'login': 'Sample-User'}
+
+        def statuses(query):
+            self.assertTrue(query.startswith('query WorkdeskInboxStates'))
+            self.assertNotIn('other', query)
+            states = ['MERGED', 'CLOSED', 'CLOSED', 'OPEN', 'OPEN', None]
+            matches = re.findall(r'(r[0-9]+): repository.*?\{ (pullRequest|issue)\(number: ([0-9]+)\)', query)
+            self.assertEqual(sorted(int(number) for _, _, number in matches), list(range(1, 7)))
+            return {'data': {alias: {field: {'state': states[int(number) - 1]}} if number != '6' else None
+                             for alias, field, number in matches}, 'errors': [{'type': 'NOT_FOUND'}]}
+
+        client.graphql.side_effect = statuses
+        result = self.monitor.mark_resolved_read({'username': 'sample-user', 'items': items}, client)
+        self.assertEqual(result, {'marked': 2, 'unverified': 1})
+        client.graphql.assert_called_once()
+        self.assertEqual({row['thread_id'] for row in self.monitor.snapshot()['items'] if not row['unread']},
+                         {'1', '3', 'read'})
+
+    def test_resolved_read_does_not_mark_new_replies_or_another_account(self):
+        self.monitor.poll(FakeClient([thread()]))
+        payload = self.monitor.snapshot()
+        client = Mock()
+        client.get.return_value = {'login': 'another-user'}
+        with self.assertRaises(ValueError):
+            self.monitor.mark_resolved_read(payload, client)
+        client.graphql.assert_not_called()
+        client.get.return_value = {'login': 'sample-user'}
+
+        def new_reply(query):
+            self.advance()
+            self.monitor.poll(FakeClient([thread(updated='2026-11-10T00:02:00Z')]))
+            return {'data': {'r0': {'pullRequest': {'state': 'MERGED'}}}}
+
+        client.graphql.side_effect = new_reply
+        self.assertEqual(self.monitor.mark_resolved_read(payload, client)['marked'], 0)
+        self.assertEqual(self.monitor.mark_resolved_read(payload, client)['marked'], 0)
+        client.graphql.assert_called_once()
+        self.assertEqual(self.monitor.snapshot()['unread'], 1)
+
+    def test_resolved_read_does_not_commit_partial_batches_after_a_rate_limit(self):
+        self.monitor.poll(FakeClient([thread(str(i)) for i in range(41)]))
+        client = Mock()
+        client.get.return_value = {'login': 'sample-user'}
+        client.graphql.side_effect = [
+            {'data': {f'r{i}': {'pullRequest': {'state': 'MERGED'}} for i in range(40)}},
+            n.github_rate.RateLimited('2026-11-10T00:02:00Z'),
+        ]
+        with self.assertRaises(n.github_rate.RateLimited):
+            self.monitor.mark_resolved_read(self.monitor.snapshot(), client)
+        self.assertEqual(self.monitor.snapshot()['unread'], 41)
 
     def test_baseline_is_quiet_then_new_and_changed_threads_alert_once(self):
         client = FakeClient([thread()])
