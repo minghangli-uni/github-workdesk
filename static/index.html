@@ -169,7 +169,15 @@
           </div>
         </section>
         <section id="notifications-panel" class="panel hidden" aria-labelledby="inbox-title">
-          <div class="panel-title-row"><div><div class="eyebrow" id="notification-sources">GITHUB UPDATES</div><h2 id="inbox-title">Notification inbox</h2></div><div class="button-row"><button class="button button-outline hidden" id="check-github-notifications" type="button" aria-controls="notification-check-feedback">Check GitHub notifications</button><button class="button button-quiet" id="notifications-read-all" type="button" disabled>Mark displayed as read</button></div></div>
+          <div class="panel-title-row">
+            <div><div class="eyebrow" id="notification-sources">GITHUB UPDATES</div><h2 id="inbox-title">Notification inbox</h2></div>
+            <div class="button-row">
+              <button class="button button-outline hidden" id="check-github-notifications" type="button" aria-controls="notification-check-feedback">Check GitHub notifications</button>
+              <button class="button button-outline" id="notifications-read-resolved" type="button" aria-controls="notification-read-feedback" disabled>Mark merged PRs &amp; closed issues as read</button>
+              <button class="button button-quiet" id="notifications-read-all" type="button" disabled>Mark displayed as read</button>
+            </div>
+          </div>
+          <p class="notification-check-feedback" id="notification-read-feedback" role="status" aria-atomic="true"></p>
           <p class="notification-check-feedback" id="notification-check-feedback" role="status" aria-atomic="true"></p>
           <p class="settings-note" id="notification-status" role="status">Starting notification checks…</p>
           <p class="settings-note hidden" id="zulip-inbox-status" role="status"></p>

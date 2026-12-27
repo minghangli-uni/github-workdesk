@@ -184,6 +184,8 @@ test('inbox filters combine and bulk read uses only visible unread threads', () 
   const controls = Object.fromEntries(['read', 'reason', 'kind', 'repo']
     .map(field => ['notification-filter-' + field, {value: ''}]));
   controls['notifications-read-all'] = {};
+  controls['notifications-read-resolved'] = {};
+  controls['notification-read-feedback'] = {};
   controls['notification-filter-clear'] = {};
   const items = [
     {thread_id: 'target', unread: 1, reason: 'review_requested', kind: 'PullRequest', repo: 'example/one'},
@@ -214,4 +216,44 @@ test('inbox filters combine and bulk read uses only visible unread threads', () 
 
   sandbox.resetNotificationInboxFilters();
   assert.equal(sandbox.visibleNotificationItems(items).length, items.length);
+});
+
+test('resolved action checks only displayed unread GitHub issues and PRs and reports the verified count', async () => {
+  const button = {setAttribute() {}};
+  const feedback = {dataset:{}};
+  const controls = {
+    'notifications-read-resolved':button, 'notification-read-feedback':feedback,
+    'notification-filter-repo':{value:'example/demo'},
+  };
+  const items = ['Issue','PullRequest','Zulip','Discussion','Issue','PullRequest'].map((kind, i) =>
+    ({kind, unread:i !== 4, thread_id:String(i), revision:'rev', repo:i === 5 ? 'example/other' : 'example/demo'}));
+  const requests = [];
+  let refreshes = 0;
+  const sandbox = {
+    $: id => controls[id] || {value:''}, notificationData:{items, username:'viewer'},
+    notificationRequest:null, refreshNotifications:async () => {refreshes++;},
+    request:async (path, options) => {
+      requests.push([path, options.method, JSON.parse(options.body)]);
+      return {marked:1, unverified:1};
+    },
+  };
+  vm.runInNewContext(app.slice(app.indexOf('let markingResolved ='), app.indexOf('function renderNotifications()')), sandbox);
+  const pending = sandbox.markResolvedNotificationsRead();
+  assert.equal(button.disabled, true);
+  await sandbox.markResolvedNotificationsRead();
+  await pending;
+  assert.deepEqual(requests, [['/api/notifications/read-resolved', 'POST', {
+    username:'viewer', items:[{thread_id:'0',revision:'rev'},{thread_id:'1',revision:'rev'}],
+  }]]);
+  assert.equal(refreshes, 1);
+  assert.equal(feedback.dataset.tone, 'warning');
+  assert.match(feedback.textContent, /Marked 1 notification.*Could not verify 1/);
+  assert.equal(button.disabled, false);
+  sandbox.request = async () => { throw Error('Offline'); };
+  await sandbox.markResolvedNotificationsRead();
+  assert.equal(feedback.dataset.tone, 'error');
+  assert.match(feedback.textContent, /Offline/);
+  assert.equal(button.disabled, false);
+  sandbox.updateResolvedButton(items.slice(2, 5));
+  assert.equal(button.disabled, true);
 });
