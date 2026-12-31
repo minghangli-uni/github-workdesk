@@ -353,12 +353,12 @@
         </svg>
       </button>
       <header class="ai-header">
-        <div class="ai-heading"><h2 id="ai-title">Workdesk AI</h2><p id="ai-connection-label">Connect a model to start</p></div>
+        <div class="ai-heading" title="Drag to move DeskMate. Double-click to reset its position."><h2 id="ai-title">DeskMate</h2><p id="ai-connection-label">Connect a model to start</p></div>
         <button id="ai-history-toggle" type="button" class="ai-text-button" aria-expanded="false" aria-controls="ai-history-panel">History</button>
         <button id="ai-connections" type="button" class="ai-icon-button" aria-label="AI connections" title="AI connections">
           <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/><path stroke-width="4" stroke-linecap="round" d="M8 7h.01M16 12h.01M10 17h.01"/></svg>
         </button>
-        <button id="ai-close" type="button" class="ai-icon-button" aria-label="Collapse AI Assistant" title="Collapse"><span aria-hidden="true">−</span></button>
+        <button id="ai-close" type="button" class="ai-icon-button" aria-label="Collapse DeskMate" title="Collapse"><span aria-hidden="true">−</span></button>
       </header>
       <section id="ai-history-panel" class="ai-history" aria-label="Chat history" hidden>
         <header><h3>Chat history</h3><button type="button" id="ai-history-new" class="button button-outline">New chat</button></header>
@@ -422,7 +422,7 @@
               <label>Daily Work to<input id="ai-to-time" type="time"></label>
             </div>
             <p id="ai-context-note" class="ai-note"></p>
-            <p class="ai-note">Ask AI can answer directly or choose a lookup. Extra context attaches the records you select here.</p>
+            <p class="ai-note">DeskMate can answer directly or choose a lookup. Extra context attaches the records you select here.</p>
             <p class="ai-note">GitHub lookups send search terms to GitHub. Your AI provider receives public matches and your verified GitHub username for personal lookups.</p>
           </details>
           <div id="ai-search-scope" class="ai-zulip-option">
@@ -498,7 +498,7 @@
         <button id="ai-back" type="button" class="ai-text-button">← Back to chat</button>
       </div>
     </aside>
-    <button id="ai-launch" type="button" aria-controls="ai-panel" aria-expanded="false" class="ai-launch">Ask AI</button>
+    <button id="ai-launch" type="button" aria-controls="ai-panel" aria-expanded="false" class="ai-launch" title="Open DeskMate, your AI assistant">DeskMate</button>
   </div>
   <script src="/static/sync-status.js" defer></script>
   <script src="/static/work-items.js" defer></script>

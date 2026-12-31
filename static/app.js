@@ -114,7 +114,7 @@ async function refresh(silent=false) {
     if (localToolsReady) renderAIDock(state.data);
     $('workspace-loading').classList.add('hidden');
     try { updatePhoneChat(state.data.phone_access); }
-    catch (_) { banner('Ask AI could not load. <a href="">Reload the page</a> to try again.'); }
+    catch (_) { banner('DeskMate could not load. <a href="">Reload the page</a> to try again.'); }
     if (!silent && !state.data.sync.running) toast('Workspace refreshed');
   } catch (e) {
     $('workspace-loading').classList.add('hidden');

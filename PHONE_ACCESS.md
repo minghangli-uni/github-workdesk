@@ -38,13 +38,13 @@ non-commercial personal use. Check its terms for work use. Tailscale coordinates
 your private connection; it does not host the Workdesk database. This setup does
 not sign you up for a paid plan.
 
-## Optional Ask AI and history
+## Optional DeskMate and history
 
-1. On the Mac, connect a model in **Ask AI**. Open **Settings → Connect to your Mac**
+1. On the Mac, connect a model in **DeskMate**. Open **Settings → Connect to your Mac**
    and select **Enable phone chat**. This is off by default.
 2. Reload Workdesk on the phone. If it was already open from the Home Screen,
    close it in the app switcher and reopen the same icon.
-3. Tap **Ask AI** at the bottom right. Use **History** to read earlier chats and
+3. Tap **DeskMate** at the bottom right. Use **History** to read earlier chats and
    continue those using the current connection. **New chat** starts a conversation.
    The Mac stores the same history for both devices.
 
