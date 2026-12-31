@@ -732,9 +732,71 @@ html[data-theme] .tasks-panel .row-action:hover {background:var(--surface2)}
 html[data-theme] .work-table .small-badge {padding:2px 5px; border-radius:4px; font-weight:600}
 .tasks-panel .table-tools .button {padding:4px 10px; min-height:30px}
 
+.sidebar-heading, #sidebar-show, #sidebar-resize {display:none}
 @media(min-width:701px) {
-  .app-shell {grid-template-columns:203px minmax(0,1fr)}
-  .sidebar {padding:20px 13px 16px}
+  .app-shell {grid-template-columns:var(--sidebar-width, 203px) minmax(0,1fr)}
+  .sidebar {
+    container-type:inline-size;
+    height:100dvh;
+    padding:0 13px 16px;
+    overflow-y:auto;
+    overscroll-behavior-y:contain;
+    scroll-padding-top:66px;
+    scrollbar-width:thin;
+  }
+  .sidebar :is(nav,.nav-label) {user-select:none}
+  .sidebar > * {flex:none}
+  .sidebar-heading {
+    position:sticky;
+    top:0;
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    padding:16px 0 18px;
+    background:var(--rail-bg);
+  }
+  .sidebar .brand {padding:0; gap:7px}
+  @container (max-width:172px) {
+    .sidebar .brand-icon {display:none}
+    .sidebar .brand strong {font-size:17px}
+  }
+  .sidebar-toggle {
+    display:grid;
+    place-items:center;
+    width:32px;
+    height:32px;
+    background:transparent;
+    border:0;
+    border-radius:4px;
+    color:inherit;
+  }
+  .sidebar-toggle:hover {background:color-mix(in srgb,currentColor 12%,transparent)}
+  .sidebar-toggle:focus-visible {outline:2px solid currentColor}
+  .sidebar-collapsed .sidebar {display:none}
+  .sidebar-collapsed .main {grid-column:2}
+  .sidebar-collapsed .topbar {position:sticky; top:0; z-index:2; flex-wrap:wrap}
+  .sidebar-collapsed #sidebar-show {display:grid}
+  .sidebar-collapsed .mobile-brand {display:block; margin-right:auto}
+  .sidebar-collapsed .mobile-brand strong {font-size:18px; color:var(--text)}
+  #sidebar-resize {
+    display:grid;
+    place-items:center;
+    position:fixed;
+    inset:0 auto 0 max(0px, var(--sidebar-width, 203px) - 1px);
+    width:10px;
+    z-index:3;
+    cursor:col-resize;
+    touch-action:none;
+    user-select:none;
+  }
+  #sidebar-resize::after {
+    content:"";
+    width:4px;
+    height:36px;
+    border-radius:4px;
+    background:var(--rail-rule);
+  }
+  #sidebar-resize:is(:hover,:focus-visible,:active)::after {height:100%; background:var(--accent)}
   .tasks-panel .work-table .col-title {width:40%}
   .tasks-panel .work-table :is(th,td), .tasks-panel .work-table :is(th,td):first-child {padding:9px 10px}
   .tasks-panel .table-scroller .work-table {min-width:0}
