@@ -19,6 +19,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 import uuid
 
 from . import chat_lookup
+from . import daily_summary
 from . import review_queue
 from . import work_profile
 from . import work_report as ai_work_report
@@ -34,8 +35,12 @@ SCOPES = 'openid profile email offline_access resource.invoke chatgpt.tokens.use
 PLAN_SCOPE = {'resource.invoke', 'chatgpt.tokens.use.direct'}
 DYNAMIC_CLIENT = 'dynamic_agent_client'
 CALLBACK_PATH = '/auth/callback'
-LOCAL_ENDPOINT = 'http://127.0.0.1:11434/v1'
-DEFAULT_MODELS = {'chatgpt': '', 'openai': 'gpt-6.1-terra', 'claude': 'claude-sonnet-4-6', 'compatible': ''}
+OLLAMA_URL = 'http://127.0.0.1:11434'
+LOCAL_ENDPOINT = OLLAMA_URL + '/v1'
+DEFAULT_PROVIDER = 'nemotron'
+NEMOTRON_MODEL = 'nemotron-3-nano:4b'
+DEFAULT_MODELS = {DEFAULT_PROVIDER: NEMOTRON_MODEL, 'chatgpt': '', 'openai': 'gpt-6.1-terra',
+                  'claude': 'claude-sonnet-4-6', 'compatible': ''}
 INSTRUCTIONS = (
     'Use the requested output language and format, including on follow-ups, otherwise use the user’s language. '
     'Follow the latest correction even when it changes the focus of a previous answer. '
@@ -261,7 +266,7 @@ class Assistant:
                 if key == 'compatible':
                     providers[key]['endpoint'] = saved.get('endpoint', LOCAL_ENDPOINT)
             return {
-                'provider': self.read(con, 'provider', 'chatgpt'), 'providers': providers,
+                'provider': self.read(con, 'provider', DEFAULT_PROVIDER), 'providers': providers,
                 'chatgpt': {'signed_in': bool(session), 'eligible': eligible, 'email': session.get('email', ''),
                             'available': importlib.util.find_spec('jwt') is not None,
                             'pending': bool(self.attempt and self.attempt['expires'] > time.monotonic()),
@@ -274,6 +279,11 @@ class Assistant:
         key = payload.get('key', '')
         if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
             raise AIError('Choose a supported model provider.')
+        if provider == 'nemotron':
+            # The built-in local model has no configurable endpoint or credentials.
+            with self.db(write=True) as con:
+                self.write(con, 'provider', provider)
+            return self.settings()
         if not isinstance(model, str) or len(model) > 160 or any(ord(char) < 32 for char in model):
             raise AIError('Enter a valid model ID.')
         if not isinstance(key, str) or len(key) > 2000 or any(ord(char) < 33 or ord(char) > 126 for char in key.strip()):
@@ -637,7 +647,7 @@ class Assistant:
         messages = chat_messages(payload)
         previous = None
         with self.db() as con:
-            if active_only and provider != self.read(con, 'provider', 'chatgpt'):
+            if active_only and provider != self.read(con, 'provider', DEFAULT_PROVIDER):
                 raise AIError('The active model changed. Reopen DeskMate on this device.', 409)
             saved = self.read(con, provider, {})
             if payload.get('chat_id') is not None:
@@ -646,6 +656,12 @@ class Assistant:
                     previous = messages[-3]['content']
         if payload.get('connection') != saved.get('connection', ''):
             raise AIError('The connection changed. Reopen AI Assistant and start a new chat.', 409)
+        context_only = payload.get('context_only') is True
+        if context_only:
+            if not payload.get('context', '').strip():
+                raise AIError('Choose a Workdesk source before requesting a snapshot summary.')
+            # This turn only reads the explicitly selected snapshot. No tool or save actions.
+            lookup = work_report = zulip_lookup = profile_lookup = add_work = None
         allow_work = (add_work is not None and 'chat_id' in payload and not active_only
                       and payload.get('search_zulip') is not True)
         model = saved.get('model', DEFAULT_MODELS[provider])
@@ -665,7 +681,16 @@ class Assistant:
                 return answer
 
             chat_instructions = INSTRUCTIONS
-            if today:
+            if context_only:
+                chat_instructions += (
+                    ' Answer from the latest attached Workdesk snapshot. Its dates, sections, totals and statuses '
+                    'take precedence over previous messages. Use only supplied links, copied exactly. '
+                    'Distinguish submitted reviews from pending requests, and activity entries from unique items. '
+                    'Use the stated totals instead of recounting examples. For a summary, lead with totals and '
+                    'key outcomes, with at most three linked examples per group unless the user asks for more. '
+                    'An empty section applies only to that section. '
+                    'Describe limited coverage when data is filtered or truncated. Never invent missing activity.')
+            elif today:
                 chat_instructions += (f' Today in the workspace is {today.isoformat()}. Interpret recent as the '
                                       'last 14 calendar days including today unless the user gives another range.')
             if payload.get('refined') is True:
@@ -725,7 +750,14 @@ class Assistant:
                                           if (found := user_link(prompt['content']))), None)
                     if previous_link:
                         instructions += zulip_search.FOLLOW_UP_INSTRUCTIONS
-            if link:
+            if context_only and payload.get('daily_summary') is True:
+                try:
+                    summary = daily_summary.read(payload['context'])
+                except ValueError:
+                    raise AIError('Reload Daily Work and choose the summary again.') from None
+                answer = daily_summary.render(summary, generate, self.private_hidden())
+                plan = None
+            elif link:
                 plan = {'lookup': 'zulip'}
             else:
                 answer = generate(messages, instructions)
@@ -801,6 +833,18 @@ class Assistant:
         return result
 
     def complete(self, provider, model, key, saved, messages, *, instructions=INSTRUCTIONS, interrupted=None):
+        if provider == 'nemotron':
+            try:
+                # Allow room for lookup instructions, chat history and a workspace snapshot.
+                data = json_response(OLLAMA_URL + '/api/chat', local=True, timeout=180, body={
+                    'model': NEMOTRON_MODEL, 'stream': False, 'think': False,
+                    'messages': [{'role': 'system', 'content': instructions}, *messages],
+                    'options': {'num_ctx': 32768, 'num_predict': 128 if instructions == daily_summary.GUIDE else 4096,
+                                'temperature': 0.2}})
+            except AIError as error:
+                raise AIError('Could not run Nemotron 3 Nano 4B. Start Ollama on the Workdesk computer '
+                              'and run ollama pull nemotron-3-nano:4b, then try again.', error.status) from None
+            return data.get('message', {}).get('content', '')
         if provider in ('chatgpt', 'openai'):
             body = {'model': model, 'input': messages, 'instructions': instructions, 'store': False}
             if provider == 'chatgpt':

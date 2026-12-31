@@ -87,6 +87,71 @@ class TestAssistant(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         self.assistant = ai.Assistant(lambda: Path(self.folder.name), 'GitHub Workdesk')
 
+    def test_daily_summary_uses_verified_counts_and_unique_links_in_saved_reply(self):
+        url = 'https://github.com/sample/project/pull/10'
+        item = {'title':'Build previews', 'link':url}
+        groups = {name:{'count':0, 'examples':[]} for name in
+                  ('completed', 'doing', 'todo', 'reviewed', 'waiting', 'unassigned', 'requested')}
+        groups['completed'] = {'count':20, 'examples':[item, item, item]}
+        groups['reviewed'] = {'count':1, 'examples':[dict(item, link=url+'#pullrequestreview-31')]}
+        summary = {'period':'Dec 2026','hours':'09:00–17:00','zone':'UTC','groups':groups}
+        payload = {'provider':'nemotron','connection':'','context_only':True,'daily_summary':True,
+                   'chat_id':None,'messages':[{'role':'user','content':'Summarize'}], 'context':json.dumps(summary)}
+        with patch.object(self.assistant, 'complete', return_value='Work focused on previews. ' * 25):
+            result = self.assistant.chat(payload)
+        reply = result['reply']
+        self.assertEqual(reply.count(url), 1)
+        self.assertEqual(reply.count('Work focused on previews.'), 1)
+        self.assertIn('Completed (20)', reply)
+        self.assertIn('Reviewed (1)', reply)
+        self.assertEqual(self.assistant.history(result['chat_id'])['messages'][-1]['content'], reply)
+        item['link'] = 'https://example.org/untrusted'
+        with self.assertRaises(ai.AIError):
+            self.assistant.chat({**payload, 'context':json.dumps(summary)})
+
+    def test_selected_records_are_not_replaced_by_lookups_or_actions(self):
+        payload = {'provider':'nemotron','connection':'','context_only':True, 'chat_id':None,
+                   'messages':[{'role':'user','content':'Summarize the selection'}],
+                   'context':'Daily Work · Completed work = 3'}
+        action = Mock(side_effect=AssertionError('No external lookups or changes'))
+        with patch.object(self.assistant, 'complete', return_value='Three entries') as model:
+            result = self.assistant.chat(payload, lookup=action, work_report=action, zulip_lookup=action,
+                                         profile_lookup=action, add_work=action)
+            self.assertEqual(result['lookups'], [])
+            self.assertIn(payload['context'], model.call_args.args[4][-1]['content'])
+            self.assertNotIn('lookup', model.call_args.kwargs['instructions'])
+            with self.assertRaises(ai.AIError):
+                self.assistant.chat({**payload, 'context':''})
+            model.assert_called_once()
+        action.assert_not_called()
+
+    def test_nemotron_default_is_local_and_does_not_replace_saved_connections(self):
+        settings = self.assistant.settings()
+        self.assertEqual(settings['provider'], 'nemotron')
+        self.assertEqual(settings['providers']['nemotron']['model'], 'nemotron-3-nano:4b')
+        turn = {'provider':'nemotron', 'chat_id':None, 'connection':'',
+                'messages':[{'role':'user', 'content':'Hello'}]}
+        result = {'message':{'content':'Hi', 'thinking':'hidden'}}
+        with patch.object(ai, 'json_response', return_value=result) as post:
+            reply = self.assistant.chat(turn, active_only=True)
+            self.assertEqual(reply['reply'], 'Hi')
+            self.assertEqual(self.assistant.history(reply['chat_id'])['provider'], 'nemotron')
+            self.assertEqual(post.call_args.args[0], 'http://127.0.0.1:11434/api/chat')
+            self.assertTrue(post.call_args.kwargs['local'])
+            self.assertNotIn('token', post.call_args.kwargs)
+            self.assertEqual(post.call_args.kwargs['body']['model'], 'nemotron-3-nano:4b')
+        saved = self.assistant.configure({'provider':'compatible', 'model':'example',
+                                          'endpoint':ai.LOCAL_ENDPOINT, 'key':'example'})
+        reopened = ai.Assistant(lambda: Path(self.folder.name), 'GitHub Workdesk')
+        self.assertEqual(reopened.settings()['provider'], 'compatible')
+        selected = reopened.configure({'provider':'nemotron'})
+        self.assertEqual(selected['providers']['compatible'], saved['providers']['compatible'])
+        self.assertEqual(selected['provider'], 'nemotron')
+        with patch.object(ai, 'json_response', side_effect=ai.AIError('offline')) as post:
+            with self.assertRaisesRegex(ai.AIError, 'ollama pull nemotron-3-nano:4b'):
+                reopened.chat(turn)
+            post.assert_called_once()
+
     def test_work_follow_up_requires_user_text_from_the_same_chat(self):
         settings = self.assistant.configure({'provider':'compatible', 'model':'test', 'endpoint':ai.LOCAL_ENDPOINT})
         title = 'Review the résumé'

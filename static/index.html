@@ -237,6 +237,30 @@
         </section>
         <section id="history-panel" class="panel hidden"><div class="panel-title-row"><div><div class="eyebrow">AUDIT TRAIL</div><h2>Activity history</h2></div><span class="muted-small">New work, changes, and completions are timestamped</span></div><div id="events-list"></div></section>
         <section id="settings-panel" class="settings-layout hidden">
+          <section class="panel settings-card hidden" id="ai-preferences" aria-label="DeskMate settings">
+            <div>
+              <h2>DeskMate connections</h2>
+              <p id="ai-current-provider" role="status">Choose a connection to configure its model.</p>
+              <div id="ai-provider-list">
+                <button type="button" data-provider="nemotron">Nemotron 3 Nano 4B <span>Local · default</span></button>
+                <button type="button" data-provider="chatgpt">ChatGPT <span>Plan sign-in</span></button>
+                <button type="button" data-provider="openai">OpenAI <span>API key</span></button>
+                <button type="button" data-provider="claude">Claude <span>API key</span></button>
+                <button type="button" data-provider="compatible">Ollama / compatible <span>Model endpoint</span></button>
+              </div>
+            </div>
+            <div>
+              <h2>Local model</h2>
+              <p>NVIDIA Nemotron 3 Nano 4B runs on this computer with <a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">Ollama</a>. No API key is needed.</p>
+              <p>Start Ollama and download the model once in a terminal.</p>
+              <code>ollama pull nemotron-3-nano:4b</code>
+              <details><summary>Cloud plans</summary>
+              <p><a href="https://chatgpt.com/pricing/" target="_blank" rel="noopener noreferrer">ChatGPT plans</a> · Free, Go, Plus, Pro, Business, Enterprise and Edu. Model access depends on your account.</p>
+              <p><a href="https://claude.com/pricing" target="_blank" rel="noopener noreferrer">Claude plans</a> · Free, Pro, Max, Ultra, Team, Enterprise and Education</p>
+              <p>Claude chat requires a separately billed API key.</p>
+              </details>
+            </div>
+          </section>
           <div class="panel settings-card hidden" id="zulip-settings">
             <h2>Zulip</h2>
             <p>Connect a personal account to read Zulip and get alerts on this computer. Workdesk keeps your API key here.</p>
@@ -362,6 +386,7 @@
       </header>
       <section id="ai-history-panel" class="ai-history" aria-label="Chat history" hidden>
         <header><h3>Chat history</h3><button type="button" id="ai-history-new" class="button button-outline">New chat</button></header>
+        <p class="ai-note" id="ai-history-privacy" hidden>Only chats saved entirely in public-only mode are shown. To see earlier chats, turn off “Hide private repositories” in Settings &amp; backup → Sync preferences. This also shows private repositories.</p>
         <p class="ai-note" id="ai-history-status" role="status"></p>
         <div id="ai-history-list"></div>
       </section>
@@ -413,7 +438,7 @@
               <label><input type="checkbox" value="notifications"> Notifications</label>
               <label><input type="checkbox" value="completed"> Completed work</label>
             </div>
-            <div class="ai-range">
+            <div class="ai-range" id="ai-dates" hidden>
               <label>Start date<input id="ai-start-date" type="date"></label>
               <label>End date<input id="ai-end-date" type="date"></label>
             </div>
@@ -422,7 +447,7 @@
               <label>Daily Work to<input id="ai-to-time" type="time"></label>
             </div>
             <p id="ai-context-note" class="ai-note"></p>
-            <p class="ai-note">DeskMate can answer directly or choose a lookup. Extra context attaches the records you select here.</p>
+            <label id="ai-auto-option" class="ai-note" hidden><input type="checkbox" id="ai-auto-lookup"> Allow additional lookups and Daily Work actions</label>
             <p class="ai-note">GitHub lookups send search terms to GitHub. Your AI provider receives public matches and your verified GitHub username for personal lookups.</p>
           </details>
           <div id="ai-search-scope" class="ai-zulip-option">
@@ -474,11 +499,13 @@
       <div id="ai-setup" class="ai-setup" hidden>
         <form id="ai-settings-form">
           <label>Connection<select id="ai-provider">
+            <option value="nemotron">NVIDIA Nemotron 3 Nano 4B · Local</option>
             <option value="chatgpt">ChatGPT account · OAuth</option>
             <option value="openai">OpenAI · API key</option>
             <option value="claude">Claude · API key</option>
             <option value="compatible">Ollama / OpenAI-compatible API</option>
           </select></label>
+          <p class="ai-note" id="ai-nemotron-note" hidden>Runs locally with Ollama. Start Ollama and run <code>ollama pull nemotron-3-nano:4b</code> once on this computer.</p>
           <div id="ai-oauth-controls">
             <p class="ai-note" id="ai-oauth-label"></p>
             <button id="ai-oauth-start" class="ai-oauth-button" type="button">Continue with ChatGPT</button>
@@ -498,7 +525,7 @@
         <button id="ai-back" type="button" class="ai-text-button">← Back to chat</button>
       </div>
     </aside>
-    <button id="ai-launch" type="button" aria-controls="ai-panel" aria-expanded="false" class="ai-launch" title="Open DeskMate, your AI assistant">DeskMate</button>
+    <button id="ai-launch" type="button" aria-controls="ai-panel" aria-expanded="false" class="ai-launch" title="Click to open DeskMate. Drag to move this button.">DeskMate</button>
   </div>
   <script src="/static/sync-status.js" defer></script>
   <script src="/static/work-items.js" defer></script>

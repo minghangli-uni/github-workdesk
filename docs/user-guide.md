@@ -31,9 +31,19 @@ For iPhone and Android, follow the [private access guide](../PHONE_ACCESS.md). K
 
 For iPhone or Android, enable [phone chat and shared history](../PHONE_ACCESS.md#optional-deskmate-and-history) on the Mac after connecting a model.
 
-Open **DeskMate** in the bottom-right corner of local Workdesk. Connect with your ChatGPT plan, an OpenAI or Claude API key, or an Ollama or OpenAI-compatible server. For Ollama, use `http://127.0.0.1:11434/v1` and enter the name of a model installed on that server. For another compatible provider, enter its API base URL and model ID.
+New installations default to [NVIDIA Nemotron 3 Nano 4B](https://ollama.com/library/nemotron-3-nano:4b). Install and start [Ollama](https://ollama.com/download) on the Workdesk computer, then download the model once in a terminal.
 
-Drag the DeskMate title bar to move the window. Drag its top-left corner to resize it. Your browser remembers both settings. Double-click the title bar to return to the bottom right.
+```sh
+ollama pull nemotron-3-nano:4b
+```
+
+Open **DeskMate** to chat. This preset uses the local Ollama service at `127.0.0.1:11434` without an API key. If the model is unavailable, DeskMate reports the error. It never switches providers automatically. Optional lookups can still contact external services.
+
+Drag the closed DeskMate button to move it, or click it to open the chat. Drag the title bar to move the window and its top-left corner to resize it. Your browser remembers the button and window positions separately. Double-click the title bar to return to the bottom right.
+
+Existing installations keep the selected connection. To switch, open **Settings & backup → DeskMate connections**, select **Nemotron 3 Nano 4B**, then choose **Use connection**. Other options include ChatGPT sign-in, OpenAI or Claude API keys and OpenAI-compatible servers. For another Ollama model, use `http://127.0.0.1:11434/v1` and enter its installed model name.
+
+### ChatGPT sign-in
 
 ChatGPT sign-in uses an optional Python dependency. Stop Workdesk with Ctrl+C and run the commands for your system from the folder containing `app.py`.
 
@@ -62,6 +72,8 @@ The combined question has a limit of 18,000 characters. **Extract work items** i
 With **Message** empty, press **↑** to recall your latest question across all saved chats, even in **New chat**. Keep pressing **↑** for older questions or use **↓** for newer ones. Moving past the newest clears the box. Pressing **↓** in an empty box starts with the oldest. Edit the text and choose **Send** when ready. Recalling a prompt does not load the old conversation or contact the model. Deleting a chat removes its prompts from recall. Older chats without individual turn times are grouped by their last update.
 
 Type any question in **Message**, or pick an example to fill in an editable draft. **More examples** includes review requests, assigned issues and stand-up updates. Examples preselect relevant Workdesk sources. Check or change the sources and dates under **Extra context** before choosing **Send**. Attachments contain selected titles, statuses, timestamps, and links. Open pull requests and issues reflect current state. When an attachment reaches its size limit, Workdesk includes record counts and as many recent rows as fit.
+
+**Summarize my Daily Work** counts distinct work items and review targets within each group. Multiple updates to a PR appear once, with the latest status. DeskMate shows a few linked examples from different repositories and keeps every activity entry under **Source records** for the current session. Editing the example prompt switches to a free-form answer.
 
 DeskMate can look up your GitHub activity for annual reports, project recaps and follow-up questions. Ask for a few outcomes or name the integrations you want to highlight. Workdesk checks saved contributions and searches public GitHub discussions involving your verified account. It sends short topic queries to GitHub and shares public titles, links, descriptions and dated excerpts with your model. A discussion can provide context even when someone else opened it. Use **Extra context** to share other saved records, such as private work or manual Daily Work entries.
 
@@ -112,6 +124,8 @@ If you prefer to skip this permission or Workdesk cannot confirm the destination
 Use **Settings & backup → Zulip** to pause or resume Zulip alerts. Checks follow the notification interval and run independently of GitHub sign-in. On Mac the background watcher also checks Zulip. The local inbox keeps the latest 200 Zulip alerts. **Disconnect** removes the saved key, alert list and pending Zulip cards from this workspace.
 
 **Render Markdown** in the Zulip message list is on by default. Clear it to see the original message text.
+
+With **Extra context** selected, DeskMate defaults to **Selected records only**. Open **Source records** above the answer for the dates, counts and links. The list stays in the current tab. Large attachments may include only some examples for the model, while the list retains all matching rows. To use other tools, enable **Allow additional lookups and Daily Work actions** or explicitly allow Zulip search.
 
 **Auto lookup** shows the sources available to DeskMate. It can answer directly, look up public GitHub issues and pull requests, or check Workdesk activity. Workdesk has no general web search. **Allow Zulip search** adds a choice on desktop. Most questions use at most one lookup. Review queues and work profiles can combine GitHub and Zulip. Direct Daily Work saving pauses while this option is on.
 

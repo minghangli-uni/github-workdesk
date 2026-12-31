@@ -25,10 +25,17 @@ body:has(.toast-stack:not(:empty)) #ai-panel {
 #ai-dock { position:fixed; right:var(--floating-right); bottom:var(--floating-bottom); z-index:9 }
 #ai-dock [hidden], #ai-dock[hidden], #ai-dock:has(.ai-panel:not([hidden])) .ai-launch { display:none }
 .ai-launch {
+  position:fixed; right:var(--floating-right);
+  bottom:clamp(var(--floating-bottom),var(--ai-bottom,0px),100dvh - var(--ai-launch-height) - var(--toast-top));
+  /* Use the button's own width to keep the full label on screen after zooming. */
+  translate:clamp(calc(100% + var(--floating-right) + max(12px,env(safe-area-inset-left)) - 100vw),
+                  calc(var(--floating-right) - var(--ai-right,0px)),0px);
+  touch-action:none; user-select:none;
   display:flex; align-items:center; gap:9px; height:var(--ai-launch-height); padding:0 17px; margin-left:auto;
   border:1px solid transparent; border-radius:7px; background:var(--accent); color:var(--accent-ink,#fff);
   box-shadow:0 4px 12px #0002; font:inherit; font-weight:700; cursor:pointer;
 }
+.ai-launch:active { cursor:grabbing }
 .ai-launch:hover, .ai-oauth-button:hover { filter:brightness(.92) }
 .ai-panel {
   --ai-max-width:calc(100vw - max(48px, env(safe-area-inset-right) + 24px));
@@ -221,3 +228,24 @@ body:has(.toast-stack:not(:empty)) #ai-panel {
     --ai-default-width:var(--ai-max-width); --ai-default-height:680px; border-radius:15px;
   }
 }
+
+#ai-preferences { grid-column:1/-1; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr)); gap:24px }
+#ai-preferences > div { min-width:0 }
+#ai-preferences [hidden] { display:none }
+#ai-preferences p { margin:9px 0; line-height:1.5 }
+#ai-provider-list { display:grid; gap:6px }
+#ai-provider-list button {
+  display:flex; align-items:center; justify-content:space-between; gap:10px; padding:11px 12px;
+  text-align:left; border-radius:7px; background:var(--surface2); color:var(--text); border:1px solid var(--border);
+}
+#ai-provider-list button:hover { border-color:var(--accent) }
+#ai-provider-list span { font-size:12px; color:var(--sub); text-align:right }
+#ai-preferences summary { cursor:pointer }
+#ai-preferences code { display:block; margin-bottom:12px; padding:8px; overflow-wrap:anywhere; font-size:12px }
+
+.ai-snapshot { margin:6px 0 10px; padding:7px 10px; border:1px solid var(--border); border-radius:7px;
+  font-size:12px; line-height:1.55; overflow-wrap:anywhere }
+.ai-snapshot summary { font-weight:600; cursor:pointer }
+.ai-snapshot details { margin:6px 0 }
+.ai-snapshot ul { margin:4px 0; padding-left:18px }
+.ai-snapshot li { margin:5px 0 }

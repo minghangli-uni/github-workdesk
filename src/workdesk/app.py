@@ -650,6 +650,9 @@ def sync_github(client=None):
             raise ValueError('Invalid GitHub username')
         if actual_user.lower() != username.lower():
             raise RuntimeError(f'Authenticated as {actual_user!r}, but Workdesk is configured for {username!r}. Change settings or gh account.')
+        # Verify known repositories before bulk searches can exhaust the GitHub quota.
+        if opts.get(visibility.KEY):
+            visibility.refresh(db_conn, lambda: client)
         open_author_query = f'is:pr author:{username} is:open'
         searches = [
             ('author', open_author_query),
@@ -729,8 +732,8 @@ def sync_github(client=None):
                 warnings.extend(contribution_report['warnings'])
             except github_rate.RateLimited as exc:
                 retry_at = exc.retry_at
-        if opts.get(visibility.KEY):
-            visibility.refresh(db_conn, lambda: client if not retry_at else None)
+        if opts.get(visibility.KEY) and not retry_at:
+            visibility.refresh(db_conn, lambda: client, missing_only=True)
         if retry_at:
             errors.append(github_rate.MESSAGE)
         with db_conn() as con:
@@ -1838,12 +1841,13 @@ def phone_chat(path, query, payload):
         provider = settings['provider']
         active = settings['providers'][provider]
         ready = (settings['chatgpt']['eligible'] if provider == 'chatgpt'
-                 else provider == 'compatible' or active['has_key'])
+                 else provider in ('nemotron', 'compatible') or active['has_key'])
         return {'provider': provider, 'model': active['model'], 'connection': active['connection'],
                 'ready': bool(active['model'] and ready)}
     if path == '/api/ai/chat/interrupt':
         return AI.interrupt(payload, active_only=True)
-    fields = {visibility.KEY, 'provider', 'connection', 'chat_id', 'revision', 'messages', 'context', 'turn_id', 'refined'}
+    fields = {visibility.KEY, 'provider', 'connection', 'chat_id', 'revision', 'messages', 'context',
+              'context_only', 'daily_summary', 'turn_id', 'refined'}
     if path != '/api/ai/chat' or not isinstance(payload, dict) or 'chat_id' not in payload or payload.keys() - fields:
         raise ai_assistant.AIError('Only text chat is available on this device.', 400)
     with closing(db_conn()) as con:

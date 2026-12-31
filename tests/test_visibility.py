@@ -82,6 +82,30 @@ class TestRepositoryVisibility(unittest.TestCase):
         self.assertEqual(len(app.daily_work_snapshot('2026-11-10', '2026-11-10')['entries']), 4)
         self.assertEqual(app.dashboard({})['settings']['contribution_repos'], ['demo/private'])
 
+    def test_search_cooldown_does_not_clear_verified_public_work(self):
+        self.toggle(True)
+        self.client.get.return_value = {'login': 'viewer'}
+        self.client.search.side_effect = app.github_rate.RateLimited('later')
+        self.client.graphql.reset_mock()
+        result = app.sync_github(self.client)
+        self.assertEqual(result['retry_at'], 'later')
+        self.client.graphql.assert_called_once()
+        self.client.search.assert_called_once()
+        self.assertEqual(app.dashboard({})['repositories'], ['demo/public'])
+        report = app.daily_work_snapshot('2026-11-10', '2026-11-10')
+        self.assertEqual([row['id'] for row in report['entries']], ['demo/public'])
+
+    def test_new_repository_verification_does_not_replace_earlier_checks(self):
+        self.toggle(True)
+        with app.db_conn() as con:
+            con.execute("DELETE FROM repository_visibility WHERE repo='demo/private'")
+        self.client.graphql.reset_mock()
+        visibility.refresh(app.db_conn, lambda: self.client, missing_only=True)
+        query = self.client.graphql.call_args.args[0]
+        self.assertIn('name: "private"', query)
+        self.assertNotIn('name: "public"', query)
+        self.assertEqual(app.dashboard({})['repositories'], ['demo/public'])
+
     def test_visibility_changes_and_failed_verification(self):
         self.toggle(True)
         with app.db_conn() as con:

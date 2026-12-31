@@ -260,3 +260,45 @@ test('the offline picker finds capitals and regional cities with their distinct 
   const report = daily.dailyWorkReport(data, null, null, new Date(instant));
   assert.match(daily.dailyWorkMarkdown(report, report.sections), /Australia \/ Canberra/);
 });
+
+test('DeskMate keeps a large Daily Work section, distinguishes reviews and respects hours', async () => {
+  const timestamp = '2025-12-12T09:30:00Z';
+  const items = Array.from({length:120}, (_, i) => task(i+1, {title:'Example '.repeat(12),
+    created_at:timestamp, closed_at:timestamp, github_state:'merged'}));
+  const data = {settings:{workspace_timezone:'UTC',last_synced_user:'fixture',hide_private_repositories:true},
+    tasks:items, repositories:['example/demo'], runs:[], contributions:{username:'fixture',items:[
+      {...task(121), evidence:[{type:'review',date:timestamp,url:task(121).url+'#pullrequestreview-1'}]},
+    ]}};
+  const ctx = vm.createContext({URL, URLSearchParams, request:async () => ({username:'fixture',entries:[
+    {id:'day', title:'Morning',timestamp,status:'doing'},
+    {id:'night',title:'Evening',timestamp:'2025-12-12T22:00:00Z',status:'doing'},
+  ]})});
+  for (const file of ['time-zone-cities.js','time-zone.js','daily-work.js','ai-context.js']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../static', file), 'utf8'), ctx);
+  }
+  const range = {start:'2025-12-01',end:'2025-12-31',from:'07:00',to:'19:00'};
+  const context = await ctx.buildAIContext(data, ['daily'], range);
+  assert.match(context, /Completed work = 120/);
+  assert.match(context, /Reviews submitted = 1/);
+  assert.match(context, /In progress = 1/);
+  assert.match(context, /pullrequestreview-1/);
+  assert.doesNotMatch(context, /Evening|Showing \d+ records/);
+  assert.ok(context.length < 40000);
+  await assert.rejects(ctx.buildAIContext({...data,tasks:[],repositories:[]}, ['prs'], range), /No public work/);
+});
+
+test('Daily Work summary counts a PR once across days but preserves separate review activity', () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/ai-context.js'),'utf8'), ctx);
+  const item = {id:'work:demo', key:'demo', link:task(1).url, title:'Initial work', status:'doing'};
+  const entries = [item, {...item, title:'Final work', status:'done'}, {...item,id:'reviewed:demo',status:'done'}];
+  const report = {start:'2026-12-01',end:'2026-12-31',from:'07:00',to:'19:00',zoneLabel:'UTC',
+    sections:[{items:entries},{items:[]},{items:[{...item,id:'to-review:demo'}]}]};
+  const {groups} = ctx.aiDailySummary(report);
+  assert.equal(groups.completed.count, 1);
+  assert.equal(groups.completed.examples[0].title, 'Final work');
+  assert.equal(groups.doing.count, 0);
+  assert.equal(groups.reviewed.count, 1);
+  assert.equal(groups.requested.count, 1);
+  assert.equal(entries.length, 3);
+});

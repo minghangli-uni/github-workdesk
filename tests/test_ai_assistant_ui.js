@@ -92,6 +92,22 @@ test('cancelling an example leaves edited text, dictation and selected sources i
   assert.deepEqual(Array.from(vm.runInContext('aiSources()', context)), ['issues']);
 });
 
+test('History explains the public-only filter even when no chats are visible', async () => {
+  const {context, get} = chatHarness(async () => ({chats:[]}));
+  context.state.data.settings = {hide_private_repositories:true};
+  get('ai-history-toggle').setAttribute = () => {};
+  context.cancelAIVoice = () => {};
+  context.aiStatus = (id, text) => {get(id).textContent = text;};
+  await context.toggleAIHistory();
+  assert.equal(get('ai-history-privacy').hidden, false);
+  assert.equal(get('ai-history-status').textContent, '');
+  await context.toggleAIHistory();
+  context.state.data.settings.hide_private_repositories = false;
+  await context.toggleAIHistory();
+  assert.equal(get('ai-history-privacy').hidden, true);
+  assert.match(get('ai-history-status').textContent, /saved chats/);
+});
+
 test('phone chat shows the Mac model without connection controls or history deletion', async () => {
   const paths = [];
   const {context,get} = chatHarness(async path => {
