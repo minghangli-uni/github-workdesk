@@ -807,8 +807,108 @@ function bind(){bindViewFilters();bindPhoneAccess();bindLocalData();bindMobile()
   bindAppearance();$('settings-form').onsubmit=saveSettings;$('reminder-install').onclick=()=>reminder('install');$('reminder-remove').onclick=()=>reminder('remove');
 }
 
+function bindSidebar() {
+  const shell = document.querySelector('.app-shell');
+  const sidebar = $('sidebar');
+  const handle = $('sidebar-resize');
+  const key = 'workdesk.sidebar';
+  const minimum = 160;
+  let width = 203, collapsed = false;
+  try {
+    const saved = JSON.parse(localStorage.getItem(key));
+    if (Number.isFinite(saved?.width)) width = saved.width;
+    collapsed = saved?.collapsed === true;
+  } catch (_) { /* Keep the defaults when storage is unavailable. */ }
+
+  const maximum = () => Math.min(420, Math.floor(window.innerWidth / 3));
+  const visibleWidth = () => collapsed ? 0 : Math.max(minimum, Math.min(width, maximum()));
+  function renderSidebar() {
+    const size = visibleWidth();
+    shell.classList.toggle('sidebar-collapsed', collapsed);
+    shell.style.setProperty('--sidebar-width', size + 'px');
+    handle.setAttribute('aria-valuemax', maximum());
+    handle.setAttribute('aria-valuenow', size);
+  }
+  function save() {
+    try { localStorage.setItem(key, JSON.stringify({width, collapsed})); } catch (_) {}
+  }
+  function toggle() {
+    collapsed = !collapsed;
+    renderSidebar();
+    $(collapsed ? 'sidebar-show' : 'sidebar-hide').focus({preventScroll:true});
+    save();
+  }
+  $('sidebar-hide').onclick = $('sidebar-show').onclick = toggle;
+
+  // Keep ordinary clicks on the menu buttons until a vertical drag starts.
+  let pan = null;
+  sidebar.onpointerdown = event => {
+    if (event.pointerType !== 'mouse' || event.button !== 0 ||
+        sidebar.scrollHeight <= sidebar.clientHeight || event.clientX >= sidebar.clientWidth ||
+        event.target.closest('.sidebar-heading, .sidebar-bottom')) return;
+    pan = {id:event.pointerId, y:event.clientY, top:sidebar.scrollTop};
+    event.target.setPointerCapture(event.pointerId);
+  };
+  sidebar.onpointermove = event => {
+    if (pan?.id !== event.pointerId) return;
+    const distance = pan.y - event.clientY;
+    if (!sidebar.hasPointerCapture(pan.id)) {
+      if (Math.abs(distance) < 5) return;
+      sidebar.setPointerCapture(pan.id);
+    }
+    sidebar.scrollTop = pan.top + distance;
+  };
+  sidebar.onpointerup = sidebar.onpointercancel = () => { pan = null; };
+
+  let drag = null;
+  handle.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    drag = {id:event.pointerId, offset:event.clientX - visibleWidth(), width, collapsed};
+    handle.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  };
+  handle.onpointermove = event => {
+    if (drag?.id !== event.pointerId) return;
+    const size = Math.round(event.clientX - drag.offset);
+    collapsed = size < 110;
+    width = collapsed ? drag.width : Math.max(minimum, Math.min(size, maximum()));
+    renderSidebar();
+  };
+  handle.onpointercancel = event => {
+    if (drag?.id !== event.pointerId) return;
+    width = drag.width;
+    collapsed = drag.collapsed;
+    renderSidebar();
+  };
+  handle.onlostpointercapture = event => {
+    if (drag?.id !== event.pointerId) return;
+    drag = null;
+    save();
+  };
+  handle.onkeydown = event => {
+    const size = visibleWidth();
+    switch (event.key) {
+      case 'ArrowLeft': case 'Home':
+        collapsed = event.key === 'Home' || size <= minimum;
+        if (!collapsed) width = Math.max(minimum, size - 16);
+        break;
+      case 'ArrowRight': case 'End':
+        collapsed = false;
+        width = event.key === 'End' ? maximum() : Math.min(maximum(), Math.max(minimum, size + 16));
+        break;
+      default: return;
+    }
+    event.preventDefault();
+    renderSidebar();
+    save();
+  };
+  window.addEventListener('resize', renderSidebar);
+  renderSidebar();
+}
+
 const initialView=new URLSearchParams(window.location.search).get('view');
 if(Object.hasOwn(navNames,initialView))state.view=initialView;
+bindSidebar();
 bind();refresh(true);refreshNotifications();
 setInterval(refreshNotifications,5000);
 // Refresh background sync progress too, including a sync that was already running on page load.
