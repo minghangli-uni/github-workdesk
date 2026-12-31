@@ -215,7 +215,9 @@ class Lookup:
                 break
             distance = min(time_distance(comment.get('submitted_at') or comment.get('created_at'), updated),
                            time_distance(comment.get('updated_at'), updated))
-            activity = self.comment_label(comment, prefix, reason)
+            # An undated or stale comment cannot prove a new personal mention.
+            current = distance <= EVENT_SKEW_SECONDS
+            activity = self.comment_label(comment, prefix, reason if current else '')
             if activity:
                 return activity, distance
             break
@@ -224,6 +226,7 @@ class Lookup:
     def recent_pr_comment(self, item, repo, number, updated, timeline):
         """Recover a missing or stale notification link without storing message bodies."""
         candidates = {}
+        parent_reviews = {}
 
         def consider(comment, prefix):
             identifier = comment.get('id')
@@ -246,6 +249,9 @@ class Lookup:
                 placeholder = empty_review and review_state(comment) not in ('APPROVED', 'CHANGES_REQUESTED', 'DISMISSED')
                 check_inline = (empty_review and (placeholder or distance > 0)) or (item['reason'] == 'mention' and not direct)
                 candidates[link] = ((not direct, placeholder, distance), activity, check_inline)
+                parent = comment.get('pull_request_review_id')
+                if prefix == 'discussion_r' and type(parent) is int:
+                    parent_reviews[link] = f"{item['url']}#pullrequestreview-{parent}"
 
         for event in timeline:
             if not isinstance(event, dict):
@@ -268,7 +274,15 @@ class Lookup:
         best = min(rank for rank, _, _ in candidates.values())
         matches = [(link, label) for link, (rank, label, _) in candidates.items() if rank == best]
         if len(matches) != 1:
-            return ''
+            # Inline comments published together often share the exact timestamp.
+            # Link to their verified submission instead of picking a random line.
+            parents = {parent_reviews.get(link, link) for link, _ in matches}
+            if len(parents) != 1:
+                return ''
+            parent = parents.pop()
+            if parent not in candidates or '#pullrequestreview-' not in parent:
+                return ''
+            matches = [(parent, candidates[parent][1])]
         item['comment_url'], activity = matches[0]
         return activity
 
