@@ -1010,6 +1010,7 @@ async function runAIAnalysis(turn, settings) {
       aiStatus('ai-chat-status', count > 1 ? 'Analyzing your combined request…'
         : 'Analyzing… You can send more details to update this answer.');
     }
+    if (state.data?.settings?.hide_private_repositories) payload.hide_private_repositories = true;
     const reply = await aiPost('chat', payload);
     turn.id = null;
     if (reply.interrupted && turn.parts.length > count) continue;
@@ -1095,6 +1096,7 @@ async function sendAIMessage(event) {
   try {
     if (extracting) {
       const reply = await aiPost('chat', {provider, connection, messages:[aiWorkItemRequest(owner)],
+        ...(state.data?.settings?.hide_private_repositories ? {hide_private_repositories:true} : {}),
         context:prompt, ...(dictated ? {dictated:true} : {})});
       appendAIWorkItems(parseAIWorkItems(reply.reply, prompt, owner), owner);
       setAIWorkItemMode(false);

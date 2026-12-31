@@ -317,6 +317,23 @@ class CloudTests(unittest.TestCase):
                            VALUES(?, 'Robin mentioned you','Planning','#team',?,'zulip_direct',?)""",
                         (number, f'https://team.zulipchat.com/#narrow/channel/5/near/{number}', core.utcnow()))
 
+    def test_hidden_repository_never_reaches_phone_preview_or_replays_on_restore(self):
+        push = self.private_push()
+        push.subscribe(dict(self.subscription(), previews=True), 'private')
+        self.add_notification()
+        with core.db_conn() as con:
+            con.execute("UPDATE settings SET value='true' WHERE key='hide_private_repositories'")
+        with patch('src.workdesk.hosting.cloud_push.webpush', return_value=Mock(status_code=201)) as send:
+            push.flush()
+            send.assert_not_called()
+            with core.db_conn() as con:
+                con.execute("UPDATE settings SET value='false' WHERE key='hide_private_repositories'")
+            push.flush()
+            send.assert_not_called()
+            self.add_notification(2)
+            push.flush()
+            send.assert_called_once()
+
     def test_private_previews_and_counts_are_per_device_and_do_not_replay(self):
         push = self.private_push()
         self.add_zulip(1)

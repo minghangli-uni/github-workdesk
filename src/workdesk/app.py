@@ -38,7 +38,7 @@ from .ai import assistant as ai_assistant
 from .ai import chat_lookup, voice_dictation
 from .ai import work_profile
 from .ai import work_report as ai_work_report
-from .github import contributions, pr_dependencies, pr_readiness, sync_diagnostics
+from .github import contributions, pr_dependencies, pr_readiness, sync_diagnostics, visibility
 from .github import rate_limit as github_rate
 from .hosting import phone_access
 from .hosting import login_start
@@ -76,7 +76,12 @@ def default_data_dir() -> Path:
     return Path.home() / '.local' / 'share' / 'github-workdesk'
 
 
-AI = ai_assistant.Assistant(default_data_dir, APP_NAME)
+def private_repos_hidden():
+    with closing(db_conn()) as con:
+        return visibility.enabled(con)
+
+
+AI = ai_assistant.Assistant(default_data_dir, APP_NAME, private_repos_hidden)
 ZULIP = zulip_reader.Reader(default_data_dir)
 
 
@@ -239,7 +244,9 @@ def github_token():
 def remember_phone_comment(username, comment):
     push = PHONE_ACCESS.push
     if push and PHONE_ACCESS.verified:
-        push.phone.remember(username, comment)
+        with closing(db_conn()) as con:
+            if visibility.Scope(con).link(comment.get('html_url')):
+                push.phone.remember(username, comment)
 
 
 NOTIFICATIONS = notifications.Monitor(db_conn, github_token, preview=remember_phone_comment,
@@ -340,14 +347,15 @@ class GitHubClient:
 
 def chat_github_scopes():
     with closing(db_conn()) as con:
-        settings = get_settings(con)
+        scope = visibility.Scope(con)
+        settings = scope.settings(get_settings(con))
         orgs = [f'org:{org.lower()}' for org in settings.get('focus_orgs', []) if chat_lookup.valid(org, chat_lookup.ORG)]
         repos = [f'repo:{repo.lower()}' for repo in settings.get('contribution_repos', [])
                  if chat_lookup.valid(repo, chat_lookup.REPO)]
         if not orgs:
             recent = con.execute("""SELECT repo FROM tasks WHERE source='github' AND repo <> ''
                                     GROUP BY repo ORDER BY MAX(updated_at) DESC LIMIT 10""")
-            repos.extend(f'repo:{row[0].lower()}' for row in recent if chat_lookup.valid(row[0], chat_lookup.REPO))
+            repos.extend(f'repo:{row[0].lower()}' for row in recent if chat_lookup.valid(row[0], chat_lookup.REPO) and scope.allows(row[0]))
     return orgs + repos
 
 
@@ -527,8 +535,9 @@ def merge_gh_task(con, item, role, now):
     return 'updated' if changes or (role == 'review' and not existing['role_review']) else 'same'
 
 
-def summary_counts(con):
-    tasks = [dict(r) for r in con.execute('SELECT * FROM tasks')]
+def summary_counts(con, tasks=None):
+    if tasks is None:
+        tasks = [dict(r) for r in con.execute('SELECT * FROM tasks')]
     open_state = lambda t: t['github_state'] not in ('closed', 'merged', 'closed_unknown')
     return {
         'open_prs': sum(t['source'] == 'github' and t['kind'] == 'pr' and t['role_author'] and open_state(t) for t in tasks),
@@ -720,6 +729,8 @@ def sync_github(client=None):
                 warnings.extend(contribution_report['warnings'])
             except github_rate.RateLimited as exc:
                 retry_at = exc.retry_at
+        if opts.get(visibility.KEY):
+            visibility.refresh(db_conn, lambda: client if not retry_at else None)
         if retry_at:
             errors.append(github_rate.MESSAGE)
         with db_conn() as con:
@@ -770,7 +781,7 @@ def scheduled_notification(result=None, error=None):
         detail = f'{c["reviews"]} reviews · {c["open_prs"]} open PRs · {c["issues"]} issues · {c["manual_open"]} tasks'
     with db_conn() as con:
         opts = get_settings(con)
-        if not opts['desktop_notifications']:
+        if not opts['desktop_notifications'] or opts.get(visibility.KEY):
             return
         mac_alerts.enqueue(con, [{'title': title, 'repo': detail, 'url': 'http://127.0.0.1:8765/',
                                   'reason': 'sync_failed' if error else 'daily_sync',
@@ -951,7 +962,7 @@ def save_manual(payload, item_id=None):
 def update_task(item_id, payload):
     with db_conn() as con:
         old = con.execute('SELECT * FROM tasks WHERE id=?', (item_id,)).fetchone()
-        if not old:
+        if not old or not visibility.Scope(con).task(old):
             raise KeyError('Task not found')
         if old['source'] == 'manual' and 'title' in payload:
             return save_manual(payload, item_id)
@@ -990,26 +1001,38 @@ def update_task(item_id, payload):
 
 def dashboard(filters):
     with db_conn() as con:
-        data = [task_to_json(r) for r in con.execute('SELECT * FROM tasks ORDER BY updated_at DESC')]
-        settings = get_settings(con)
+        con.execute('BEGIN')
+        scope = visibility.Scope(con)
+        data = [task_to_json(r) for r in con.execute('SELECT * FROM tasks ORDER BY updated_at DESC') if scope.task(r)]
+        settings = scope.settings(get_settings(con))
         repo_values = sorted(set(t['repo'] for t in data if t['repo']))
-        events = [dict(x) for x in con.execute('SELECT * FROM events ORDER BY created_at DESC LIMIT 100')]
+        visible_ids = {task['id'] for task in data}
+        events = [dict(x) for x in con.execute('SELECT * FROM events ORDER BY created_at DESC LIMIT 100')
+                  if not scope.hidden or x['task_id'] in visible_ids]
         runs = [dict(x) for x in con.execute('SELECT * FROM sync_runs ORDER BY id DESC LIMIT 10')]
         for run in runs:
             run['errors'] = json.loads(run['errors'])
             run['warnings'] = json.loads(run['warnings'])
         snapshots = [dict(x) for x in con.execute('SELECT * FROM snapshots ORDER BY id DESC LIMIT 90')][::-1]
         account = contributions.account(con)
+        sync = {**SYNC_STATE, 'retry_at': github_rate.active(con)}
+        if scope.hidden:
+            # Historical totals and free-form diagnostics can include hidden work.
+            snapshots = []
+            sync.update(error='Sync failed. Check your connection.' if sync.get('error') else None,
+                        warnings=[], message='')
+            for run in runs:
+                run.update(added=0, changed=0, errors=[], warnings=[])
         return {'tasks': data, 'events': events, 'runs': runs, 'snapshots': snapshots,
                 'repositories': repo_values, 'settings': settings,
-                'sync': {**SYNC_STATE, 'retry_at': github_rate.active(con)},
-                'summary': summary_counts(con), 'reminder': reminder_info(),
+                'sync': sync,
+                'summary': summary_counts(con, data), 'reminder': reminder_info(),
                 'data_dir': str(default_data_dir()), 'platform': sys.platform,
                 'notification_watcher': watcher_path().exists(),
                 'desktop_alert_error': mac_alerts.error(default_data_dir()) if sys.platform == 'darwin' else '',
-                'contributions': contributions.snapshot(con),
+                'contributions': contributions.snapshot(con, scope),
                 'pr_readiness': pr_readiness.snapshot(con, data, account),
-                'pr_dependencies': pr_dependencies.snapshot(con, data, account),
+                'pr_dependencies': pr_dependencies.snapshot(con, data, account, scope),
                 'storage': BACKUPS.info() if HOSTED_TOKEN_PROVIDER is None else None}
 
 
@@ -1117,6 +1140,7 @@ def daily_work_snapshot(start, end):
         raise ValueError('The range start must be on or before the end.')
     with db_conn() as con:
         username = contributions.account(con)
+        scope = visibility.Scope(con)
         requests = con.execute('SELECT task_id,requests FROM daily_review_requests WHERE username=?', (username,))
         entries = con.execute(
             """SELECT * FROM daily_work_entries
@@ -1124,8 +1148,9 @@ def daily_work_snapshot(start, end):
                ORDER BY timestamp,id""",
             (start, end),
         )
-        return {'username': username, 'review_requests': {row['task_id']: json.loads(row['requests']) for row in requests},
-                'entries': [dict(row) for row in entries]}
+        return {'username': username, 'review_requests': {row['task_id']: json.loads(row['requests']) for row in requests
+                                                             if scope.allows(visibility.task_repo(row['task_id']))},
+                'entries': [dict(row) for row in entries if scope.link(row['url'])]}
 
 
 def save_daily_work_status(payload):
@@ -1218,6 +1243,9 @@ def save_daily_work_from_chat(title, relative_day, today, zone):
     title, timestamp = daily_work_values({'title': title, 'timestamp': timestamp})
     with db_conn() as con:
         previous = find_chat_work_entry(con, title, timestamp)
+        scope = visibility.Scope(con)
+        if previous and not scope.link(previous['url']):
+            previous = None
         focus = get_settings(con)['focus_orgs']
     url = previous['url'] if previous else ''
     unavailable = False
@@ -1229,6 +1257,11 @@ def save_daily_work_from_chat(title, relative_day, today, zone):
     with db_conn() as con:
         con.execute('BEGIN IMMEDIATE')
         previous = find_chat_work_entry(con, title, timestamp)
+        scope = visibility.Scope(con)
+        if previous and not scope.link(previous['url']):
+            previous = None
+        if not scope.link(url):
+            url = ''
         if previous:
             if previous['url']:
                 url = previous['url']
@@ -1360,7 +1393,8 @@ class WorkdeskAPI:
                     return self.send_binary(path.read_bytes(), 'workdesk-backup.sqlite3', 'application/vnd.sqlite3')
             if uri.path == '/api/export.csv':
                 with db_conn() as con:
-                    rows = [dict(r) for r in con.execute('SELECT * FROM tasks')]
+                    scope = visibility.Scope(con)
+                    rows = [dict(r) for r in con.execute('SELECT * FROM tasks') if scope.task(r)]
                 f = io.StringIO()
                 if rows:
                     writer = csv.DictWriter(f, fieldnames=list(rows[0]))
@@ -1440,7 +1474,7 @@ class WorkdeskAPI:
             if uri.path == '/api/pr-dependencies':
                 with db_conn() as con:
                     con.execute('BEGIN IMMEDIATE')
-                    result = pr_dependencies.update(con, contributions.account(con), p)
+                    result = pr_dependencies.update(con, contributions.account(con), p, visibility.Scope(con))
                 return self.send_json(result)
             if uri.path == '/api/notifications/read-resolved':
                 client = GitHubClient(github_token(), timeout=10)
@@ -1460,7 +1494,17 @@ class WorkdeskAPI:
                 return self.send_json(save_manual(p), 201)
             if uri.path == '/api/settings':
                 with db_conn() as con:
-                    if 'view_filters' in p:
+                    con.execute('BEGIN IMMEDIATE')
+                    if visibility.KEY in p:
+                        hidden = p[visibility.KEY]
+                        if not isinstance(hidden, bool):
+                            raise ValueError('Choose whether to hide private repositories.')
+                        if hidden != visibility.enabled(con):
+                            con.execute('UPDATE settings SET value=? WHERE key=?', (json.dumps(hidden), visibility.KEY))
+                            con.execute('DELETE FROM repository_visibility')
+                    if visibility.enabled(con) and 'contribution_repos' in p:
+                        raise ValueError('Show private repositories before editing extra repositories.')
+                    if 'view_filters' in p and not visibility.enabled(con):
                         saved = view_filters.validate_saved(p['view_filters'])
                         con.execute("UPDATE settings SET value=? WHERE key='view_filters'", (json.dumps(saved),))
                     if 'workspace_timezone' in p:
@@ -1523,6 +1567,10 @@ class WorkdeskAPI:
                         if days < 30 or days > 1825:
                             raise ValueError('History sync window must be 30–1825 days')
                         con.execute('UPDATE settings SET value=? WHERE key=?', (json.dumps(days), 'lookback_days'))
+                if p.get(visibility.KEY) is True:
+                    if PHONE_ACCESS.push:
+                        PHONE_ACCESS.push.phone.refresh(False)
+                    visibility.refresh(db_conn, lambda: GitHubClient(github_token(), timeout=10))
                 return self.send_json({'ok': True})
             if uri.path == '/api/reminder':
                 if p.get('action') == 'install':
@@ -1795,7 +1843,7 @@ def phone_chat(path, query, payload):
                 'ready': bool(active['model'] and ready)}
     if path == '/api/ai/chat/interrupt':
         return AI.interrupt(payload, active_only=True)
-    fields = {'provider', 'connection', 'chat_id', 'revision', 'messages', 'context', 'turn_id', 'refined'}
+    fields = {visibility.KEY, 'provider', 'connection', 'chat_id', 'revision', 'messages', 'context', 'turn_id', 'refined'}
     if path != '/api/ai/chat' or not isinstance(payload, dict) or 'chat_id' not in payload or payload.keys() - fields:
         raise ai_assistant.AIError('Only text chat is available on this device.', 400)
     with closing(db_conn()) as con:

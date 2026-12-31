@@ -143,6 +143,14 @@ Workdesk spaces out search requests using the remaining GitHub search quota. It 
 
 **Follow updates** tracks a PR through the notification watcher even when GitHub does not send you a participating thread. It checks the PR's latest activity timestamp while automatic notification checks run, and sends updates to the same local inbox and desktop alert system. Up to 50 PRs can be followed. It does not subscribe you on GitHub. Notes, follow preferences, evidence and discovery state are included in local JSON/SQLite backups and separated by GitHub account.
 
+## Hide private repositories
+
+In **Settings & backup → Sync preferences**, turn on **Hide private repositories** to show only repositories GitHub has confirmed are public. The switch applies immediately across the workspace and reloads connected views. Save unsent drafts first. Workdesk checks metadata when you enable it and during GitHub sync. Private, internal and unverified repositories stay hidden, including linked tasks, contributions, Daily Work, dependency links, inbox threads, desktop alerts and phone pushes. Retry **Sync GitHub** if public repositories are missing.
+
+Workdesk keeps syncing and retaining records. Turn the switch off to restore the full workspace, including earlier chats, saved filters and historical totals. Ask AI uses a separate chat history and prompt recall while hiding is on. New alerts suppressed during this time remain in the inbox without being replayed as new pushes.
+
+This is a display preference. Full JSON exports and database backups still contain hidden records. It cannot retract messages already sent to a provider or delivered to a device, or redact references in unrelated free text, public discussions or Zulip.
+
 ## Notifications
 
 If GitHub rate-limits requests, Workdesk preserves saved data and pauses GitHub sync and notification checks until the retry time shown in the dashboard. Notification polling resumes on its normal schedule. You can start another sync once the cooldown clears.
