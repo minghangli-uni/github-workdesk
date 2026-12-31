@@ -194,7 +194,7 @@ async function toggleAI(open) {
     const settings = await loadAISettings();
     if (settings.chatgpt?.pending) pollAIAuth();
     if (!aiPanel.historyOpen) showAISetup(aiPanel.setup);
-    if (settings.phone && !aiReady()) aiStatus('ai-chat-status', 'Connect a model in Ask AI on your Mac. You can still read History.');
+    if (settings.phone && !aiReady()) aiStatus('ai-chat-status', 'Connect a model in DeskMate on your Mac. You can still read History.');
     if (aiPanel.setup && settings.provider === 'chatgpt' && settings.chatgpt.eligible
         && !settings.providers.chatgpt.model) await loadAIModels();
   } catch (error) {
@@ -1064,7 +1064,7 @@ async function sendAIMessage(event) {
   const searchZulip = !extracting && aiPanel.zulipConnection && $('ai-zulip-search').checked;
   if (!aiReady()) {
     if (phoneAI()) {
-      aiStatus('ai-chat-status', 'Check the model on your Mac, then reopen Ask AI.', true);
+      aiStatus('ai-chat-status', 'Check the model on your Mac, then reopen DeskMate.', true);
       return;
     }
     showAISetup(true);
@@ -1138,6 +1138,48 @@ function applyAIStarter(key) {
   $('ai-context').open = false;
   setAIPrompt(starter.prompt);
   prompt.focus();
+}
+
+function bindAIPanelMove() {
+  const panel = $('ai-panel');
+  const header = panel.querySelector('.ai-header');
+  const key = 'workdesk.ai.panelPosition';
+  const position = (right, bottom) => {
+    panel.style.setProperty('--ai-right', Math.round(right) + 'px');
+    panel.style.setProperty('--ai-bottom', Math.round(bottom) + 'px');
+  };
+  try {
+    const saved = JSON.parse(localStorage.getItem(key));
+    if (Number.isFinite(saved?.right) && Number.isFinite(saved?.bottom)) position(saved.right, saved.bottom);
+  } catch (_) { /* Use the default corner when storage is unavailable. */ }
+
+  function offsets() {
+    const rect = panel.getBoundingClientRect();
+    return {right:document.documentElement.clientWidth - rect.right, bottom:window.innerHeight - rect.bottom};
+  }
+  let drag = null;
+  header.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0 || event.target.closest('button')) return;
+    drag = {id:event.pointerId, x:event.clientX, y:event.clientY, ...offsets()};
+    header.setPointerCapture(event.pointerId);
+  };
+  header.onpointermove = event => {
+    if (drag?.id !== event.pointerId) return;
+    position(drag.right + drag.x - event.clientX, drag.bottom + drag.y - event.clientY);
+  };
+  header.onlostpointercapture = event => {
+    if (drag?.id !== event.pointerId) return;
+    drag = null;
+    // Save the visible position, including any clamping at the viewport edges.
+    const {right, bottom} = offsets();
+    position(right, bottom);
+    try { localStorage.setItem(key, JSON.stringify({right, bottom})); } catch (_) {}
+  };
+  header.ondblclick = event => {
+    if (event.target.closest('button')) return;
+    position(0, 0);
+    try { localStorage.removeItem(key); } catch (_) {}
+  };
 }
 
 function bindAIPanelResize() {
@@ -1256,6 +1298,7 @@ function sendAIWithShortcut(event) {
 
 function bindAIAssistant() {
   if (!phoneAI()) bindAIVoice();
+  bindAIPanelMove();
   bindAIPanelResize();
   const prompt = $('ai-prompt');
   prompt.addEventListener('input', () => {

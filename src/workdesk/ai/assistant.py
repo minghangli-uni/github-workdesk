@@ -638,7 +638,7 @@ class Assistant:
         previous = None
         with self.db() as con:
             if active_only and provider != self.read(con, 'provider', 'chatgpt'):
-                raise AIError('The active model changed. Reopen Ask AI on this device.', 409)
+                raise AIError('The active model changed. Reopen DeskMate on this device.', 409)
             saved = self.read(con, provider, {})
             if payload.get('chat_id') is not None:
                 chat = self.checked_chat(con, payload)

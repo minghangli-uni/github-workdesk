@@ -23,7 +23,7 @@ body:has(.toast-stack:not(:empty)) #ai-panel {
   --ai-top-clearance:calc(var(--toast-top) + var(--toast-stack-height) + var(--floating-gap));
 }
 #ai-dock { position:fixed; right:var(--floating-right); bottom:var(--floating-bottom); z-index:9 }
-#ai-dock [hidden], #ai-dock[hidden] { display:none }
+#ai-dock [hidden], #ai-dock[hidden], #ai-dock:has(.ai-panel:not([hidden])) .ai-launch { display:none }
 .ai-launch {
   display:flex; align-items:center; gap:9px; height:var(--ai-launch-height); padding:0 17px; margin-left:auto;
   border:1px solid transparent; border-radius:7px; background:var(--accent); color:var(--accent-ink,#fff);
@@ -33,11 +33,14 @@ body:has(.toast-stack:not(:empty)) #ai-panel {
 .ai-panel {
   --ai-max-width:calc(100vw - max(48px, env(safe-area-inset-right) + 24px));
   --ai-top-clearance:max(22px,env(safe-area-inset-top));
-  --ai-max-height:max(0px,calc(100dvh - var(--floating-bottom) - var(--ai-launch-height) - var(--floating-gap) - var(--ai-top-clearance)));
-  display:flex; flex-direction:column; position:relative;
-  width:clamp(min(300px,var(--ai-max-width)),var(--ai-panel-width,var(--ai-default-width,438px)),var(--ai-max-width));
-  height:clamp(min(340px,var(--ai-max-height)),var(--ai-panel-height,var(--ai-default-height,660px)),var(--ai-max-height));
-  margin-bottom:var(--floating-gap); overflow:hidden; border:1px solid var(--border); border-radius:20px;
+  --ai-max-height:max(0px,calc(100dvh - var(--floating-bottom) - var(--ai-top-clearance)));
+  --ai-width:clamp(min(300px,var(--ai-max-width)),var(--ai-panel-width,var(--ai-default-width,438px)),var(--ai-max-width));
+  --ai-height:clamp(min(340px,var(--ai-max-height)),var(--ai-panel-height,var(--ai-default-height,660px)),var(--ai-max-height));
+  display:flex; flex-direction:column; position:fixed;
+  width:var(--ai-width); height:var(--ai-height);
+  right:clamp(var(--floating-right),var(--ai-right,0px),100% - var(--ai-width) - max(12px,env(safe-area-inset-left)));
+  bottom:clamp(var(--floating-bottom),var(--ai-bottom,0px),100dvh - var(--ai-height) - var(--ai-top-clearance));
+  overflow:hidden; border:1px solid var(--border); border-radius:20px;
   background:var(--surface); color:var(--text); box-shadow:0 18px 60px #0004;
 }
 .ai-resize {
@@ -48,8 +51,10 @@ body:has(.toast-stack:not(:empty)) #ai-panel {
 .ai-resize:hover,.ai-resize:focus-visible { color:var(--accent) }
 .ai-header {
   display:flex; align-items:center; gap:10px; padding:14px 15px 14px 31px;
+  cursor:grab; touch-action:none; user-select:none;
   border-bottom:1px solid var(--border); background:var(--surface2);
 }
+.ai-header:active { cursor:grabbing }
 .ai-heading { flex:1; min-width:0 }
 .ai-heading h2 { margin:0; font-size:15px; letter-spacing:0 }
 .ai-heading p { margin:4px 0 0; color:var(--sub); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
@@ -206,8 +211,6 @@ body:has(.toast-stack:not(:empty)) #ai-panel {
 .ai-panel button:disabled { opacity:.6; cursor:default }
 @media (max-width:720px) {
   #ai-prompt { font-size:16px }
-  #ai-dock:has(.ai-panel:not([hidden])) .ai-launch { display:none }
-  #ai-dock .ai-panel { --ai-launch-height:0px; margin-bottom:0 }
   :root {
     --floating-right:max(12px,env(safe-area-inset-right));
     --floating-bottom:max(12px,env(safe-area-inset-bottom));
