@@ -11,6 +11,22 @@ func testAlertPanelLayout() throws {
         precondition(card.activityLines == ["Approved by @reviewer", "PR opened by @author"])
     }
 
+    for (anchor, line, label) in [
+        ("", "PR opened by @creator", "PR update"),
+        ("#pullrequestreview-123", "Commented by @reviewer", "PR review"),
+        ("#discussion_r123", "Review comment by @reviewer", "Review comment"),
+        ("#issuecomment-123", "Comment by @user", "PR comment"),
+        ("#discussion_r123", "Reply by @reviewer · mentioned you", "Direct @mention"),
+        ("#pullrequestreview-123", "Approved by @reviewer · mentioned you", "Direct @mention")
+    ] {
+        let card = Alert(id: 1, title: "Example PR", detail: "example/project",
+                         url: "https://github.com/example/project/pull/12" + anchor,
+                         brief: false, reason: "mention", kind: "PullRequest", updatedAt: "", focusNumber: nil,
+                         activity: line + "\nPR opened by @creator")
+        precondition(card.reasonLabel == label)
+        precondition((card.reasonStyle.symbol == "at") == (label == "Direct @mention"))
+    }
+
     let origin = "https://chat.example.test/"
     for path in ["id/42", "channel/123/topic/Two.20words/near/42", "dm/8,9/near/42"] {
         let url = URL(string: origin + "#narrow/" + path)!

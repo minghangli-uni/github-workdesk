@@ -462,6 +462,33 @@ class TestNotifications(unittest.TestCase):
             self.assertEqual(record['comment_url'], url + '#discussion_r13')
             self.assertFalse(record['commit_url'])
 
+    def test_simultaneous_review_comments_recover_the_shared_review_without_a_false_mention(self):
+        raw = thread(updated='2026-11-10T00:02:02Z')
+        raw['subject'].pop('latest_comment_url')
+        url = 'https://github.com/example/demo/pull/42'
+        review = url + '#pullrequestreview-123'
+        submitted = '2026-11-10T00:02:00Z'
+        comments = [{'id': i, 'html_url': url + f'#discussion_r{i}', 'pull_request_review_id': 123,
+                     'updated_at': submitted, 'user': {'login': 'reviewer'}, 'body': 'Suggestion'} for i in (7, 8)]
+        client = FakeClient(detail={
+            '/repos/example/demo/issues/42/timeline': [
+                {'event': 'reviewed', 'id': 123, 'html_url': review, 'user': {'login': 'reviewer'},
+                 'submitted_at': submitted, 'body': '', 'state': 'commented'}],
+            '/repos/example/demo/pulls/42/comments': comments,
+            '/repos/example/demo/pulls/42': {'html_url': url, 'user': {'login': 'creator'}},
+        })
+        def resolve():
+            item = n.normalize(raw)
+            activity = n.notification_actors.Lookup(client, 'sample-user').activity(item)
+            return item['comment_url'], activity
+
+        self.assertEqual(resolve(), (review, 'Commented by @reviewer\nPR opened by @creator'))
+        comments[0]['body'] = '@sample-user please check'
+        self.assertEqual(resolve(), (url + '#discussion_r7',
+                                     'Review comment by @reviewer · mentioned you\nPR opened by @creator'))
+        comments[0].update(body='Other', pull_request_review_id=456)
+        self.assertEqual(resolve()[0], '')
+
     def test_unresolved_mention_does_not_point_to_an_old_commit_or_different_message(self):
         raw = thread(updated='2026-11-10T00:02:00Z')
         raw['subject'].pop('latest_comment_url')
