@@ -202,7 +202,8 @@ def plan_response(token, body, interrupted=None):
 
 
 class Assistant:
-    def __init__(self, data_dir, app_name):
+    def __init__(self, data_dir, app_name, private_hidden=lambda: False):
+        self.private_hidden = private_hidden
         self.data_dir = data_dir
         self.app_name = app_name
         self.oauth_lock = threading.Lock()
@@ -229,6 +230,11 @@ class Assistant:
                 id TEXT PRIMARY KEY, provider TEXT NOT NULL, connection TEXT NOT NULL,
                 title TEXT NOT NULL, updated_at TEXT NOT NULL, messages TEXT NOT NULL
             )''')
+            # Older chats may include private workspace snapshots. Only chats
+            # created entirely in public-only mode can be recalled there.
+            con.execute('CREATE TABLE IF NOT EXISTS public_chat_ids (id TEXT PRIMARY KEY)')
+            where = ' WHERE id IN (SELECT id FROM public_chat_ids)' if self.private_hidden() else ''
+            con.execute('CREATE TEMP VIEW visible_chats AS SELECT rowid AS position,* FROM ai_chats' + where)
             if write:
                 con.execute('BEGIN IMMEDIATE')
             yield con
@@ -439,7 +445,7 @@ class Assistant:
     def read_chat(con, chat_id):
         if not isinstance(chat_id, str) or not re.fullmatch(r'[0-9a-f]{32}', chat_id):
             raise AIError('Choose a valid saved chat.')
-        row = con.execute('SELECT provider, connection, title, updated_at, messages FROM ai_chats WHERE id=?',
+        row = con.execute('SELECT provider, connection, title, updated_at, messages FROM visible_chats WHERE id=?',
                           (chat_id,)).fetchone()
         if not row:
             raise AIError('This saved chat could not be found.', 404)
@@ -451,7 +457,7 @@ class Assistant:
         with self.db() as con:
             if chat_id is not None:
                 return self.read_chat(con, chat_id)
-            rows = con.execute('SELECT id, title, provider, updated_at FROM ai_chats ORDER BY updated_at DESC, rowid DESC')
+            rows = con.execute('SELECT id, title, provider, updated_at FROM visible_chats ORDER BY updated_at DESC, position DESC')
             return {'chats':[{'id':chat_id, 'title':title, 'provider':provider, 'updated_at':updated_at}
                              for chat_id, title, provider, updated_at in rows]}
 
@@ -481,10 +487,10 @@ class Assistant:
             self.ensure_prompt_order(con)
             if direction == 'before':
                 rows = con.execute("""SELECT seq, chat_id, message_index FROM ai_prompt_order
-                                      WHERE seq < ? ORDER BY seq DESC LIMIT 20""", (cursor or 2**63 - 1,))
+                                      WHERE chat_id IN (SELECT id FROM visible_chats) AND seq < ? ORDER BY seq DESC LIMIT 20""", (cursor or 2**63 - 1,))
             else:
                 rows = con.execute("""SELECT seq, chat_id, message_index FROM ai_prompt_order
-                                      WHERE seq > ? ORDER BY seq LIMIT 20""", (cursor,))
+                                      WHERE chat_id IN (SELECT id FROM visible_chats) AND seq > ? ORDER BY seq LIMIT 20""", (cursor,))
             chats, prompts = {}, []
             for seq, chat_id, index in rows:
                 if chat_id not in chats:
@@ -502,6 +508,7 @@ class Assistant:
             self.ensure_prompt_order(con)
             con.execute('PRAGMA secure_delete=ON')
             con.execute('DELETE FROM ai_prompt_order WHERE chat_id=?', (chat['id'],))
+            con.execute('DELETE FROM public_chat_ids WHERE id=?', (chat['id'],))
             con.execute('DELETE FROM ai_chats WHERE id=?', (chat['id'],))
         return {'deleted': chat['id']}
 
@@ -537,6 +544,11 @@ class Assistant:
                 index = len(chat['messages'])
                 con.execute(f'UPDATE ai_chats SET updated_at={now}, messages=? WHERE id=?',
                             (json.dumps(chat['messages'] + turn), chat_id))
+            self.check_visibility(payload)
+            if payload.get('hide_private_repositories'):
+                con.execute('INSERT OR IGNORE INTO public_chat_ids VALUES (?)', (chat_id,))
+            else:
+                con.execute('DELETE FROM public_chat_ids WHERE id=?', (chat_id,))
             con.execute('INSERT INTO ai_prompt_order(chat_id, message_index) VALUES (?, ?)', (chat_id, index))
         return chat_id
 
@@ -584,7 +596,12 @@ class Assistant:
                 event.set()
             return {'interrupted': event is not None}
 
+    def check_visibility(self, payload):
+        if payload.get('hide_private_repositories', False) is not self.private_hidden():
+            raise AIError('Repository visibility changed. Reload Workdesk before sending.', 409)
+
     def chat(self, payload, *, active_only=False, **options):
+        self.check_visibility(payload)
         if 'turn_id' not in payload:
             return self._chat(payload, active_only=active_only, **options)
         key = self.turn_key(payload, active_only)
@@ -641,6 +658,7 @@ class Assistant:
             raise AIError('Other AI replies are in progress. Try again shortly.', 429)
         try:
             def generate(turns, guide):
+                self.check_visibility(payload)
                 check_turn(interrupted)
                 answer = self.complete(provider, model, key, saved, turns, instructions=guide, interrupted=interrupted)
                 check_turn(interrupted)

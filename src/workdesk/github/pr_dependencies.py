@@ -51,12 +51,12 @@ def serialise(row):
             'unavailable': bool(row['unavailable'])}
 
 
-def snapshot(con, tasks, username):
+def snapshot(con, tasks, username, scope=None):
     tracked = {task['id'].lower(): task['id'] for task in tasks if active(task)}
     results = {}
     for row in con.execute('SELECT * FROM pr_dependencies WHERE username=? ORDER BY upstream_id', (username,)):
         task_id = tracked.get(row['downstream_id'])
-        if task_id:
+        if task_id and (scope is None or scope.allows('/'.join(location(row['upstream_id'])[:2]))):
             results.setdefault(task_id, []).append(serialise(row))
     return results
 
@@ -77,7 +77,7 @@ def add(con, username, downstream, upstream):
                 (username, downstream, upstream))
 
 
-def update(con, username, payload):
+def update(con, username, payload, scope=None):
     if not isinstance(payload, dict) or payload.get('action') not in ('add', 'remove'):
         raise ValueError('Choose whether to add or remove a dependency.')
     if not username:
@@ -88,12 +88,14 @@ def update(con, username, payload):
     if not task or not active(task):
         raise ValueError('Choose an open Workdesk PR.')
     upstream = upstream_id(payload.get('url'))
+    if scope and (not scope.task(task) or not scope.link(payload['url'])):
+        raise ValueError('Only verified public dependencies are available while private repositories are hidden.')
     if payload['action'] == 'add':
         add(con, username, task_id, upstream)
     else:
         con.execute('DELETE FROM pr_dependencies WHERE username=? AND downstream_id=? AND upstream_id=?',
                     (username, task_id.lower(), upstream))
-    return snapshot(con, [task], username).get(task_id, [])
+    return snapshot(con, [task], username, scope).get(task_id, [])
 
 
 def sync(db_conn, client, username, task_ids, utcnow):

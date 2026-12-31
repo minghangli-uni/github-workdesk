@@ -77,9 +77,35 @@ function setupLocalTools(data) {
   localToolsReady = true;
 }
 
+function visibilityChanged(next) {
+  return !$('hide-private-repositories').disabled && !!state.data && !!next !== !!state.data.settings?.hide_private_repositories;
+}
+
+function reloadWorkspace() {
+  document.body.hidden = true;
+  window.location.replace('/?view=' + encodeURIComponent(state.view));
+}
+
+async function changeRepositoryVisibility(event) {
+  const input = event.target;
+  input.disabled = true;
+  const status = $('repo-visibility-status');
+  status.textContent = input.checked ? 'Checking which repositories are public…' : 'Restoring saved items…';
+  try {
+    await request('/api/settings', {method:'POST', body:JSON.stringify({hide_private_repositories:input.checked})});
+    reloadWorkspace();
+  } catch (error) {
+    input.disabled = false;
+    input.checked = !!state.data.settings.hide_private_repositories;
+    status.textContent = error.message;
+  }
+}
+
 async function refresh(silent=false) {
   try {
-    state.data = await request('/api/dashboard');
+    const dashboard = await request('/api/dashboard');
+    if (visibilityChanged(dashboard.settings?.hide_private_repositories)) return reloadWorkspace();
+    state.data = dashboard;
     await restoreAppearance(state.data);
     restoreViewFilters(state.data);
     indexWork(state.data);
@@ -247,6 +273,13 @@ function renderAttention(){const tasks=mainItems().filter(t=>!isFinished(t)&&!is
 function renderChart(){const snapshots=state.data.snapshots.slice(-26);const totals=snapshots.map(x=>x.open_prs+x.reviews+x.issues+x.manual_open);const latest=totals.length?totals[totals.length-1]:0;$('trend-latest').textContent=totals.length?latest:'—';const max=Math.max(...totals,1);$('trends-chart').innerHTML=snapshots.length?snapshots.map((row,i)=>`<div class="bar-slot" style="height:${Math.max(4,totals[i]/max*98)}%" data-title="${esc(row.created_at.slice(0,10))}: ${totals[i]} active" role="img" aria-label="${totals[i]} active at ${row.created_at.slice(0,10)}"></div>`).join(''):'<div class="no-attention" style="align-self:center;width:100%">A progress chart appears after your first GitHub sync.</div>'}
 function renderHistory(){const ev=state.data.events;if(!ev.length){$('events-list').innerHTML='<div class="no-attention">No activity recorded yet.</div>';return}const lookup=new Map(state.data.tasks.map(t=>[t.id,t]));$('events-list').innerHTML=ev.map(e=>{const t=lookup.get(e.task_id);return `<div class="event-list-item"><div class="event-dot">${e.type.includes('review')?'◎':e.type.includes('status')?'↗':e.type.includes('manual')?'☑':'◌'}</div><div class="event-body">${esc(e.message)}${t?.url?` <a href="${esc(t.url)}" target="_blank" rel="noopener noreferrer">↗ Open</a>`:''}<div class="event-meta">${esc(e.type.replaceAll('_',' '))} · ${formatTime(e.created_at)}</div></div></div>`}).join('')}
 function renderSettings(){const data=state.data;
+  const privacy = $('hide-private-repositories');
+  if (!privacy.disabled) {
+    privacy.checked = !!data.settings.hide_private_repositories;
+    $('repo-visibility-status').textContent = privacy.checked
+      ? 'Private, internal and unverified repositories are hidden. Sync GitHub to recheck visibility.' : '';
+  }
+  $('settings-contribution-repos').disabled = privacy.checked;
   if (!$('contribution-settings-form').contains(document.activeElement)) {
     $('settings-contribution-repos').value=(data.settings.contribution_repos||[]).join(', ');
     $('settings-contribution-emails').value=(data.settings.contribution_emails||[]).join(', ');
@@ -631,6 +664,7 @@ async function fetchNotificationSnapshot(){
   const focusVersion=notificationFocusVersion;
   try{
     const [next, mentions] = await Promise.all([request('/api/notifications'), localToolsReady ? loadZulipMentions() : null]);
+    if (visibilityChanged(next.hide_private_repositories)) return reloadWorkspace();
     if(focusVersion!==notificationFocusVersion)next.focus=notificationData.focus;
     const fresh=next.enabled&&notificationData&&next.username===notificationData.username?next.items.filter(n=>n.alert_seq>notificationData.latest):[];
     if (mentions && mentions.connection === zulipView.connection?.id) fresh.push(...mergeZulipMentions(next, notificationData, mentions));
@@ -804,6 +838,7 @@ function bind(){bindViewFilters();bindPhoneAccess();bindLocalData();bindMobile()
   $('notification-browser-permission').onclick=allowBrowserNotifications;
   $('notification-background-install').onclick=()=>notificationWatcher('install');
   $('notification-background-remove').onclick=()=>notificationWatcher('remove');
+  $('hide-private-repositories').onchange = changeRepositoryVisibility;
   bindAppearance();$('settings-form').onsubmit=saveSettings;$('reminder-install').onclick=()=>reminder('install');$('reminder-remove').onclick=()=>reminder('remove');
 }
 

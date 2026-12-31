@@ -12,6 +12,7 @@ import time
 from urllib.parse import urlsplit
 
 from .. import PROJECT_ROOT
+from ..github import visibility
 
 
 SOURCE = PROJECT_ROOT / 'macos' / 'NotificationPanel.swift'
@@ -26,7 +27,7 @@ FOCUS_ENABLED = "(SELECT value FROM settings WHERE key='notification_focus') = '
 VISIBLE = f"""
     (SELECT value FROM settings WHERE key='desktop_notifications') = 'true'
     AND NOT ({FOCUS_ENABLED})
-    AND {ACTIVE_ACCOUNT}
+    AND {ACTIVE_ACCOUNT} AND {visibility.ALERT_SCOPE}
 """
 retry_after = 0
 
@@ -51,12 +52,15 @@ def init_db(con):
     con.execute("INSERT OR IGNORE INTO settings(key,value) VALUES ('notification_focus','false'), ('notification_focus_next','1')")
     con.execute("INSERT OR IGNORE INTO settings(key,value) VALUES ('desktop_alert_opacity',?)",
                 (json.dumps(DEFAULT_OPACITY),))
+    view = con.execute("SELECT sql FROM sqlite_master WHERE name='visible_mac_alerts'").fetchone()
+    if view and visibility.ALERT_SCOPE not in view[0]:
+        con.execute('DROP VIEW visible_mac_alerts')
     con.execute(f"CREATE VIEW IF NOT EXISTS visible_mac_alerts AS SELECT * FROM mac_alerts WHERE {VISIBLE}")
 
 
 def focus_status(con):
     enabled, count = con.execute(f"""
-        SELECT {FOCUS_ENABLED}, (SELECT count(*) FROM mac_alerts WHERE focus_number=0 AND {ACTIVE_ACCOUNT})
+        SELECT {FOCUS_ENABLED}, (SELECT count(*) FROM mac_alerts WHERE focus_number=0 AND {ACTIVE_ACCOUNT} AND {visibility.ALERT_SCOPE})
     """).fetchone()
     return {'enabled': bool(enabled), 'queued': count}
 
@@ -77,7 +81,7 @@ def enqueue(con, items, username, mode):
     con.executemany(f"""INSERT INTO mac_alerts
                        (username,title,detail,url,mode,reason,kind,updated_at,comment_url,commit_url,activity,focus_number)
                        VALUES (?,?,?,?,?,?,?,?,?,?,?,CASE WHEN {FOCUS_ENABLED} OR EXISTS (
-                           SELECT 1 FROM mac_alerts WHERE focus_number=0 AND {ACTIVE_ACCOUNT}
+                           SELECT 1 FROM mac_alerts WHERE focus_number=0 AND {ACTIVE_ACCOUNT} AND {visibility.ALERT_SCOPE}
                        ) THEN 0 END)""",
                     [(username, item['title'][:1000], item['repo'][:260], item['url'], mode,
                       item.get('reason', ''), item.get('kind', ''), item['updated_at'], item.get('comment_url', ''),

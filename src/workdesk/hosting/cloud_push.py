@@ -184,7 +184,7 @@ class Push:
             if self.phone:
                 login = settings.get('github_username') or con.execute(
                     'SELECT username FROM notification_monitor WHERE id=1').fetchone()[0]
-            unread = con.execute('''SELECT * FROM notifications WHERE unread=1 AND alert_seq>?
+            unread = con.execute('''SELECT * FROM visible_notifications WHERE unread=1 AND alert_seq>?
                                     AND (? IS NULL OR username=?) ORDER BY updated_at DESC, alert_seq DESC''',
                                  (min(d['last_seq'] for d in devices), login, (login or '').lower())).fetchall()
             zulip = phone_push.zulip_snapshot(con) if self.phone else {}

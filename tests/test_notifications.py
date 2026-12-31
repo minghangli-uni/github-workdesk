@@ -187,6 +187,24 @@ class TestNotifications(unittest.TestCase):
             self.monitor.mark_resolved_read(self.monitor.snapshot(), client)
         self.assertEqual(self.monitor.snapshot()['unread'], 41)
 
+    def test_hidden_updates_are_saved_without_queueing_alerts_or_replaying_them(self):
+        self.monitor.poll(FakeClient())
+        self.setting('hide_private_repositories', True)
+        self.advance()
+        rows = []
+        for name, private in [('public', False), ('private', True)]:
+            raw = thread(name, updated='2026-11-10T00:02:00Z',
+                         repository={'full_name':'example/' + name, 'private':private})
+            raw['subject']['url'] = f'https://api.github.com/repos/example/{name}/pulls/42'
+            rows.append(raw)
+        self.assertEqual(self.monitor.poll(FakeClient(rows))['new'], 1)
+        self.assertEqual([r['detail'] for r in self.cards()], ['example/public'])
+        self.assertEqual(self.monitor.snapshot()['unread'], 1)
+        self.setting('hide_private_repositories', False)
+        restored = self.monitor.snapshot()
+        self.assertEqual(restored['unread'], 2)
+        self.assertEqual(next(r['alert_seq'] for r in restored['items'] if r['thread_id'] == 'private'), 0)
+
     def test_baseline_is_quiet_then_new_and_changed_threads_alert_once(self):
         client = FakeClient([thread()])
         self.assertEqual(self.monitor.poll(client)['new'], 0)

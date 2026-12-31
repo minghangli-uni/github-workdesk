@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import chat_lookup
+from ..github.visibility import Scope
 
 
 TOOL_INSTRUCTIONS = (
@@ -213,6 +214,10 @@ def build(con, settings, plan, public_repositories, public_issues, today=None, *
     topics = list(dict.fromkeys(' '.join(term.split()) for term in topics))
     account = str(settings.get('github_username') or settings.get('last_synced_user') or '').lower()
     items = [json.loads(row[0]) for row in con.execute('SELECT data FROM contributions WHERE username=?', (account,))] if account else []
+    if settings.get('hide_private_repositories'):
+        scope_filter = Scope(con)
+        items = [item for item in items if scope_filter.allows(item['repo'])]
+        settings = scope_filter.settings(dict(settings))
     coverage = con.execute('SELECT checked_at,errors,warnings FROM contribution_sync WHERE username=?', (account,)).fetchone()
     repos = {row['repo'].lower() for row in items if valid_repo(row['repo'])}
     scope = plan.get('scope')

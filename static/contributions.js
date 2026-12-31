@@ -114,7 +114,7 @@ function bindContributions(){
   $('contribution-settings-form').onsubmit=async event=>{
     event.preventDefault();
     const split=id=>$(id).value.split(/[\n,]+/).map(v=>v.trim()).filter(Boolean);
-    try{await request('/api/settings',{method:'POST',body:JSON.stringify({contribution_repos:split('settings-contribution-repos'),contribution_emails:split('settings-contribution-emails')})});await refresh(true);toast('Contribution settings saved. Sync GitHub to apply them.')}
+    try{await request('/api/settings',{method:'POST',body:JSON.stringify({...($('settings-contribution-repos').disabled ? {} : {contribution_repos:split('settings-contribution-repos')}),contribution_emails:split('settings-contribution-emails')})});await refresh(true);toast('Contribution settings saved. Sync GitHub to apply them.')}
     catch(e){toast(e.message,true)}
   };
 }

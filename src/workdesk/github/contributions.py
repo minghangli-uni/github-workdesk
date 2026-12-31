@@ -52,10 +52,12 @@ def account(con):
     return str(settings.get('github_username') or settings.get('last_synced_user') or '').lower()
 
 
-def snapshot(con):
+def snapshot(con, scope=None):
     username = account(con)
     items = []
     for row in con.execute('SELECT * FROM contributions WHERE username=?', (username,)):
+        if scope and not scope.allows(row['repo']):
+            continue
         data = json.loads(row['data'])
         # A commit with a known PR is displayed under that PR's evidence.
         if data.get('linked_prs') and not row['notes']:
@@ -66,6 +68,8 @@ def snapshot(con):
     if status:
         status['errors'] = json.loads(status['errors'])
         status['warnings'] = json.loads(status['warnings'])
+        if scope and scope.hidden:
+            status['errors'], status['warnings'] = [], []
     return {'username': username, 'items': items, 'sync': status}
 
 

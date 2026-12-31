@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 import re
 from ..workspace.work_item_links import WORK_LINK
-from ..github import contributions
+from ..github import contributions, visibility
 from ..github import rate_limit as github_rate
 from . import mac_alerts
 from . import actors as notification_actors
@@ -79,6 +79,7 @@ def init_db(con):
         con.execute("ALTER TABLE notifications ADD COLUMN activity TEXT NOT NULL DEFAULT ''")
     if 'commit_url' not in columns:
         con.execute("ALTER TABLE notifications ADD COLUMN commit_url TEXT NOT NULL DEFAULT ''")
+    visibility.init_db(con)
     mac_alerts.init_db(con)
 
 
@@ -377,6 +378,13 @@ class Monitor:
             alerts = []
             with self.db_conn() as con:
                 con.execute('BEGIN IMMEDIATE')
+                hiding = visibility.enabled(con)
+                if hiding:
+                    for entry in raw or []:
+                        visibility.observe(con, entry.get('repository') or {})
+                    for _, _, entry in followed:
+                        visibility.observe(con, ((entry.get('followed_pr') or {}).get('base') or {}).get('repo') or {})
+                scope = visibility.Scope(con)
                 seq = con.execute('SELECT COALESCE(MAX(alert_seq),0) FROM notifications').fetchone()[0]
                 for item in items:
                     old = con.execute('SELECT * FROM notifications WHERE username=? AND thread_id=?', (username, item['thread_id'])).fetchone()
@@ -394,10 +402,11 @@ class Monitor:
                         alert_seq = old['alert_seq']
                     elif account:
                         # First run imports the inbox quietly; new events re-open a thread.
-                        seq += 1
-                        alert_seq = seq
                         item['unread'] = 1
-                        alerts.append(item)
+                        if scope.allows(item['repo']):
+                            seq += 1
+                            alert_seq = seq
+                            alerts.append(item)
                     con.execute('''INSERT OR REPLACE INTO notifications
                         (username,thread_id,title,repo,kind,reason,url,updated_at,revision,unread,alert_seq,comment_url,commit_url,activity)
                         VALUES (:username,:thread_id,:title,:repo,:kind,:reason,:url,:updated_at,:revision,:unread,:alert_seq,:comment_url,:commit_url,:activity)''',
@@ -457,15 +466,18 @@ class Monitor:
 
     def snapshot(self):
         with self.db_conn() as con:
+            con.execute('BEGIN')
             opts = self.settings(con)
             status = dict(con.execute('SELECT * FROM notification_monitor WHERE id=1').fetchone())
+            if opts.get(visibility.KEY) and status.get('error'):
+                status['error'] = 'Notification check incomplete. Check your connection and GitHub sign-in.'
             username = (opts.get('github_username') or status['username']).lower()
-            items = [dict(r) for r in con.execute('SELECT * FROM notifications WHERE username=? ORDER BY unread DESC,updated_at DESC LIMIT 200', (username,))]
-            unread = con.execute('SELECT count(*) FROM notifications WHERE username=? AND unread=1', (username,)).fetchone()[0]
+            items = [dict(r) for r in con.execute('SELECT * FROM visible_notifications WHERE username=? ORDER BY unread DESC,updated_at DESC LIMIT 200', (username,))]
+            unread = con.execute('SELECT count(*) FROM visible_notifications WHERE username=? AND unread=1', (username,)).fetchone()[0]
             latest = con.execute('SELECT COALESCE(MAX(alert_seq),0) FROM notifications WHERE username=?', (username,)).fetchone()[0]
             focus = mac_alerts.focus_status(con)
             retry_at = github_rate.active(con)
-        return {'items': items, 'focus': focus, 'unread': unread, 'latest': latest, 'username': username,
+        return {visibility.KEY: opts.get(visibility.KEY, False), 'items': items, 'focus': focus, 'unread': unread, 'latest': latest, 'username': username,
                 'status': status, 'enabled': opts['notifications_enabled'],
                 'desktop': opts['desktop_notifications'], 'interval': opts['notification_interval'],
                 'github_retry_at': retry_at}
@@ -498,7 +510,7 @@ class Monitor:
             if not selection:
                 return {'marked': 0, 'unverified': 0}
             placeholders = ','.join('?' for _ in selection)
-            rows = con.execute(f"""SELECT thread_id,revision,kind,url FROM notifications
+            rows = con.execute(f"""SELECT thread_id,revision,kind,url FROM visible_notifications
                                    WHERE username=? AND unread=1 AND kind IN ('PullRequest','Issue')
                                    AND thread_id IN ({placeholders})""", (username, *selection)).fetchall()
         candidates = []

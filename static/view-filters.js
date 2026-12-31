@@ -58,6 +58,10 @@ function queueFilterSave() {
   clearTimeout(filterSaveTimer); filterSaveTimer = setTimeout(flushFilterSave, 350);
 }
 async function flushFilterSave() {
+  if (state.data?.settings?.hide_private_repositories) {
+    filterSavePending = false;
+    return;
+  }
   if (filterSaving || !filterSavePending) return;
   const snapshot = JSON.parse(JSON.stringify(savedViewFilters));
   filterSaving = true; filterSavePending = false;
