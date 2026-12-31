@@ -55,17 +55,31 @@ async function buildAIContext(data, sources, range, onSnapshot) {
   ]);
   const account = (data.settings.last_synced_user || '').toLowerCase();
   const currentAccount = data.contributions?.username || '';
-  const tasks = data.tasks.filter(task => task.source === 'manual' || currentAccount === account);
+  const tasks = data.tasks.flatMap(task => {
+    if (task.source === 'manual') return [task];
+    if (!account || currentAccount !== account || !task.account_roles?.length) return [];
+    return [{...task, role_author:task.account_roles.includes('author'),
+      role_review:task.account_roles.includes('review'), role_assigned:task.account_roles.includes('assigned')}];
+  });
+  const missingRoles = tasks.length < data.tasks.length && sources.some(source => ['prs','issues','completed','daily'].includes(source));
   const dateOf = timestamp => workspaceTimeParts(timestamp, zone)?.day || '';
   const inDates = timestamp => {
     const day = dateOf(timestamp);
     return day >= range.start && day <= range.end;
   };
   const sections = [];
+  const groupsByView = {};
+  const record = (item, stamp, labels = []) => {
+    const url = aiGitHubLink(item.url);
+    const repo = item.repo || url.split('/').slice(3, 5).join('/');
+    const pr = item.kind === 'pr' && item.github_state === 'open';
+    return {repo, url, title:aiContextText(item.title, 180), stamp, labels, pr,
+      draft:pr && item.is_draft != null ? !!item.is_draft : null};
+  };
   let dailyReport;
   if (dailySnapshot) {
     if (dailySnapshot.username !== currentAccount) throw Error('Refresh Workdesk to load the current GitHub account.');
-    const report = dailyWorkReport(data, range, dailySnapshot);
+    const report = dailyWorkReport({...data, tasks}, range, dailySnapshot);
     dailyReport = report;
     const [activity, ...queues] = report.sections;
     const groups = [
@@ -84,12 +98,16 @@ async function buildAIContext(data, sources, range, onSnapshot) {
   if (sources.includes('prs')) {
     const current = tasks.filter(task => task.kind === 'pr' && task.github_state === 'open');
     for (const [role, title] of [['role_author','My open PRs'], ['role_review','Open PRs requesting my review']]) {
+      groupsByView[role === 'role_author' ? 'prs' : 'reviews'] = current.filter(task => task[role])
+        .map(task => record(task, task.created_at));
       sections.push({title, rows:current.filter(task => task[role]).map(task =>
         aiRow(task, task.is_draft ? 'Draft' : '', 'Opened ' + dateOf(task.created_at)))});
     }
   }
   if (sources.includes('issues')) {
     const current = tasks.filter(task => task.kind === 'issue' && task.github_state === 'open' && (task.role_author || task.role_assigned));
+    groupsByView.issues = current.filter(t => t.role_assigned).map(t => record(t, t.created_at));
+    groupsByView.authored_issues = current.filter(t => t.role_author).map(t => record(t, t.created_at));
     sections.push({title:'Current open issues', summary:'Assigned to me ' + current.filter(t => t.role_assigned).length,
       rows:current.map(task => aiRow(task,
         [task.role_author && 'Author', task.role_assigned && 'Assignee'].filter(Boolean).join(', '), 'Opened ' + dateOf(task.created_at)))});
@@ -103,6 +121,7 @@ async function buildAIContext(data, sources, range, onSnapshot) {
       const key = aiContextText(event.type, 30) || 'other';
       counts.set(key, (counts.get(key) || 0) + 1);
     }
+    groupsByView.contributions = evidence.map(({item, event}) => record(item, event.date, [event.type || 'Contribution']));
     sections.push({title:'Contribution evidence',
       summary:[...counts].map(([type, count]) => `${type} ${count}`).join(' · '),
       rows:evidence.map(({item, event}) => aiRow({...item, url:event.url || item.url}, dateOf(event.date),
@@ -111,6 +130,8 @@ async function buildAIContext(data, sources, range, onSnapshot) {
   if (inbox) {
     if (currentAccount && inbox.username !== currentAccount) throw Error('Refresh the notification inbox for the current account.');
     const items = inbox.items.filter(item => inDates(item.updated_at));
+    groupsByView.notifications = items.map(item => record(item, item.updated_at,
+      [item.unread ? 'Unread' : 'Read', (item.reason || '').replaceAll('_', ' ')]));
     sections.push({title:'Recent notifications', summary:`Current inbox unread total ${inbox.unread}. Workdesk supplies up to 200 inbox items.`,
       rows:items.map(item => aiRow(item, dateOf(item.updated_at), item.unread ? 'Unread' : 'Read', item.reason))});
   }
@@ -118,6 +139,9 @@ async function buildAIContext(data, sources, range, onSnapshot) {
     const completed = tasks.filter(task => task.source === 'manual' ? task.local_status === 'done'
       : ['merged','closed','closed_unknown'].includes(task.github_state)).filter(task => inDates(task.closed_at))
       .sort((a, b) => Date.parse(b.closed_at) - Date.parse(a.closed_at));
+    if (completed.every(task => task.source === 'github')) {
+      groupsByView.completed = completed.map(task => record(task, task.closed_at, [task.github_state]));
+    }
     sections.push({title:'Completed work', rows:completed.map(task => aiRow(task,
       dateOf(task.closed_at), task.kind, task.source === 'manual' ? 'Done' : task.github_state))});
   }
@@ -127,9 +151,11 @@ async function buildAIContext(data, sources, range, onSnapshot) {
   const last = data.runs.find(run => run.finished_at && ['success','limited','partial'].includes(run.status));
   const header = [
     `Workdesk date range ${range.start} – ${range.end} (${workspaceTimeZoneLabel(zone, data.settings)}).`,
+    currentAccount ? `Saved GitHub account @${currentAccount}.` : '',
     dailySnapshot ? `Daily Work hours ${range.from}–${range.to}.` : '',
     data.settings.hide_private_repositories ? 'Private and unverified repositories are hidden.' : '',
     'Open PRs and issues are current snapshots when included.',
+    missingRoles ? 'Unverified account roles omitted. Sync GitHub to refresh them.' : '',
     last ? `Last GitHub sync ${last.finished_at} (${last.status}). Coverage depends on local sync history.`
       : 'No completed GitHub sync is recorded. Only available local records are shown.',
   ].filter(Boolean).join('\n');
@@ -142,9 +168,37 @@ async function buildAIContext(data, sources, range, onSnapshot) {
     section.text = aiContextSection(section.title, section.rows, budget, section.summary);
     remaining -= section.text.length;
   });
-  onSnapshot?.({header, sections, dailyReport});
+  onSnapshot?.({header, sections, dailyReport, groupsByView, missingRoles, account:currentAccount,
+    hidden:data.settings.hide_private_repositories});
   const totals = sections.map(section => section.title + ' = ' + section.rows.length).join(' | ');
   return [header, ...sections.map(section => section.text), 'Totals by section (entries): ' + totals].join('\n\n');
+}
+
+// Keep full counts in the expandable attachment even when a chat snapshot has to be shortened.
+function aiWorkSnapshot(snapshot, starter, sources, range) {
+  if (!snapshot?.groupsByView || !Object.keys(snapshot.groupsByView).length || sources.includes('daily')
+      || sources.some(source => !Object.hasOwn(snapshot.groupsByView, source))) return '';
+  const groups = {};
+  const current = sources.every(source => ['prs','issues'].includes(source));
+  const coverage = (snapshot.account ? 'Saved for @' + snapshot.account + '. ' : '') +
+    (snapshot.missingRoles ? 'Unverified roles omitted. Sync GitHub to refresh them. ' : '') + (current ? 'Current snapshot. ' : range.start + ' – ' + range.end + '. ') +
+    snapshot.header.split('\n').at(-1) +
+    (sources.includes('notifications') ? ' Inbox limited to 200 notifications.' : '') +
+    (snapshot.hidden ? ' Private and unverified repositories hidden.' : '');
+  let remaining = 38000;
+  let partial = false;
+  for (const [view, rows] of Object.entries(snapshot.groupsByView)) {
+    groups[view] = [];
+    let budget = Math.floor(remaining / (Object.keys(snapshot.groupsByView).length - Object.keys(groups).length + 1));
+    for (const row of rows) {
+      const size = JSON.stringify(row).length + 1;
+      if (size > budget) { partial = true; break; }
+      groups[view].push(row);
+      budget -= size;
+      remaining -= size;
+    }
+  }
+  return JSON.stringify({starter, groups, coverage:coverage + (partial ? ' Partial attachment. Expand source records for all items.' : '')});
 }
 
 // Show exact source records in the current tab without saving the snapshot in chat history.
@@ -224,5 +278,6 @@ function aiDailySummary(report) {
   }
   const dates = new Intl.DateTimeFormat('en-GB', {day:'numeric', month:'short', year:'numeric', timeZone:'UTC'});
   const period = dates.formatRange(new Date(report.start), new Date(report.end));
-  return {period, hours:report.from + '–' + report.to, zone:report.zoneLabel, groups};
+  const blockers = queues.flatMap(section => section.items).filter(item => item.id.startsWith('blocker:')).length;
+  return {period, blockers, hours:report.from + '–' + report.to, zone:report.zoneLabel, groups};
 }

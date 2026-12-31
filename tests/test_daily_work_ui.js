@@ -263,7 +263,7 @@ test('the offline picker finds capitals and regional cities with their distinct 
 
 test('DeskMate keeps a large Daily Work section, distinguishes reviews and respects hours', async () => {
   const timestamp = '2025-12-12T09:30:00Z';
-  const items = Array.from({length:120}, (_, i) => task(i+1, {title:'Example '.repeat(12),
+  const items = Array.from({length:120}, (_, i) => task(i+1, {account_roles:['author'], title:'Example '.repeat(12),
     created_at:timestamp, closed_at:timestamp, github_state:'merged'}));
   const data = {settings:{workspace_timezone:'UTC',last_synced_user:'fixture',hide_private_repositories:true},
     tasks:items, repositories:['example/demo'], runs:[], contributions:{username:'fixture',items:[
@@ -301,4 +301,27 @@ test('Daily Work summary counts a PR once across days but preserves separate rev
   assert.equal(groups.reviewed.count, 1);
   assert.equal(groups.requested.count, 1);
   assert.equal(entries.length, 3);
+});
+
+test('DeskMate scopes roles to the synced account and preserves mixed manual attachments', async () => {
+  const ctx = vm.createContext({URL, URLSearchParams});
+  for (const file of ['time-zone-cities.js','time-zone.js','ai-context.js']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../static', file),'utf8'), ctx);
+  }
+  const data = {settings:{workspace_timezone:'UTC',last_synced_user:'sample'}, runs:[],
+    contributions:{username:'sample'}, tasks:[
+      task(1, {account_roles:['review']}), task(2, {account_roles:['author'],is_draft:true}), task(3),
+      {source:'manual',local_status:'done',closed_at:'2026-12-02T00:00:00Z',title:'Manual item'}]};
+  const range = {start:'2026-12-01',end:'2026-12-31'};
+  let snapshot;
+  const text = await ctx.buildAIContext(data,['prs','completed'],range, value => {snapshot=value;});
+  assert.match(text, /Manual item/);
+  assert.match(text, /Saved GitHub account @sample/);
+  assert.equal(ctx.aiWorkSnapshot(snapshot,null,['prs','completed'],range),'');
+  const {groups} = JSON.parse(ctx.aiWorkSnapshot(snapshot,'prs',['prs'],range));
+  assert.equal(groups.prs.length,1);
+  assert.equal(groups.prs[0].draft,true);
+  assert.match(groups.prs[0].url,/pull\/2$/);
+  assert.match(groups.reviews[0].url,/pull\/1$/);
+  assert.ok(!text.includes('Example 3'));
 });

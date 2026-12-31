@@ -31,17 +31,13 @@ For iPhone and Android, follow the [private access guide](../PHONE_ACCESS.md). K
 
 For iPhone or Android, enable [phone chat and shared history](../PHONE_ACCESS.md#optional-deskmate-and-history) on the Mac after connecting a model.
 
-New installations default to [NVIDIA Nemotron 3 Nano 4B](https://ollama.com/library/nemotron-3-nano:4b). Install and start [Ollama](https://ollama.com/download) on the Workdesk computer, then download the model once in a terminal.
+New installations default to [NVIDIA Nemotron 3 Nano 4B](https://ollama.com/library/nemotron-3-nano:4b). [Qwen3 8B](https://ollama.com/library/qwen3:8b) is optional. Install and start [Ollama](https://ollama.com/download) on the Workdesk computer. In **Settings & backup → DeskMate connections**, choose either model. Select **Download** if needed (2.9 GB for Nemotron or 5.2 GB for Qwen). When it finishes, choose **Use connection**. Downloading alone keeps your current model active.
 
-```sh
-ollama pull nemotron-3-nano:4b
-```
-
-Open **DeskMate** to chat. This preset uses the local Ollama service at `127.0.0.1:11434` without an API key. If the model is unavailable, DeskMate reports the error. It never switches providers automatically. Optional lookups can still contact external services.
+Both presets use the local Ollama service at `127.0.0.1:11434` without an API key. If the model is unavailable, DeskMate reports the error. It never switches providers automatically. Optional lookups can still contact external services.
 
 Drag the closed DeskMate button to move it, or click it to open the chat. Drag the title bar to move the window and its top-left corner to resize it. Your browser remembers the button and window positions separately. Double-click the title bar to return to the bottom right.
 
-Existing installations keep the selected connection. To switch, open **Settings & backup → DeskMate connections**, select **Nemotron 3 Nano 4B**, then choose **Use connection**. Other options include ChatGPT sign-in, OpenAI or Claude API keys and OpenAI-compatible servers. For another Ollama model, use `http://127.0.0.1:11434/v1` and enter its installed model name.
+Existing installations keep the selected connection. To switch, open **Settings & backup → DeskMate connections**, select a model, then choose **Use connection**. Other options include ChatGPT sign-in, OpenAI or Claude API keys and OpenAI-compatible servers. For another Ollama model, use `http://127.0.0.1:11434/v1` and enter its installed model name.
 
 ### ChatGPT sign-in
 
@@ -72,6 +68,8 @@ The combined question has a limit of 18,000 characters. **Extract work items** i
 With **Message** empty, press **↑** to recall your latest question across all saved chats, even in **New chat**. Keep pressing **↑** for older questions or use **↓** for newer ones. Moving past the newest clears the box. Pressing **↓** in an empty box starts with the oldest. Edit the text and choose **Send** when ready. Recalling a prompt does not load the old conversation or contact the model. Deleting a chat removes its prompts from recall. Older chats without individual turn times are grouped by their last update.
 
 Type any question in **Message**, or pick an example to fill in an editable draft. **More examples** includes review requests, assigned issues and stand-up updates. Examples preselect relevant Workdesk sources. Check or change the sources and dates under **Extra context** before choosing **Send**. Attachments contain selected titles, statuses, timestamps, and links. Open pull requests and issues reflect current state. When an attachment reaches its size limit, Workdesk includes record counts and as many recent rows as fit.
+
+For personal work lists, DeskMate uses the selected model to interpret the question. This can add a model call. Workdesk formats the counts, draft flags and linked records. Expand a repository to see its items. Authored open PRs, review requests and open issues use account-scoped public GitHub search. A date filter on these open lists applies to the opening date. Questions about activity, priorities, notifications or PR blockers use saved public records with coverage notes. Select **Extra context** to use a specific snapshot, including private records when visible. Only select records you want to share with your provider. After upgrading, run **Sync GitHub** to verify the account for previously saved PRs and issues. DeskMate omits unverified roles from saved summaries.
 
 **Summarize my Daily Work** counts distinct work items and review targets within each group. Multiple updates to a PR appear once, with the latest status. DeskMate shows a few linked examples from different repositories and keeps every activity entry under **Source records** for the current session. Editing the example prompt switches to a free-form answer.
 

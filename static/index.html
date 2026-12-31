@@ -243,6 +243,7 @@
               <p id="ai-current-provider" role="status">Choose a connection to configure its model.</p>
               <div id="ai-provider-list">
                 <button type="button" data-provider="nemotron">Nemotron 3 Nano 4B <span>Local · default</span></button>
+                <button type="button" data-provider="qwen">Qwen3 8B <span>Local · optional</span></button>
                 <button type="button" data-provider="chatgpt">ChatGPT <span>Plan sign-in</span></button>
                 <button type="button" data-provider="openai">OpenAI <span>API key</span></button>
                 <button type="button" data-provider="claude">Claude <span>API key</span></button>
@@ -250,10 +251,10 @@
               </div>
             </div>
             <div>
-              <h2>Local model</h2>
-              <p>NVIDIA Nemotron 3 Nano 4B runs on this computer with <a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">Ollama</a>. No API key is needed.</p>
-              <p>Start Ollama and download the model once in a terminal.</p>
-              <code>ollama pull nemotron-3-nano:4b</code>
+              <h2>Local models</h2>
+              <p>Start <a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">Ollama</a> on this computer, then choose a model to download or use. No API key is needed.</p>
+              <p>Nemotron 3 Nano 4B · 2.9 GB<br>Qwen3 8B · 5.2 GB</p>
+              <p>Downloading a model leaves your current connection active until you choose Use connection.</p>
               <details><summary>Cloud plans</summary>
               <p><a href="https://chatgpt.com/pricing/" target="_blank" rel="noopener noreferrer">ChatGPT plans</a> · Free, Go, Plus, Pro, Business, Enterprise and Edu. Model access depends on your account.</p>
               <p><a href="https://claude.com/pricing" target="_blank" rel="noopener noreferrer">Claude plans</a> · Free, Pro, Max, Ultra, Team, Enterprise and Education</p>
@@ -500,12 +501,16 @@
         <form id="ai-settings-form">
           <label>Connection<select id="ai-provider">
             <option value="nemotron">NVIDIA Nemotron 3 Nano 4B · Local</option>
+            <option value="qwen">Qwen3 8B · Local</option>
             <option value="chatgpt">ChatGPT account · OAuth</option>
             <option value="openai">OpenAI · API key</option>
             <option value="claude">Claude · API key</option>
             <option value="compatible">Ollama / OpenAI-compatible API</option>
           </select></label>
-          <p class="ai-note" id="ai-nemotron-note" hidden>Runs locally with Ollama. Start Ollama and run <code>ollama pull nemotron-3-nano:4b</code> once on this computer.</p>
+          <div id="ai-nemotron-note" hidden>
+            <p class="ai-note" id="ai-local-status" role="status"></p>
+            <button type="button" class="button" id="ai-download" hidden>Download</button>
+          </div>
           <div id="ai-oauth-controls">
             <p class="ai-note" id="ai-oauth-label"></p>
             <button id="ai-oauth-start" class="ai-oauth-button" type="button">Continue with ChatGPT</button>

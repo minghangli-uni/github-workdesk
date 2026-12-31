@@ -19,7 +19,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 import uuid
 
 from . import chat_lookup
-from . import daily_summary
+from . import daily_summary, work_queries
 from . import review_queue
 from . import work_profile
 from . import work_report as ai_work_report
@@ -39,7 +39,8 @@ OLLAMA_URL = 'http://127.0.0.1:11434'
 LOCAL_ENDPOINT = OLLAMA_URL + '/v1'
 DEFAULT_PROVIDER = 'nemotron'
 NEMOTRON_MODEL = 'nemotron-3-nano:4b'
-DEFAULT_MODELS = {DEFAULT_PROVIDER: NEMOTRON_MODEL, 'chatgpt': '', 'openai': 'gpt-6.1-terra',
+LOCAL_MODELS = {DEFAULT_PROVIDER: NEMOTRON_MODEL, 'qwen': 'qwen3:8b'}
+DEFAULT_MODELS = {**LOCAL_MODELS, 'chatgpt': '', 'openai': 'gpt-6.1-terra',
                   'claude': 'claude-sonnet-4-6', 'compatible': ''}
 INSTRUCTIONS = (
     'Use the requested output language and format, including on follow-ups, otherwise use the user’s language. '
@@ -215,6 +216,8 @@ class Assistant:
         self.chat_slots = threading.BoundedSemaphore(2)
         self.turn_lock = threading.Lock()
         self.active_turns = {}
+        self.download_lock = threading.Lock()
+        self.download = {}
         self.attempt = None
         self.oauth_error = ''
 
@@ -273,13 +276,54 @@ class Assistant:
                             'error': self.oauth_error},
             }
 
+    def local_models(self):
+        try:
+            data = json_response(OLLAMA_URL + '/api/tags', local=True, timeout=3)
+            names = {row.get('name') for row in data.get('models', []) if isinstance(row, dict)}
+        except AIError:
+            raise AIError('Start Ollama on this computer, then retry.', 502) from None
+        with self.download_lock:
+            return {'installed': [key for key, tag in LOCAL_MODELS.items() if tag in names],
+                    'download': dict(self.download)}
+
+    def download_model(self, provider):
+        if not isinstance(provider, str) or provider not in LOCAL_MODELS:
+            raise AIError('Choose a built-in local model.')
+        with self.download_lock:
+            if self.download.get('running'):
+                raise AIError('A model is already downloading.', 409)
+            self.download = {'provider': provider, 'running': True}
+            threading.Thread(target=self._pull, args=(provider,), daemon=True).start()
+        return {'started': True}
+
+    def _pull(self, provider):
+        try:
+            with upstream(OLLAMA_URL + '/api/pull', local=True, timeout=120,
+                          body={'model': LOCAL_MODELS[provider], 'stream': True}) as response:
+                for line in response:
+                    event = json.loads(line)
+                    if event.get('error'):
+                        break
+                    if event.get('status') == 'success':
+                        with self.download_lock:
+                            self.download = {}
+                        return
+                    total, done = event.get('total'), event.get('completed')
+                    if type(total) is int and type(done) is int and 0 <= done <= total and total:
+                        with self.download_lock:
+                            self.download['percent'] = int(100 * done / total)
+        except (ValueError, OSError, AttributeError):
+            pass
+        with self.download_lock:
+            self.download = {'provider': provider, 'failed': True}
+
     def configure(self, payload):
         provider = payload.get('provider')
         model = payload.get('model', '')
         key = payload.get('key', '')
         if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
             raise AIError('Choose a supported model provider.')
-        if provider == 'nemotron':
+        if provider in LOCAL_MODELS:
             # The built-in local model has no configurable endpoint or credentials.
             with self.db(write=True) as con:
                 self.write(con, 'provider', provider)
@@ -640,7 +684,7 @@ class Assistant:
                     del self.active_turns[key]
 
     def _chat(self, payload, *, add_work=None, lookup=None, work_report=None, zulip_lookup=None, profile_lookup=None,
-              today=None, active_only=False, review_client=None, zone=None, interrupted=None, finish=lambda: None):
+              today=None, active_only=False, workspace=None, review_client=None, zone=None, interrupted=None, finish=lambda: None):
         provider = payload.get('provider')
         if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
             raise AIError('Choose a supported model provider.')
@@ -750,7 +794,29 @@ class Assistant:
                                           if (found := user_link(prompt['content']))), None)
                     if previous_link:
                         instructions += zulip_search.FOLLOW_UP_INSTRUCTIONS
-            if context_only and payload.get('daily_summary') is True:
+            query = None
+            snapshot = context_only and payload.get('work_snapshot') is True
+            if (workspace and payload.get('work_queries') is True and not link and 'zulip' not in routes
+                    and (snapshot or not payload.get('context'))):
+                try:
+                    if snapshot:
+                        query = work_queries.snapshot_query(payload, generate, today, zone)
+                    else:
+                        request = work_queries.interpret(generate, payload['messages'], today)
+                        if request:
+                            self.check_visibility(payload)
+                            check_turn(interrupted)
+                            query = workspace(request, today, zone)
+                except AIError:
+                    raise
+                except ValueError:
+                    query = 'I couldn’t verify the requested filters. Please specify the repository and date range.'
+            if query:
+                self.check_visibility(payload)
+                check_turn(interrupted)
+                answer, plan = query, None
+                lookups = ['snapshot' if snapshot else 'workspace']
+            elif context_only and payload.get('daily_summary') is True:
                 try:
                     summary = daily_summary.read(payload['context'])
                 except ValueError:
@@ -772,6 +838,8 @@ class Assistant:
 
                     return self.add_chat_work(payload, action, previous, verify, save_work)
                 plan = chat_lookup.read_request(answer) if routes or offer_zulip else None
+            if plan and plan['lookup'] == 'github' and str(plan.get('repo')).lower() == 'owner/repo':
+                answer, plan = 'Please specify the GitHub repository or select a Workdesk source.', None
             if (plan and plan['lookup'] == 'github' and plan.get('personal') in ('review', 'review_and_mentions')
                     and review_client and 'reviews' in routes):
                 plan = {**plan, 'lookup': 'reviews', 'sources': ['github']}
@@ -833,17 +901,19 @@ class Assistant:
         return result
 
     def complete(self, provider, model, key, saved, messages, *, instructions=INSTRUCTIONS, interrupted=None):
-        if provider == 'nemotron':
+        if provider in LOCAL_MODELS:
             try:
-                # Allow room for lookup instructions, chat history and a workspace snapshot.
+                planning = instructions == work_queries.GUIDE
                 data = json_response(OLLAMA_URL + '/api/chat', local=True, timeout=180, body={
-                    'model': NEMOTRON_MODEL, 'stream': False, 'think': False,
+                    'model': LOCAL_MODELS[provider], 'stream': False, 'think': False,
+                    **({'format': work_queries.SCHEMA} if planning else {}),
                     'messages': [{'role': 'system', 'content': instructions}, *messages],
-                    'options': {'num_ctx': 32768, 'num_predict': 128 if instructions == daily_summary.GUIDE else 4096,
-                                'temperature': 0.2}})
+                    'options': {'num_ctx': 8192 if planning else 32768,
+                                'num_predict': 160 if planning else 128 if instructions == daily_summary.GUIDE else 4096,
+                                'temperature': 0 if planning else 0.2}})
             except AIError as error:
-                raise AIError('Could not run Nemotron 3 Nano 4B. Start Ollama on the Workdesk computer '
-                              'and run ollama pull nemotron-3-nano:4b, then try again.', error.status) from None
+                raise AIError('Start Ollama and download the local model in Settings, or run '
+                              f'ollama pull {LOCAL_MODELS[provider]} on this computer.', error.status) from None
             return data.get('message', {}).get('content', '')
         if provider in ('chatgpt', 'openai'):
             body = {'model': model, 'input': messages, 'instructions': instructions, 'store': False}

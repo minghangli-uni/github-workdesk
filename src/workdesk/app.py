@@ -36,7 +36,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import PROJECT_ROOT as ROOT
 from .ai import assistant as ai_assistant
 from .ai import chat_lookup, voice_dictation
-from .ai import work_profile
+from .ai import work_profile, work_queries
 from .ai import work_report as ai_work_report
 from .github import contributions, pr_dependencies, pr_readiness, sync_diagnostics, visibility
 from .github import rate_limit as github_rate
@@ -149,6 +149,10 @@ def init_db():
           labels TEXT NOT NULL DEFAULT '[]',
           snoozed_until TEXT,
           bookmarked INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS github_task_roles (
+          username TEXT NOT NULL, task_id TEXT NOT NULL, role TEXT NOT NULL,
+          PRIMARY KEY(username,task_id,role)
         );
         CREATE INDEX IF NOT EXISTS tasks_updated ON tasks(updated_at DESC);
         CREATE INDEX IF NOT EXISTS tasks_repo ON tasks(repo);
@@ -383,6 +387,29 @@ def build_ai_work_profile(plan, messages, zulip_lookup):
     return work_profile.collect(plan, messages, zone, ai_github_client, zulip_lookup)
 
 
+def public_work_repositories(github, repos):
+    found = set()
+    for offset in range(0, min(80, len(repos)), 20):
+        batch = repos[offset:offset + 20]
+        fields = []
+        for index, repo in enumerate(batch):
+            owner, name = repo.split('/')
+            fields.append(f'r{index}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ visibility }}')
+        try:
+            data = github.graphql('query WorkdeskReportVisibility { ' + ' '.join(fields) + ' }').get('data') or {}
+        except (OSError, RuntimeError, ValueError):
+            break
+        found.update(repo for index, repo in enumerate(batch)
+                     if (data.get(f'r{index}') or {}).get('visibility') == 'PUBLIC')
+    return found
+
+
+def query_workspace(plan, today, zone):
+    with closing(db_conn()) as con:
+        return work_queries.answer(con, ai_github_client(), get_settings(con), plan, today, zone,
+                                   public_work_repositories)
+
+
 def build_ai_work_report(plan):
     client = None
     verified_login = None
@@ -403,20 +430,7 @@ def build_ai_work_report(plan):
         github = verified_client(account)
         if not github:
             return set()
-        found = set()
-        for offset in range(0, min(80, len(repos)), 20):
-            batch = repos[offset:offset + 20]
-            fields = []
-            for index, repo in enumerate(batch):
-                owner, name = repo.split('/')
-                fields.append(f'r{index}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ visibility }}')
-            try:
-                data = github.graphql('query WorkdeskReportVisibility { ' + ' '.join(fields) + ' }').get('data') or {}
-            except (OSError, RuntimeError, ValueError):
-                break
-            found.update(repo for index, repo in enumerate(batch)
-                         if (data.get(f'r{index}') or {}).get('visibility') == 'PUBLIC')
-        return found
+        return public_work_repositories(github, repos)
 
     def public_issues(account, orgs, repos, start, end):
         github = verified_client(account)
@@ -495,7 +509,10 @@ def normalize_gh(item, role, client=None):
     }
 
 
-def merge_gh_task(con, item, role, now):
+def merge_gh_task(con, item, role, now, username=None):
+    if username:
+        # Global dashboard flags predate account switching. Record only roles observed for this login.
+        con.execute('INSERT OR IGNORE INTO github_task_roles VALUES (?,?,?)', (username.lower(), item['id'], role))
     existing = con.execute('SELECT * FROM tasks WHERE id=?', (item['id'],)).fetchone()
     role_col = {'author': 'role_author', 'review': 'role_review', 'assigned': 'role_assigned'}[role]
     if not existing:
@@ -676,7 +693,7 @@ def sync_github(client=None):
                 items = [normalize_gh(raw, role, client) for raw in results]
                 with db_conn() as con:
                     for item in items:
-                        outcome = merge_gh_task(con, item, role, now)
+                        outcome = merge_gh_task(con, item, role, now, username)
                         if outcome in counts:
                             counts[outcome] += 1
                         if item['kind'] == 'pr':
@@ -737,6 +754,12 @@ def sync_github(client=None):
         if retry_at:
             errors.append(github_rate.MESSAGE)
         with db_conn() as con:
+            for role, complete, ids in (('review', review_complete, review_ids), ('assigned', assigned_complete, assigned_ids)):
+                if complete:
+                    saved = con.execute('SELECT task_id FROM github_task_roles WHERE username=? AND role=?',
+                                        (username.lower(), role)).fetchall()
+                    con.executemany('DELETE FROM github_task_roles WHERE username=? AND role=? AND task_id=?',
+                                    ((username.lower(), role, row[0]) for row in saved if row[0] not in ids))
             old = con.execute("SELECT * FROM tasks WHERE source='github' AND (role_review=1 OR role_assigned=1)").fetchall()
             for task in old:
                 if task['role_review'] and review_complete and task['id'] not in review_ids:
@@ -1018,6 +1041,10 @@ def dashboard(filters):
             run['warnings'] = json.loads(run['warnings'])
         snapshots = [dict(x) for x in con.execute('SELECT * FROM snapshots ORDER BY id DESC LIMIT 90')][::-1]
         account = contributions.account(con)
+        roles = work_queries.account_roles(con, account)
+        for task in data:
+            if task['source'] == 'github':
+                task['account_roles'] = roles.get(task['id'], [])
         sync = {**SYNC_STATE, 'retry_at': github_rate.active(con)}
         if scope.hidden:
             # Historical totals and free-form diagnostics can include hidden work.
@@ -1675,6 +1702,8 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
     def ai_get(self, uri):
         if not self.allowed_host():
             return self.send_json({'error': 'AI Assistant is available on this Workdesk computer.'}, 403)
+        if uri.path == '/api/ai/local-models' and HOSTED_TOKEN_PROVIDER is None:
+            return self.send_json(AI.local_models())
         if uri.path == '/api/ai/settings':
             return self.send_json(AI.settings())
         if uri.path == '/api/ai/prompts':
@@ -1727,6 +1756,8 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
             raise ai_assistant.AIError('A valid JSON request is required.') from None
         if not isinstance(payload, dict):
             raise ai_assistant.AIError('Expected a JSON object.')
+        if path == '/api/ai/local-models' and HOSTED_TOKEN_PROVIDER is None:
+            return self.send_json(AI.download_model(payload.get('provider')))
         if path == '/api/ai/settings':
             return self.send_json(AI.configure(payload))
         if path == '/api/ai/chats/delete':
@@ -1755,7 +1786,7 @@ class Handler(WorkdeskAPI, BaseHTTPRequestHandler):
                     zone = settings.get('workspace_timezone', '')
                     return zulip_search.search(ZULIP, payload.get('zulip_connection'), plan, zone)
 
-                return self.send_json(AI.chat(payload, lookup=lookup_public_github, work_report=build_ai_work_report,
+                return self.send_json(AI.chat(payload, workspace=query_workspace, lookup=lookup_public_github, work_report=build_ai_work_report,
                                               zulip_lookup=search_zulip, profile_lookup=build_ai_work_profile,
                                               today=today, add_work=add_work, review_client=ai_github_client,
                                               zone=workspace_zone))
@@ -1841,19 +1872,19 @@ def phone_chat(path, query, payload):
         provider = settings['provider']
         active = settings['providers'][provider]
         ready = (settings['chatgpt']['eligible'] if provider == 'chatgpt'
-                 else provider in ('nemotron', 'compatible') or active['has_key'])
+                 else provider in (*ai_assistant.LOCAL_MODELS, 'compatible') or active['has_key'])
         return {'provider': provider, 'model': active['model'], 'connection': active['connection'],
                 'ready': bool(active['model'] and ready)}
     if path == '/api/ai/chat/interrupt':
         return AI.interrupt(payload, active_only=True)
     fields = {visibility.KEY, 'provider', 'connection', 'chat_id', 'revision', 'messages', 'context',
-              'context_only', 'daily_summary', 'turn_id', 'refined'}
+              'context_only', 'daily_summary', 'work_snapshot', 'work_queries', 'turn_id', 'refined'}
     if path != '/api/ai/chat' or not isinstance(payload, dict) or 'chat_id' not in payload or payload.keys() - fields:
         raise ai_assistant.AIError('Only text chat is available on this device.', 400)
     with closing(db_conn()) as con:
         zone = ai_work_report.workspace_zone(get_settings(con))
         today = datetime.now(zone).date()
-    return AI.chat(payload, active_only=True, lookup=lookup_public_github,
+    return AI.chat(payload, active_only=True, workspace=query_workspace, lookup=lookup_public_github,
                    work_report=build_ai_work_report, today=today, review_client=ai_github_client, zone=zone)
 
 

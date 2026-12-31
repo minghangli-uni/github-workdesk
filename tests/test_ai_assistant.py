@@ -105,6 +105,16 @@ class TestAssistant(unittest.TestCase):
         self.assertIn('Completed (20)', reply)
         self.assertIn('Reviewed (1)', reply)
         self.assertEqual(self.assistant.history(result['chat_id'])['messages'][-1]['content'], reply)
+        with patch.object(self.assistant, 'complete') as model:
+            standup = self.assistant.chat({**payload, 'context':json.dumps(dict(summary, standup=True, blockers=1))})
+        model.assert_not_called()
+        self.assertEqual(standup['reply'].count(url), 1)
+        self.assertIn('**Recorded blockers** · 1', standup['reply'])
+        for queue, expected in [('waiting','Awaiting feedback'), ('unassigned','Needs a reviewer')]:
+            pending = {key:{'count':0,'examples':[]} for key in groups}
+            pending[queue] = {'count':1,'examples':[item]}
+            data = dict(summary, groups=pending, standup=True, blockers=0)
+            self.assertIn(expected, ai.daily_summary.render(data, None, False))
         item['link'] = 'https://example.org/untrusted'
         with self.assertRaises(ai.AIError):
             self.assistant.chat({**payload, 'context':json.dumps(summary)})

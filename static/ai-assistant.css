@@ -249,3 +249,6 @@ body:has(.toast-stack:not(:empty)) #ai-panel {
 .ai-snapshot details { margin:6px 0 }
 .ai-snapshot ul { margin:4px 0; padding-left:18px }
 .ai-snapshot li { margin:5px 0 }
+.ai-work-group { margin:8px 0; border-top:1px solid var(--border); padding-top:8px }
+.ai-work-group summary { cursor:pointer; font-weight:600 }
+.ai-work-group li { margin:6px 0 }

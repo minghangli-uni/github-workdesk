@@ -1,7 +1,7 @@
 'use strict';
 
 const aiProviders = {
-  nemotron:'NVIDIA Nemotron 3 Nano 4B', chatgpt:'ChatGPT plan', openai:'OpenAI API', claude:'Claude API', compatible:'Compatible API',
+  nemotron:'NVIDIA Nemotron 3 Nano 4B', qwen:'Qwen3 8B', chatgpt:'ChatGPT plan', openai:'OpenAI API', claude:'Claude API', compatible:'Compatible API',
 };
 const aiPanel = {
   settings:null, messages:[], recall:null, chat:null, historyOpen:false, historyLoad:0, models:[], sending:false, pending:null, configuring:false,
@@ -37,7 +37,7 @@ function aiReady() {
   const connection = settings.providers[settings.provider];
   if (!connection.model) return false;
   if (settings.provider === 'chatgpt') return settings.chatgpt.eligible;
-  return settings.provider === 'nemotron' || settings.provider === 'compatible' || connection.has_key;
+  return ['nemotron','qwen','compatible'].includes(settings.provider) || connection.has_key;
 }
 
 function renderAIDock(data) {
@@ -86,13 +86,52 @@ function applyAISettings(settings) {
     showAIChat(null);
   }
   const current = settings.providers[settings.provider];
-  const label = settings.provider === 'nemotron' ? 'Nemotron 3 Nano 4B · Local'
+  const label = ['nemotron','qwen'].includes(settings.provider) ? aiProviders[settings.provider] + ' · Local'
     : aiReady() ? `${aiProviders[settings.provider]} · ${current.model}` : 'Connect a model to start';
   $('ai-connection-label').textContent = label;
   if (!settings.phone) aiStatus('ai-current-provider', label);
   $('ai-connection-label').title = label;
   $('ai-plan-usage').hidden = settings.phone || !(settings.provider === 'chatgpt' && aiReady());
   renderAISources();
+}
+
+let aiLocalTimer, aiLocalCheck = 0;
+async function checkLocalModel(provider, download = false) {
+  const check = ++aiLocalCheck;
+  clearTimeout(aiLocalTimer);
+  const button = $('ai-download');
+  button.hidden = true;
+  $('ai-save').disabled = true;
+  aiStatus('ai-local-status', 'Checking Ollama…');
+  try {
+    if (download) await aiPost('local-models', {provider});
+    const result = await request('/api/ai/local-models');
+    if (check !== aiLocalCheck || provider !== $('ai-provider').value) return;
+    const job = result.download;
+    if (result.installed.includes(provider)) {
+      aiStatus('ai-local-status', 'Installed in Ollama. Runs on this computer.');
+      $('ai-save').disabled = false;
+    } else if (job.running) {
+      aiStatus('ai-local-status', 'Downloading ' + aiProviders[job.provider] +
+        (job.percent == null ? '…' : ' · ' + job.percent + '%'));
+      aiLocalTimer = setTimeout(() => {
+        if (aiPanel.setup && !$('ai-panel').hidden) checkLocalModel(provider);
+      }, 1500);
+    } else {
+      const failed = job.failed && job.provider === provider;
+      aiStatus('ai-local-status', failed ? 'Download failed. Check Ollama and available space, then retry.'
+        : 'Download once with Ollama. Your current connection will stay active.', failed);
+      button.hidden = false;
+      button.textContent = 'Download ' + aiProviders[provider] + (provider === 'qwen' ? ' (5.2 GB)' : ' (2.9 GB)');
+      button.onclick = () => checkLocalModel(provider, true);
+    }
+  } catch (error) {
+    if (check !== aiLocalCheck || provider !== $('ai-provider').value) return;
+    aiStatus('ai-local-status', error.message, true);
+    button.hidden = false;
+    button.textContent = 'Check again';
+    button.onclick = () => checkLocalModel(provider);
+  }
 }
 
 function fillAISetup(provider) {
@@ -102,7 +141,9 @@ function fillAISetup(provider) {
   const auth = settings.chatgpt;
   $('ai-provider').value = provider;
   $('ai-oauth-controls').hidden = !chatgpt;
-  const local = provider === 'nemotron';
+  clearTimeout(aiLocalTimer);
+  aiLocalCheck++;
+  const local = ['nemotron','qwen'].includes(provider);
   $('ai-nemotron-note').hidden = !local;
   $('ai-oauth-label').textContent = auth.pending ? 'Complete authorization in the browser tab.'
     : !auth.available ? 'Install requirements-ai.txt with the Python used by Workdesk, then restart to enable sign-in.'
@@ -132,6 +173,7 @@ function fillAISetup(provider) {
   $('ai-disconnect').hidden = !(chatgpt ? auth.signed_in || auth.pending : configuration.has_key);
   $('ai-disconnect').textContent = chatgpt ? 'Disconnect' : 'Remove key';
   $('ai-save').disabled = chatgpt && (!auth.eligible || !$('ai-chatgpt-model').value);
+  if (local) checkLocalModel(provider);
 }
 
 function resizeAIPrompt() {
@@ -294,7 +336,7 @@ async function saveAIConnection(event) {
   aiPanel.configuring = true;
   $('ai-save').disabled = true;
   try {
-    const settings = await aiPost('settings', provider === 'nemotron' ? {provider}
+    const settings = await aiPost('settings', ['nemotron','qwen'].includes(provider) ? {provider}
       : {provider, model, endpoint:$('ai-endpoint').value, key:$('ai-key').value});
     applyAISettings(settings);
     fillAISetup(provider);
@@ -359,13 +401,27 @@ function aiTextButton(label) {
   return button;
 }
 
-function aiMarkdownView(content, text, {always = false, raw = false, button, zulipSources = []} = {}) {
+function aiMarkdownView(content, text, {always = false, raw = false, button, zulipSources = [], grouped = false} = {}) {
   const markdown = aiMessageMarkdown(text);
   const render = () => {
     content.classList.toggle('ai-markdown', !!markdown && !raw);
     content.classList.toggle('ai-raw-markdown', raw);
     if (markdown && !raw) {
       content.innerHTML = markdown.html;
+      if (grouped) {
+        const headings = content.querySelectorAll('h3');
+        headings.forEach((heading, index) => {
+          const list = heading.nextElementSibling;
+          if (list?.tagName !== 'UL') return;
+          const details = document.createElement('details');
+          const summary = document.createElement('summary');
+          summary.textContent = heading.textContent;
+          details.open = index === 0 || headings.length <= 3;
+          details.className = 'ai-work-group';
+          heading.replaceWith(details);
+          details.append(summary, list);
+        });
+      }
       if (zulipSources.length) labelAIInlineZulipLinks(content, zulipSources);
     } else content.textContent = text;
   };
@@ -567,7 +623,7 @@ function appendSavedAIReviews(message, scope) {
 
 function aiReplyLabel(lookups) {
   if (!Array.isArray(lookups)) return 'Assistant';
-  const names = {github:'Public GitHub', workdesk:'Workdesk activity', zulip:'Zulip'};
+  const names = {workspace:'Public work', snapshot:'Selected records', github:'Public GitHub', workdesk:'Workdesk activity', zulip:'Zulip'};
   const used = lookups.filter(key => Object.hasOwn(names, key)).map(key => names[key]);
   return used.length ? 'Assistant · Lookup · ' + used.join(' + ') : 'Assistant · No new lookup';
 }
@@ -613,7 +669,8 @@ function appendAIMessage(role, text, scroll = true, zulipSources = [], lookups, 
   label.textContent = role === 'user' ? 'You' : aiReplyLabel(lookups);
   const content = document.createElement('div');
   content.className = 'ai-message-content';
-  const toggle = aiMarkdownView(content, text, {always:role === 'user', zulipSources});
+  const toggle = aiMarkdownView(content, text, {always:role === 'user', zulipSources,
+    grouped:lookups?.some(key => ['workspace','snapshot'].includes(key))});
   const actions = document.createElement('div');
   actions.className = 'ai-message-actions';
   const copy = aiTextButton(role === 'user' ? 'Copy request' : 'Copy response');
@@ -1012,18 +1069,28 @@ async function runAIAnalysis(turn, settings) {
   const sources = aiSources();
   const contextOnly = sources.length && !settings.search_zulip && !$('ai-auto-lookup').checked;
   let snapshot;
-  const context = await buildAIContext(state.data, sources, aiRange(), data => {snapshot = data;});
+  const range = aiRange();
+  const context = await buildAIContext(state.data, sources, range, data => {snapshot = data;});
   while (turn.parts.length) {
     const count = turn.parts.length;
     const text = pendingText(turn.parts);
     turn.id = crypto.randomUUID().replaceAll('-', '');
     turn.interrupting = false;
-    const payload = {...settings, messages:aiRecentMessages(text), context, turn_id:turn.id,
+    const payload = {...settings, work_queries:true, messages:aiRecentMessages(text), context, turn_id:turn.id,
       chat_id:aiPanel.chat?.id ?? null, revision:aiPanel.messages.length};
-    if (contextOnly) payload.context_only = true;
-    if (contextOnly && sources.length === 1 && snapshot?.dailyReport && turn.starter === 'daily' && count === 1 && !turn.parts[0].dictated) {
+    if (contextOnly) {
+      payload.context_only = true;
+      const starter = count === 1 && !turn.parts[0].dictated ? turn.starter : null;
+      const records = snapshot?.groupsByView && aiWorkSnapshot(snapshot, starter, sources, range);
+      if (records) {
+        payload.work_snapshot = true;
+        payload.context = records;
+      }
+    }
+    if (contextOnly && sources.length === 1 && snapshot?.dailyReport && ['daily','standup'].includes(turn.starter) && count === 1 && !turn.parts[0].dictated) {
       payload.daily_summary = true;
-      payload.context = JSON.stringify(aiDailySummary(snapshot.dailyReport));
+      payload.context = JSON.stringify({...aiDailySummary(snapshot.dailyReport), missing_roles:snapshot.missingRoles,
+        standup:turn.starter === 'standup'});
     }
     if (turn.parts.some(part => part.dictated)) payload.dictated = true;
     if (count > 1) payload.refined = true;
