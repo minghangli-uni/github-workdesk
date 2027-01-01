@@ -95,14 +95,18 @@ def repositories(con):
     return sorted(r for r in names if REPO.fullmatch(r))
 
 
-def refresh(db_conn, get_client):
+def refresh(db_conn, get_client, *, missing_only=False):
     """Verify saved repositories on enable and sync. Never hold a write lock over network I/O."""
     with LOCK:
         with closing(db_conn()) as con, con:
             if not enabled(con):
                 return
             repos = repositories(con)
-            con.execute('UPDATE repository_visibility SET observed=0')
+            if missing_only:
+                known = {row[0] for row in con.execute('SELECT repo FROM repository_visibility')}
+                repos = [repo for repo in repos if repo not in known]
+            else:
+                con.execute('UPDATE repository_visibility SET observed=0')
         results = {}
         try:
             if repos:
@@ -124,6 +128,7 @@ def refresh(db_conn, get_client):
         with closing(db_conn()) as con, con:
             con.execute('BEGIN IMMEDIATE')
             if enabled(con):
-                con.execute('DELETE FROM repository_visibility WHERE observed=0')
+                if not missing_only:
+                    con.execute('DELETE FROM repository_visibility WHERE observed=0')
                 con.executemany('INSERT OR IGNORE INTO repository_visibility(repo,public) VALUES (?,?)',
                                 results.items())

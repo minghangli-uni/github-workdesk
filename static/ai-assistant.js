@@ -1,7 +1,7 @@
 'use strict';
 
 const aiProviders = {
-  chatgpt:'ChatGPT plan', openai:'OpenAI API', claude:'Claude API', compatible:'Compatible API',
+  nemotron:'NVIDIA Nemotron 3 Nano 4B', qwen:'Qwen3 8B', chatgpt:'ChatGPT plan', openai:'OpenAI API', claude:'Claude API', compatible:'Compatible API',
 };
 const aiPanel = {
   settings:null, messages:[], recall:null, chat:null, historyOpen:false, historyLoad:0, models:[], sending:false, pending:null, configuring:false,
@@ -37,7 +37,7 @@ function aiReady() {
   const connection = settings.providers[settings.provider];
   if (!connection.model) return false;
   if (settings.provider === 'chatgpt') return settings.chatgpt.eligible;
-  return settings.provider === 'compatible' || connection.has_key;
+  return ['nemotron','qwen','compatible'].includes(settings.provider) || connection.has_key;
 }
 
 function renderAIDock(data) {
@@ -60,19 +60,39 @@ function setAIRange(range) {
   $('ai-to-time').value = range.to;
 }
 
+function showAISourceOptions(open) {
+  $('ai-context').hidden = !open;
+  $('ai-context-summary').setAttribute('aria-expanded', String(open));
+}
+
+function selectAISources(sources) {
+  for (const input of $('ai-context-options').querySelectorAll('input')) input.checked = sources.includes(input.value);
+  $('ai-auto-lookup').checked = false;
+  $('ai-zulip-search').checked = false;
+  showAISourceOptions(false);
+  renderAISources();
+}
+
 function renderAISources() {
   const sources = aiSources();
   const zone = workspaceTimeZone(state.data.settings);
-  $('ai-context-summary').textContent = sources.length ? 'Extra context · ' + sources.map(key => AI_SOURCES[key]).join(', ')
-    : 'Extra context · Off';
-  $('ai-hours').hidden = !sources.includes('daily');
+  const dailyOnly = sources.length === 1 && sources[0] === 'daily';
+  $('ai-source-auto').setAttribute('aria-pressed', String(!sources.length));
+  $('ai-source-daily').setAttribute('aria-pressed', String(dailyOnly));
+  $('ai-context-summary').textContent = sources.length && !dailyOnly ? 'Sources (' + sources.length + ')' : 'More sources';
+  $('ai-context-summary').classList.toggle('selected', !!sources.length && !dailyOnly);
+  $('ai-zone').textContent = workspaceTimeZoneLabel(zone, state.data.settings);
+  for (const id of ['ai-from-time','ai-to-time']) $(id).required = sources.includes('daily');
+  if (!sources.length) $('ai-auto-lookup').checked = false;
+  $('ai-auto-option').hidden = !sources.length;
+  showAIZulipNote();
   const provider = aiPanel.settings?.provider;
   const destination = provider === 'compatible' && !aiPanel.settings.phone ? new URL(aiPanel.settings.providers.compatible.endpoint).host
     : aiProviders[provider] || 'the connected model';
-  const ranges = 'Dates use ' + workspaceTimeZoneLabel(zone, state.data.settings) + '. Open PRs and issues show the current snapshot.';
+  const ranges = 'Daily hours apply to Daily Work. Open PRs and issues show the current snapshot.';
   $('ai-context-note').textContent = sources.length
     ? `Selected titles, statuses, dates and links are sent to ${destination} with this message. ${ranges}`
-    : 'Select sources to include Workdesk records with this conversation.';
+    : 'Auto uses public records. Select sources to attach saved records, including visible private work. ' + ranges;
 }
 
 function applyAISettings(settings) {
@@ -83,11 +103,52 @@ function applyAISettings(settings) {
     showAIChat(null);
   }
   const current = settings.providers[settings.provider];
-  const label = aiReady() ? `${aiProviders[settings.provider]} · ${current.model}` : 'Connect a model to start';
+  const label = ['nemotron','qwen'].includes(settings.provider) ? aiProviders[settings.provider] + ' · Local'
+    : aiReady() ? `${aiProviders[settings.provider]} · ${current.model}` : 'Connect a model to start';
   $('ai-connection-label').textContent = label;
+  if (!settings.phone) aiStatus('ai-current-provider', label);
   $('ai-connection-label').title = label;
   $('ai-plan-usage').hidden = settings.phone || !(settings.provider === 'chatgpt' && aiReady());
   renderAISources();
+}
+
+let aiLocalTimer, aiLocalCheck = 0;
+async function checkLocalModel(provider, download = false) {
+  const check = ++aiLocalCheck;
+  clearTimeout(aiLocalTimer);
+  const button = $('ai-download');
+  button.hidden = true;
+  $('ai-save').disabled = true;
+  aiStatus('ai-local-status', 'Checking Ollama…');
+  try {
+    if (download) await aiPost('local-models', {provider});
+    const result = await request('/api/ai/local-models');
+    if (check !== aiLocalCheck || provider !== $('ai-provider').value) return;
+    const job = result.download;
+    if (result.installed.includes(provider)) {
+      aiStatus('ai-local-status', 'Installed in Ollama. Runs on this computer.');
+      $('ai-save').disabled = false;
+    } else if (job.running) {
+      aiStatus('ai-local-status', 'Downloading ' + aiProviders[job.provider] +
+        (job.percent == null ? '…' : ' · ' + job.percent + '%'));
+      aiLocalTimer = setTimeout(() => {
+        if (aiPanel.setup && !$('ai-panel').hidden) checkLocalModel(provider);
+      }, 1500);
+    } else {
+      const failed = job.failed && job.provider === provider;
+      aiStatus('ai-local-status', failed ? 'Download failed. Check Ollama and available space, then retry.'
+        : 'Download once with Ollama. Your current connection will stay active.', failed);
+      button.hidden = false;
+      button.textContent = 'Download ' + aiProviders[provider] + (provider === 'qwen' ? ' (5.2 GB)' : ' (2.9 GB)');
+      button.onclick = () => checkLocalModel(provider, true);
+    }
+  } catch (error) {
+    if (check !== aiLocalCheck || provider !== $('ai-provider').value) return;
+    aiStatus('ai-local-status', error.message, true);
+    button.hidden = false;
+    button.textContent = 'Check again';
+    button.onclick = () => checkLocalModel(provider);
+  }
 }
 
 function fillAISetup(provider) {
@@ -97,6 +158,10 @@ function fillAISetup(provider) {
   const auth = settings.chatgpt;
   $('ai-provider').value = provider;
   $('ai-oauth-controls').hidden = !chatgpt;
+  clearTimeout(aiLocalTimer);
+  aiLocalCheck++;
+  const local = ['nemotron','qwen'].includes(provider);
+  $('ai-nemotron-note').hidden = !local;
   $('ai-oauth-label').textContent = auth.pending ? 'Complete authorization in the browser tab.'
     : !auth.available ? 'Install requirements-ai.txt with the Python used by Workdesk, then restart to enable sign-in.'
     : auth.eligible ? `Signed in${auth.email ? ' as ' + auth.email : ''}. Eligible requests use your ChatGPT plan.`
@@ -107,11 +172,11 @@ function fillAISetup(provider) {
   $('ai-oauth-link').hidden = !auth.pending || !$('ai-oauth-link').getAttribute('href');
   $('ai-endpoint-field').hidden = provider !== 'compatible';
   $('ai-endpoint').value = configuration.endpoint || '';
-  $('ai-key-field').hidden = chatgpt;
+  $('ai-key-field').hidden = chatgpt || local;
   $('ai-key').value = '';
   $('ai-key').placeholder = configuration.has_key ? 'Key saved · leave blank to keep it'
     : provider === 'compatible' ? 'Optional for local models' : 'Enter your API key';
-  $('ai-model-field').hidden = chatgpt;
+  $('ai-model-field').hidden = chatgpt || local;
   $('ai-model').value = configuration.model;
   $('ai-model').placeholder = provider === 'compatible' ? 'e.g. qwen3:8b' : 'Model ID';
   $('ai-chatgpt-model-field').hidden = !chatgpt || !auth.eligible;
@@ -125,6 +190,7 @@ function fillAISetup(provider) {
   $('ai-disconnect').hidden = !(chatgpt ? auth.signed_in || auth.pending : configuration.has_key);
   $('ai-disconnect').textContent = chatgpt ? 'Disconnect' : 'Remove key';
   $('ai-save').disabled = chatgpt && (!auth.eligible || !$('ai-chatgpt-model').value);
+  if (local) checkLocalModel(provider);
 }
 
 function resizeAIPrompt() {
@@ -140,6 +206,7 @@ function resizeAIPrompt() {
 
 function setAIPrompt(value, dictated = false) {
   aiPanel.recall = null;
+  aiPanel.starter = null;
   aiPanel.dictatedDraft = dictated;
   $('ai-prompt').value = value;
   resizeAIPrompt();
@@ -286,7 +353,8 @@ async function saveAIConnection(event) {
   aiPanel.configuring = true;
   $('ai-save').disabled = true;
   try {
-    const settings = await aiPost('settings', {provider, model, endpoint:$('ai-endpoint').value, key:$('ai-key').value});
+    const settings = await aiPost('settings', ['nemotron','qwen'].includes(provider) ? {provider}
+      : {provider, model, endpoint:$('ai-endpoint').value, key:$('ai-key').value});
     applyAISettings(settings);
     fillAISetup(provider);
     if (aiReady()) {
@@ -326,8 +394,11 @@ async function disconnectAI() {
 
 function showAIZulipNote() {
   const enabled = $('ai-zulip-search').checked;
-  $('ai-lookup-options').textContent = enabled
-    ? 'Auto lookup · Public GitHub, Workdesk, Zulip' : 'Auto lookup · Public GitHub & Workdesk';
+  const sources = aiSources();
+  const scope = enabled ? 'Public GitHub, Workdesk, Zulip' : 'Public GitHub & Workdesk';
+  const attached = sources.map(key => AI_SOURCES[key]).join(', ');
+  $('ai-lookup-options').textContent = !attached ? 'Auto · ' + scope
+    : attached + (enabled || $('ai-auto-lookup').checked ? ' + ' + scope : ' only');
   $('ai-zulip-note').hidden = !enabled;
 }
 
@@ -349,13 +420,49 @@ function aiTextButton(label) {
   return button;
 }
 
-function aiMarkdownView(content, text, {always = false, raw = false, button, zulipSources = []} = {}) {
+// Decorate server-rendered Daily Work sections without changing copyable Markdown or link targets.
+function styleDailyDigest(content) {
+  const tones = {'✓':'completed', '◐':'progress', '◎':'reviews', '○':'other'};
+  for (const heading of content.querySelectorAll('h3')) {
+    const section = document.createElement('section');
+    section.className = 'ai-daily-section';
+    section.dataset.tone = tones[heading.textContent[0]] || 'other';
+    heading.replaceWith(section);
+    section.append(heading);
+    if (section.nextElementSibling?.tagName === 'P') section.append(section.nextElementSibling);
+    if (section.nextElementSibling?.tagName === 'UL') section.append(section.nextElementSibling);
+    for (const link of section.querySelectorAll('li a')) {
+      const suffix = link.nextSibling;
+      if (suffix?.nodeType !== Node.TEXT_NODE) continue;
+      const meta = document.createElement('small');
+      meta.textContent = suffix.textContent.replace(/^ · /, '');
+      suffix.replaceWith(meta);
+    }
+  }
+}
+
+function aiMarkdownView(content, text, {always = false, raw = false, button, zulipSources = [], grouped = false} = {}) {
   const markdown = aiMessageMarkdown(text);
   const render = () => {
     content.classList.toggle('ai-markdown', !!markdown && !raw);
     content.classList.toggle('ai-raw-markdown', raw);
     if (markdown && !raw) {
       content.innerHTML = markdown.html;
+      if (content.classList.contains('ai-daily-digest')) styleDailyDigest(content);
+      if (grouped) {
+        const headings = content.querySelectorAll('h3');
+        headings.forEach((heading, index) => {
+          const list = heading.nextElementSibling;
+          if (list?.tagName !== 'UL') return;
+          const details = document.createElement('details');
+          const summary = document.createElement('summary');
+          summary.textContent = heading.textContent;
+          details.open = index === 0 || headings.length <= 3;
+          details.className = 'ai-work-group';
+          heading.replaceWith(details);
+          details.append(summary, list);
+        });
+      }
       if (zulipSources.length) labelAIInlineZulipLinks(content, zulipSources);
     } else content.textContent = text;
   };
@@ -557,7 +664,8 @@ function appendSavedAIReviews(message, scope) {
 
 function aiReplyLabel(lookups) {
   if (!Array.isArray(lookups)) return 'Assistant';
-  const names = {github:'Public GitHub', workdesk:'Workdesk activity', zulip:'Zulip'};
+  if (lookups.includes('daily')) return 'DeskMate · Daily Work';
+  const names = {workspace:'Public work', snapshot:'Selected records', github:'Public GitHub', workdesk:'Workdesk activity', zulip:'Zulip'};
   const used = lookups.filter(key => Object.hasOwn(names, key)).map(key => names[key]);
   return used.length ? 'Assistant · Lookup · ' + used.join(' + ') : 'Assistant · No new lookup';
 }
@@ -603,7 +711,9 @@ function appendAIMessage(role, text, scroll = true, zulipSources = [], lookups, 
   label.textContent = role === 'user' ? 'You' : aiReplyLabel(lookups);
   const content = document.createElement('div');
   content.className = 'ai-message-content';
-  const toggle = aiMarkdownView(content, text, {always:role === 'user', zulipSources});
+  if (lookups?.includes('daily')) content.classList.add('ai-daily-digest');
+  const toggle = aiMarkdownView(content, text, {always:role === 'user', zulipSources,
+    grouped:lookups?.some(key => ['workspace','snapshot'].includes(key))});
   const actions = document.createElement('div');
   actions.className = 'ai-message-actions';
   const copy = aiTextButton(role === 'user' ? 'Copy request' : 'Copy response');
@@ -731,9 +841,7 @@ function resetAIComposer() {
   if (!phoneAI()) cancelAIVoice();
   setAIWorkItemMode(false);
   setAIPrompt('');
-  $('ai-context').open = false;
-  $('ai-context-options').querySelectorAll('input').forEach(input => {input.checked = false;});
-  renderAISources();
+  selectAISources([]);
 }
 
 function startAIChat() {
@@ -751,11 +859,13 @@ async function toggleAIHistory() {
   if (!aiPanel.historyOpen) return;
   const list = $('ai-history-list');
   list.replaceChildren();
+  const publicOnly = state.data?.settings?.hide_private_repositories;
+  $('ai-history-privacy').hidden = !publicOnly;
   aiStatus('ai-history-status', 'Loading chats…');
   try {
     const {chats} = await request('/api/ai/chats');
     if (load !== aiPanel.historyLoad) return;
-    aiStatus('ai-history-status', chats.length ? '' : 'Your saved chats will appear here.');
+    aiStatus('ai-history-status', chats.length || publicOnly ? '' : 'Your saved chats will appear here.');
     for (const chat of chats) {
       const button = document.createElement('button');
       button.type = 'button';
@@ -831,7 +941,8 @@ function setAIWorkItemMode(active) {
   if (active && !owner.value) owner.value = state.data.contributions?.username || '';
   $('ai-work-item-options').hidden = !active;
   $('ai-work-item-toggle').setAttribute('aria-pressed', String(active));
-  $('ai-context').hidden = active;
+  $('ai-filters').hidden = active;
+  $('ai-filters').disabled = active;
   $('ai-send').firstChild.textContent = active ? 'Extract ' : 'Send ';
 }
 
@@ -996,14 +1107,37 @@ function addToAIAnalysis(turn, draft, dictated) {
 
 async function runAIAnalysis(turn, settings) {
   const {provider, connection} = settings;
-  const context = await buildAIContext(state.data, aiSources(), aiRange());
+  const sources = aiSources();
+  const contextOnly = sources.length && !settings.search_zulip && !$('ai-auto-lookup').checked;
+  let snapshot;
+  const range = aiRange();
+  if (range.start > range.end) throw Error('Choose a start date on or before the end date.');
+  const context = await buildAIContext(state.data, sources, range, data => {snapshot = data;});
   while (turn.parts.length) {
     const count = turn.parts.length;
     const text = pendingText(turn.parts);
     turn.id = crypto.randomUUID().replaceAll('-', '');
     turn.interrupting = false;
-    const payload = {...settings, messages:aiRecentMessages(text), context, turn_id:turn.id,
+    const payload = {...settings, work_queries:true, messages:aiRecentMessages(text), context, turn_id:turn.id,
       chat_id:aiPanel.chat?.id ?? null, revision:aiPanel.messages.length};
+    if (!sources.length && range.start && range.end) payload.work_range = {start:range.start, end:range.end};
+    if (contextOnly) {
+      payload.context_only = true;
+      const starter = count === 1 && !turn.parts[0].dictated ? turn.starter : null;
+      const records = snapshot?.groupsByView && aiWorkSnapshot(snapshot, starter, sources, range);
+      if (records) {
+        payload.work_snapshot = true;
+        payload.context = records;
+      }
+    }
+    if (contextOnly && sources.length === 1 && snapshot?.dailyReport) {
+      const preset = ['daily','standup'].includes(turn.starter) && count === 1 && !turn.parts[0].dictated;
+      const summary = {...aiDailySummary(snapshot.dailyReport), missing_roles:snapshot.missingRoles,
+        partial:snapshot.partial, standup:preset && turn.starter === 'standup'};
+      // Typed questions retain the full attachment for follow-ups and specific filters.
+      payload.daily_summary = preset ? true : summary;
+      if (preset) payload.context = JSON.stringify(summary);
+    }
     if (turn.parts.some(part => part.dictated)) payload.dictated = true;
     if (count > 1) payload.refined = true;
     if (phoneAI() || !aiRecording) {
@@ -1025,6 +1159,7 @@ async function runAIAnalysis(turn, settings) {
     // If the server had already saved this answer, send any late additions
     // against its new revision. Never repeat a completed work-item action.
     turn.parts.splice(0, count);
+    turn.starter = null;
     if (turn.parts.length) {
       turn.message.remove();
       appendAIMessage('user', text);
@@ -1033,6 +1168,7 @@ async function runAIAnalysis(turn, settings) {
     aiPanel.messages.push({role:'user', content:text}, {role:'assistant', content:reply.reply,
       zulip_sources:reply.zulip_sources, lookups:reply.lookups, review_links:reply.review_links});
     const message = appendAIMessage('assistant', reply.reply, true, reply.zulip_sources, reply.lookups, reply.review_links);
+    if (snapshot) message.querySelector('.ai-message-content').after(aiSnapshotDetails(snapshot));
     if (reply.review_fallback) appendSavedAIReviews(message, reply.review_fallback);
     if (reply.daily_work_saved) {
       dailyView.key = '';
@@ -1079,7 +1215,7 @@ async function sendAIMessage(event) {
   const settings = aiPanel.settings;
   const provider = settings.provider;
   const connection = settings.providers[provider].connection;
-  const turn = {parts:[{draft, dictated}]};
+  const turn = {parts:[{draft, dictated}], starter:aiPanel.starter};
   aiPanel.sending = true;
   aiPanel.pending = extracting ? null : turn;
   resetAIChatCopy();
@@ -1089,7 +1225,8 @@ async function sendAIMessage(event) {
   if (extracting) controls.push('ai-send', 'ai-prompt');
   else $('ai-send').firstChild.textContent = 'Add details ';
   for (const id of controls) $(id).disabled = true;
-  $('ai-context').open = false;
+  showAISourceOptions(false);
+  $('ai-filters').disabled = true;
   aiStatus('ai-chat-status', 'Preparing your message…');
   displayPending(turn);
   setAIPrompt('');
@@ -1116,6 +1253,7 @@ async function sendAIMessage(event) {
     if (!extracting) $('ai-send').firstChild.textContent = 'Send ';
     resetAIChatCopy();
     for (const id of controls) $(id).disabled = false;
+    $('ai-filters').disabled = aiPanel.extractWorkItems;
     if (!phoneAI()) showAIVoice(aiRecording?.phase || '');
     if (restoreFocus && document.activeElement === document.body && !$('ai-panel').hidden && !aiRecording) {
       $('ai-prompt').focus({preventScroll:true});
@@ -1130,23 +1268,19 @@ function applyAIStarter(key) {
   const untouched = Object.values(aiStarters).some(example => example.prompt === prompt.value);
   if (prompt.value.trim() && !untouched && !window.confirm('Replace your draft with this example?')) return;
   setAIWorkItemMode(false);
-  $('ai-context-options').querySelectorAll('input').forEach(input => {input.checked = starter.sources.includes(input.value);});
-  if (starter.sources.includes('daily') && state.view === 'daily-work' && dailyView.report) {
+  if (!aiPanel.rangeEdited && starter.sources.includes('daily') && state.view === 'daily-work' && dailyView.report) {
     setAIRange(dailyView.report);
   }
-  renderAISources();
-  $('ai-context').open = false;
+  selectAISources(starter.sources);
   setAIPrompt(starter.prompt);
+  aiPanel.starter = key;
   prompt.focus();
 }
 
-function bindAIPanelMove() {
-  const panel = $('ai-panel');
-  const header = panel.querySelector('.ai-header');
-  const key = 'workdesk.ai.panelPosition';
+function bindAIMove(target, handle, key) {
   const position = (right, bottom) => {
-    panel.style.setProperty('--ai-right', Math.round(right) + 'px');
-    panel.style.setProperty('--ai-bottom', Math.round(bottom) + 'px');
+    target.style.setProperty('--ai-right', Math.round(right) + 'px');
+    target.style.setProperty('--ai-bottom', Math.round(bottom) + 'px');
   };
   try {
     const saved = JSON.parse(localStorage.getItem(key));
@@ -1154,28 +1288,40 @@ function bindAIPanelMove() {
   } catch (_) { /* Use the default corner when storage is unavailable. */ }
 
   function offsets() {
-    const rect = panel.getBoundingClientRect();
+    const rect = target.getBoundingClientRect();
     return {right:document.documentElement.clientWidth - rect.right, bottom:window.innerHeight - rect.bottom};
   }
-  let drag = null;
-  header.onpointerdown = event => {
-    if (!event.isPrimary || event.button !== 0 || event.target.closest('button')) return;
+  let drag = null, moved = false;
+  handle.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0 || (handle !== target && event.target.closest('button'))) return;
+    moved = false;
     drag = {id:event.pointerId, x:event.clientX, y:event.clientY, ...offsets()};
-    header.setPointerCapture(event.pointerId);
+    handle.setPointerCapture(event.pointerId);
   };
-  header.onpointermove = event => {
+  handle.onpointermove = event => {
     if (drag?.id !== event.pointerId) return;
-    position(drag.right + drag.x - event.clientX, drag.bottom + drag.y - event.clientY);
+    const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+    if (!moved && Math.hypot(dx, dy) < 5) return;
+    moved = true;
+    position(drag.right - dx, drag.bottom - dy);
   };
-  header.onlostpointercapture = event => {
+  handle.onlostpointercapture = event => {
     if (drag?.id !== event.pointerId) return;
     drag = null;
+    if (!moved) return;
     // Save the visible position, including any clamping at the viewport edges.
     const {right, bottom} = offsets();
     position(right, bottom);
     try { localStorage.setItem(key, JSON.stringify({right, bottom})); } catch (_) {}
   };
-  header.ondblclick = event => {
+  if (target === handle) {
+    // A drag can produce a click on release. Keyboard activation has no click count.
+    handle.onclick = event => {
+      if (!moved || !event.detail) toggleAI($('ai-panel').hidden);
+    };
+    return;
+  }
+  handle.ondblclick = event => {
     if (event.target.closest('button')) return;
     position(0, 0);
     try { localStorage.removeItem(key); } catch (_) {}
@@ -1296,12 +1442,39 @@ function sendAIWithShortcut(event) {
   if (!event.repeat && !send.disabled) send.form.requestSubmit(send);
 }
 
+function bindAIPreferences() {
+  const preferences = $('ai-preferences');
+  preferences.classList.remove('hidden');
+  for (const button of preferences.querySelectorAll('[data-provider]')) {
+    button.onclick = async () => {
+      if (aiPanel.loading || aiPanel.configuring || aiPanel.sending) {
+        aiStatus('ai-current-provider', 'Wait for the current request to finish.', true);
+        return;
+      }
+      if ($('ai-panel').hidden) await toggleAI(true);
+      if (!aiPanel.settings || $('ai-panel').hidden) return;
+      fillAISetup(button.dataset.provider);
+      aiStatus('ai-setup-status', '');
+      showAISetup(true);
+      if (button.dataset.provider === 'chatgpt' && aiPanel.settings.chatgpt.eligible && !aiPanel.models.length) {
+        await loadAIModels();
+      }
+    };
+  }
+}
+
 function bindAIAssistant() {
-  if (!phoneAI()) bindAIVoice();
-  bindAIPanelMove();
+  if (!phoneAI()) {
+    bindAIVoice();
+    bindAIPreferences();
+  }
+  const panel = $('ai-panel'), launch = $('ai-launch');
+  bindAIMove(panel, panel.querySelector('.ai-header'), 'workdesk.ai.panelPosition');
+  bindAIMove(launch, launch, 'workdesk.ai.launchPosition');
   bindAIPanelResize();
   const prompt = $('ai-prompt');
   prompt.addEventListener('input', () => {
+    aiPanel.starter = null;
     aiPanel.recall = null;
     if (!prompt.value.trim()) aiPanel.dictatedDraft = false;
     resizeAIPrompt();
@@ -1320,7 +1493,6 @@ function bindAIAssistant() {
     promptWidth = entry.contentRect.width;
     resizeAIPrompt();
   }).observe(prompt);
-  $('ai-launch').onclick = () => toggleAI($('ai-panel').hidden);
   $('ai-close').onclick = () => toggleAI(false);
   $('ai-history-toggle').onclick = toggleAIHistory;
   $('ai-history-new').onclick = startAIChat;
@@ -1348,7 +1520,14 @@ function bindAIAssistant() {
     setAIWorkItemMode(!aiPanel.extractWorkItems);
     (aiPanel.extractWorkItems ? $('ai-work-item-owner') : $('ai-prompt')).focus();
   };
+  for (const id of ['ai-start-date','ai-end-date','ai-from-time','ai-to-time']) {
+    $(id).oninput = () => { aiPanel.rangeEdited = true; };
+  }
+  $('ai-source-auto').onclick = () => selectAISources([]);
+  $('ai-source-daily').onclick = () => selectAISources(['daily']);
+  $('ai-context-summary').onclick = () => showAISourceOptions($('ai-context').hidden);
   $('ai-context-options').onchange = renderAISources;
+  $('ai-auto-lookup').onchange = showAIZulipNote;
   $('ai-zulip-search').onchange = showAIZulipNote;
   $('ai-new').onclick = startAIChat;
   $('ai-copy-chat').onclick = copyAIChat;

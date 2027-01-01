@@ -44,7 +44,7 @@ The base app runs on Python's standard library. Starting it creates the local wo
 
 | Feature | Setup |
 | --- | --- |
-| DeskMate | Choose an AI provider. The **Continue with ChatGPT** option requires a Python package. [AI setup](docs/user-guide.md#deskmate) |
+| DeskMate | Defaults to local NVIDIA Nemotron 3 Nano 4B via Ollama. ChatGPT sign-in requires an optional Python package. [AI setup](docs/user-guide.md#deskmate) |
 | Zulip | Get alerts for 1:1 DMs and @mentions, read messages and search chat history. [Connect a Zulip account](docs/user-guide.md#zulip) |
 | Built-in dictation | On an Apple Silicon Mac, install TypeWhisper and download the Qwen3-ASR model in TypeWhisper. [Dictation setup](docs/user-guide.md#dictation-on-apple-silicon-macs) |
 | Desktop alerts | Windows and Linux use browser alerts while Workdesk is open. On macOS, the floating panel and browser-tab reuse use a local helper built with Xcode Command Line Tools. [Notification setup](docs/user-guide.md#notifications) |

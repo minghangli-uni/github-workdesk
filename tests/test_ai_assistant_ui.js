@@ -9,7 +9,7 @@ const assistant = fs.readFileSync(path.join(__dirname, '../static/ai-assistant.j
 function chatHarness(request, writeText) {
   const elements = new Map();
   const get = id => {
-    if (!elements.has(id)) elements.set(id, {value:'', querySelectorAll:() => [], replaceChildren() {}});
+    if (!elements.has(id)) elements.set(id, {value:'', querySelectorAll:() => [], replaceChildren() {}, setAttribute(name, value) { this[name] = value; }});
     return elements.get(id);
   };
   const messages = [];
@@ -37,6 +37,7 @@ function chatHarness(request, writeText) {
 function exampleHarness() {
   const chat = chatHarness(() => assert.fail('Choosing an example should not send a message'));
   const {context, get, prompt} = chat;
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/ai-context.js'),'utf8'), context);
   const sources = ['daily','prs','issues','contributions','notifications','completed'].map(value => ({value}));
   get('ai-context-options').querySelectorAll = selector =>
     selector === 'input:checked' ? sources.filter(source => source.checked) : sources;
@@ -76,6 +77,36 @@ test('examples fill an editable draft and select only the matching Workdesk sour
   assert.equal(get('ai-transcript').scrollTop, 0);
 });
 
+test('date and daily hour inputs are visible outside the optional source list', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../static/index.html'),'utf8');
+  const filters = html.split('<fieldset id="ai-filters"')[1].split('</fieldset>')[0];
+  const [range, more] = filters.split('<div id="ai-context" hidden>');
+  assert.ok(more.includes('id="ai-context-options"'));
+  for (const id of ['ai-start-date','ai-end-date','ai-from-time','ai-to-time']) {
+    assert.ok(range.includes('id="' + id + '"'));
+  }
+  assert.ok(!range.includes('type="checkbox"'));
+});
+
+test('Daily Work and Auto switch sources without resetting an edited range or enabling optional lookups', () => {
+  const {context, get} = exampleHarness();
+  context.state.view = 'daily-work';
+  context.dailyView = {report:{start:'2026-12-01',end:'2026-12-31',from:'07:00',to:'19:00'}};
+  vm.runInContext('aiPanel.rangeEdited=true',context);
+  context.setAIRange({start:'2026-12-06',end:'2026-12-10',from:'11:00',to:'15:00'});
+  context.applyAIStarter('daily');
+  assert.equal(context.aiRange().start,'2026-12-06');
+  assert.equal(context.aiRange().from,'11:00');
+  assert.deepEqual(Array.from(vm.runInContext('aiSources()', context)),['daily']);
+  get('ai-auto-lookup').checked = get('ai-zulip-search').checked = true;
+  context.showAISourceOptions(true);
+  context.selectAISources([]);
+  assert.deepEqual(Array.from(vm.runInContext('aiSources()', context)),[]);
+  assert.equal(get('ai-context').hidden,true);
+  assert.equal(get('ai-auto-lookup').checked,false);
+  assert.equal(get('ai-zulip-search').checked,false);
+});
+
 test('cancelling an example leaves edited text, dictation and selected sources intact', () => {
   const {context, prompt, setDraft} = exampleHarness();
   context.applyAIStarter('reviews');
@@ -90,6 +121,22 @@ test('cancelling an example leaves edited text, dictation and selected sources i
   context.applyAIStarter('issues');
   assert.notEqual(prompt.value, edited);
   assert.deepEqual(Array.from(vm.runInContext('aiSources()', context)), ['issues']);
+});
+
+test('History explains the public-only filter even when no chats are visible', async () => {
+  const {context, get} = chatHarness(async () => ({chats:[]}));
+  context.state.data.settings = {hide_private_repositories:true};
+  get('ai-history-toggle').setAttribute = () => {};
+  context.cancelAIVoice = () => {};
+  context.aiStatus = (id, text) => {get(id).textContent = text;};
+  await context.toggleAIHistory();
+  assert.equal(get('ai-history-privacy').hidden, false);
+  assert.equal(get('ai-history-status').textContent, '');
+  await context.toggleAIHistory();
+  context.state.data.settings.hide_private_repositories = false;
+  await context.toggleAIHistory();
+  assert.equal(get('ai-history-privacy').hidden, true);
+  assert.match(get('ai-history-status').textContent, /saved chats/);
 });
 
 test('phone chat shows the Mac model without connection controls or history deletion', async () => {

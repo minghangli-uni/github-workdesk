@@ -19,6 +19,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 import uuid
 
 from . import chat_lookup
+from . import daily_summary, work_queries
 from . import review_queue
 from . import work_profile
 from . import work_report as ai_work_report
@@ -34,8 +35,13 @@ SCOPES = 'openid profile email offline_access resource.invoke chatgpt.tokens.use
 PLAN_SCOPE = {'resource.invoke', 'chatgpt.tokens.use.direct'}
 DYNAMIC_CLIENT = 'dynamic_agent_client'
 CALLBACK_PATH = '/auth/callback'
-LOCAL_ENDPOINT = 'http://127.0.0.1:11434/v1'
-DEFAULT_MODELS = {'chatgpt': '', 'openai': 'gpt-6.1-terra', 'claude': 'claude-sonnet-4-6', 'compatible': ''}
+OLLAMA_URL = 'http://127.0.0.1:11434'
+LOCAL_ENDPOINT = OLLAMA_URL + '/v1'
+DEFAULT_PROVIDER = 'nemotron'
+NEMOTRON_MODEL = 'nemotron-3-nano:4b'
+LOCAL_MODELS = {DEFAULT_PROVIDER: NEMOTRON_MODEL, 'qwen': 'qwen3:8b'}
+DEFAULT_MODELS = {**LOCAL_MODELS, 'chatgpt': '', 'openai': 'gpt-6.1-terra',
+                  'claude': 'claude-sonnet-4-6', 'compatible': ''}
 INSTRUCTIONS = (
     'Use the requested output language and format, including on follow-ups, otherwise use the user’s language. '
     'Follow the latest correction even when it changes the focus of a previous answer. '
@@ -210,6 +216,8 @@ class Assistant:
         self.chat_slots = threading.BoundedSemaphore(2)
         self.turn_lock = threading.Lock()
         self.active_turns = {}
+        self.download_lock = threading.Lock()
+        self.download = {}
         self.attempt = None
         self.oauth_error = ''
 
@@ -261,12 +269,53 @@ class Assistant:
                 if key == 'compatible':
                     providers[key]['endpoint'] = saved.get('endpoint', LOCAL_ENDPOINT)
             return {
-                'provider': self.read(con, 'provider', 'chatgpt'), 'providers': providers,
+                'provider': self.read(con, 'provider', DEFAULT_PROVIDER), 'providers': providers,
                 'chatgpt': {'signed_in': bool(session), 'eligible': eligible, 'email': session.get('email', ''),
                             'available': importlib.util.find_spec('jwt') is not None,
                             'pending': bool(self.attempt and self.attempt['expires'] > time.monotonic()),
                             'error': self.oauth_error},
             }
+
+    def local_models(self):
+        try:
+            data = json_response(OLLAMA_URL + '/api/tags', local=True, timeout=3)
+            names = {row.get('name') for row in data.get('models', []) if isinstance(row, dict)}
+        except AIError:
+            raise AIError('Start Ollama on this computer, then retry.', 502) from None
+        with self.download_lock:
+            return {'installed': [key for key, tag in LOCAL_MODELS.items() if tag in names],
+                    'download': dict(self.download)}
+
+    def download_model(self, provider):
+        if not isinstance(provider, str) or provider not in LOCAL_MODELS:
+            raise AIError('Choose a built-in local model.')
+        with self.download_lock:
+            if self.download.get('running'):
+                raise AIError('A model is already downloading.', 409)
+            self.download = {'provider': provider, 'running': True}
+            threading.Thread(target=self._pull, args=(provider,), daemon=True).start()
+        return {'started': True}
+
+    def _pull(self, provider):
+        try:
+            with upstream(OLLAMA_URL + '/api/pull', local=True, timeout=120,
+                          body={'model': LOCAL_MODELS[provider], 'stream': True}) as response:
+                for line in response:
+                    event = json.loads(line)
+                    if event.get('error'):
+                        break
+                    if event.get('status') == 'success':
+                        with self.download_lock:
+                            self.download = {}
+                        return
+                    total, done = event.get('total'), event.get('completed')
+                    if type(total) is int and type(done) is int and 0 <= done <= total and total:
+                        with self.download_lock:
+                            self.download['percent'] = int(100 * done / total)
+        except (ValueError, OSError, AttributeError):
+            pass
+        with self.download_lock:
+            self.download = {'provider': provider, 'failed': True}
 
     def configure(self, payload):
         provider = payload.get('provider')
@@ -274,6 +323,11 @@ class Assistant:
         key = payload.get('key', '')
         if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
             raise AIError('Choose a supported model provider.')
+        if provider in LOCAL_MODELS:
+            # The built-in local model has no configurable endpoint or credentials.
+            with self.db(write=True) as con:
+                self.write(con, 'provider', provider)
+            return self.settings()
         if not isinstance(model, str) or len(model) > 160 or any(ord(char) < 32 for char in model):
             raise AIError('Enter a valid model ID.')
         if not isinstance(key, str) or len(key) > 2000 or any(ord(char) < 33 or ord(char) > 126 for char in key.strip()):
@@ -630,14 +684,14 @@ class Assistant:
                     del self.active_turns[key]
 
     def _chat(self, payload, *, add_work=None, lookup=None, work_report=None, zulip_lookup=None, profile_lookup=None,
-              today=None, active_only=False, review_client=None, zone=None, interrupted=None, finish=lambda: None):
+              today=None, active_only=False, workspace=None, review_client=None, zone=None, interrupted=None, finish=lambda: None):
         provider = payload.get('provider')
         if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
             raise AIError('Choose a supported model provider.')
         messages = chat_messages(payload)
         previous = None
         with self.db() as con:
-            if active_only and provider != self.read(con, 'provider', 'chatgpt'):
+            if active_only and provider != self.read(con, 'provider', DEFAULT_PROVIDER):
                 raise AIError('The active model changed. Reopen DeskMate on this device.', 409)
             saved = self.read(con, provider, {})
             if payload.get('chat_id') is not None:
@@ -646,6 +700,12 @@ class Assistant:
                     previous = messages[-3]['content']
         if payload.get('connection') != saved.get('connection', ''):
             raise AIError('The connection changed. Reopen AI Assistant and start a new chat.', 409)
+        context_only = payload.get('context_only') is True
+        if context_only:
+            if not payload.get('context', '').strip():
+                raise AIError('Choose a Workdesk source before requesting a snapshot summary.')
+            # This turn only reads the explicitly selected snapshot. No tool or save actions.
+            lookup = work_report = zulip_lookup = profile_lookup = add_work = None
         allow_work = (add_work is not None and 'chat_id' in payload and not active_only
                       and payload.get('search_zulip') is not True)
         model = saved.get('model', DEFAULT_MODELS[provider])
@@ -665,7 +725,16 @@ class Assistant:
                 return answer
 
             chat_instructions = INSTRUCTIONS
-            if today:
+            if context_only:
+                chat_instructions += (
+                    ' Answer from the latest attached Workdesk snapshot. Its dates, sections, totals and statuses '
+                    'take precedence over previous messages. Use only supplied links, copied exactly. '
+                    'Distinguish submitted reviews from pending requests, and activity entries from unique items. '
+                    'Use the stated totals instead of recounting examples. For a summary, lead with totals and '
+                    'key outcomes, with at most three linked examples per group unless the user asks for more. '
+                    'An empty section applies only to that section. '
+                    'Describe limited coverage when data is filtered or truncated. Never invent missing activity.')
+            elif today:
                 chat_instructions += (f' Today in the workspace is {today.isoformat()}. Interpret recent as the '
                                       'last 14 calendar days including today unless the user gives another range.')
             if payload.get('refined') is True:
@@ -725,7 +794,42 @@ class Assistant:
                                           if (found := user_link(prompt['content']))), None)
                     if previous_link:
                         instructions += zulip_search.FOLLOW_UP_INSTRUCTIONS
-            if link:
+            query = None
+            snapshot = context_only and payload.get('work_snapshot') is True
+            if (workspace and payload.get('work_queries') is True and not link and 'zulip' not in routes
+                    and (snapshot or not payload.get('context'))):
+                try:
+                    if snapshot:
+                        query = work_queries.snapshot_query(payload, generate, today, zone)
+                    else:
+                        request = work_queries.interpret(generate, payload['messages'], today, payload.get('work_range'))
+                        if request:
+                            self.check_visibility(payload)
+                            check_turn(interrupted)
+                            query = workspace(request, today, zone)
+                except AIError:
+                    raise
+                except ValueError:
+                    query = 'I couldn’t verify the requested filters. Please specify the repository and date range.'
+            daily = payload.get('daily_summary') if context_only else None
+            mode = 'summary' if daily is True else None
+            if not query and isinstance(daily, dict):
+                mode = daily_summary.intent(payload['messages'][-1], daily, generate)
+            if query:
+                self.check_visibility(payload)
+                check_turn(interrupted)
+                answer, plan = query, None
+                lookups = ['snapshot' if snapshot else 'workspace']
+            elif mode:
+                try:
+                    report = payload['context'] if daily is True else json.dumps(dict(daily, standup=mode == 'standup'))
+                    summary = daily_summary.read(report)
+                except ValueError:
+                    raise AIError('Reload Daily Work and choose the summary again.') from None
+                answer = daily_summary.render(summary, generate, self.private_hidden())
+                lookups = ['daily']
+                plan = None
+            elif link:
                 plan = {'lookup': 'zulip'}
             else:
                 answer = generate(messages, instructions)
@@ -740,6 +844,8 @@ class Assistant:
 
                     return self.add_chat_work(payload, action, previous, verify, save_work)
                 plan = chat_lookup.read_request(answer) if routes or offer_zulip else None
+            if plan and plan['lookup'] == 'github' and str(plan.get('repo')).lower() == 'owner/repo':
+                answer, plan = 'Please specify the GitHub repository or select a Workdesk source.', None
             if (plan and plan['lookup'] == 'github' and plan.get('personal') in ('review', 'review_and_mentions')
                     and review_client and 'reviews' in routes):
                 plan = {**plan, 'lookup': 'reviews', 'sources': ['github']}
@@ -801,6 +907,22 @@ class Assistant:
         return result
 
     def complete(self, provider, model, key, saved, messages, *, instructions=INSTRUCTIONS, interrupted=None):
+        if provider in LOCAL_MODELS:
+            try:
+                schema = {work_queries.GUIDE:work_queries.SCHEMA,
+                          daily_summary.CLASSIFY:daily_summary.SCHEMA}.get(instructions)
+                planning = schema is not None
+                data = json_response(OLLAMA_URL + '/api/chat', local=True, timeout=180, body={
+                    'model': LOCAL_MODELS[provider], 'stream': False, 'think': False,
+                    **({'format': schema} if planning else {}),
+                    'messages': [{'role': 'system', 'content': instructions}, *messages],
+                    'options': {'num_ctx': 8192 if planning else 32768,
+                                'num_predict': 160 if planning else 128 if instructions == daily_summary.GUIDE else 4096,
+                                'temperature': 0 if planning else 0.2}})
+            except AIError as error:
+                raise AIError('Start Ollama and download the local model in Settings, or run '
+                              f'ollama pull {LOCAL_MODELS[provider]} on this computer.', error.status) from None
+            return data.get('message', {}).get('content', '')
         if provider in ('chatgpt', 'openai'):
             body = {'model': model, 'input': messages, 'instructions': instructions, 'store': False}
             if provider == 'chatgpt':
