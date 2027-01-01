@@ -802,7 +802,7 @@ class Assistant:
                     if snapshot:
                         query = work_queries.snapshot_query(payload, generate, today, zone)
                     else:
-                        request = work_queries.interpret(generate, payload['messages'], today)
+                        request = work_queries.interpret(generate, payload['messages'], today, payload.get('work_range'))
                         if request:
                             self.check_visibility(payload)
                             check_turn(interrupted)

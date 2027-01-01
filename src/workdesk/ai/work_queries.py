@@ -34,16 +34,16 @@ If the user wants to add, record or log a task, always choose other.
 Use earlier questions ONLY for follow-ups. Never guess an account. Output fields:
 view, repo (literal owner/name from request or ""), org (explicit organization or ""),
 drafts ("all" even when asked to MARK drafts, "only" or "exclude" for explicit filtering),
-period ("all" by default, today, yesterday, this_week, last_week, this_month, last_month,
+period ("selected" for the selected date range or no dates, "all" for explicit all-time requests, today, yesterday, this_week, last_week, this_month, last_month,
 last_7_days, last_14_days, last_30_days, year_to_date, previous_year, or range).
 Set language to the ISO 639-1 code of the latest user message (for example en or zh).
-Use range ONLY for explicit calendar dates. Use all for current lists without a date filter. Set start and end to empty strings except for range (YYYY-MM-DD). Use other for unsupported filters.
+Use range ONLY for explicit calendar dates. Use selected for current lists without a date filter. Set start and end to empty strings except for range (YYYY-MM-DD). Use other for unsupported filters.
 """
 SCHEMA = {'type': 'object', 'properties': {
     'view': {'type': 'string', 'enum': [*VIEWS, 'other']},
     'repo': {'type': 'string'}, 'org': {'type': 'string'},
     'drafts': {'type': 'string', 'enum': ['all', 'only', 'exclude']},
-    'period': {'type': 'string', 'enum': ['all', 'today', 'yesterday', 'this_week', 'last_week',
+    'period': {'type': 'string', 'enum': ['selected', 'all', 'today', 'yesterday', 'this_week', 'last_week',
         'this_month', 'last_month', 'last_7_days', 'last_14_days', 'last_30_days', 'year_to_date', 'previous_year', 'range']},
     'start': {'type': 'string'}, 'end': {'type': 'string'},
     'language': {'type': 'string'},
@@ -56,7 +56,7 @@ def dates(plan, today):
     period = plan.get('period', 'all')
     if period == 'range':
         result = work_report.report_range(plan, today)
-    elif period == 'all':
+    elif period in ('selected', 'all'):
         return None
     elif period == 'today':
         result = today, today
@@ -75,9 +75,16 @@ def dates(plan, today):
     return result
 
 
-def interpret(generate, messages, today):
+def interpret(generate, messages, today, selected=None):
     questions = [m['content'] for m in messages[-5:] if m['role'] == 'user']
     prompt = f'Workspace date {today}.\n' + '\n'.join('User: ' + q for q in questions)
+    if selected is not None:
+        if (not isinstance(selected, dict) or set(selected) != {'start', 'end'}
+                or not work_report.report_range(selected, today)):
+            raise ValueError
+        # Exposing the picker values here makes small models copy them into unrelated open lists.
+        prompt = ("The app handles the date picker. Use period selected for the selected range and "
+                  "whenever no dates are requested. Never guess its dates or assume a rolling window.\n" + prompt)
     raw = generate([{'role': 'user', 'content': prompt}], GUIDE)
     plan = chat_lookup.read_json_object(raw)
     if not plan:
@@ -95,6 +102,9 @@ def interpret(generate, messages, today):
             or org and (repo or not chat_lookup.valid(org, chat_lookup.ORG)
                         or not re.search(rf'(?<![\w-]){re.escape(org)}(?![\w-])', prompt, re.I))):
         raise ValueError
+    if (selected is not None and plan.get('period', 'selected') == 'selected'
+            and plan['view'] in ('activity', 'contributions', 'completed', 'notifications')):
+        plan.update(period='range', **selected)
     return dict(view=plan['view'], repo=repo, org=org, drafts=plan.get('drafts', 'all'), dates=dates(plan, today),
                 language=plan.get('language', 'en'))
 
@@ -388,7 +398,7 @@ def answer(con, client, settings, plan, today, zone, public_repositories):
     if len(public) < len(candidates):
         coverage += ' Private or unverified repositories omitted.'
     if candidates and not public:
-        return 'No matching repositories could be verified as public. Retry after syncing or select a source in Extra context.'
+        return 'No matching repositories could be verified as public. Retry after syncing or select a source in More sources.'
     return render([row for row in rows if row['repo'].lower() in public], plan, zone, coverage)
 
 

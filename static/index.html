@@ -429,32 +429,36 @@
           <div id="ai-messages"></div>
         </div>
         <form id="ai-compose" class="ai-compose">
-          <details id="ai-context">
-            <summary id="ai-context-summary">Extra context · Off</summary>
-            <div class="ai-context-options" id="ai-context-options">
-              <label><input type="checkbox" value="daily"> Daily Work</label>
-              <label><input type="checkbox" value="prs"> Pull requests</label>
-              <label><input type="checkbox" value="issues"> Issues</label>
-              <label><input type="checkbox" value="contributions"> Contributions</label>
-              <label><input type="checkbox" value="notifications"> Notifications</label>
-              <label><input type="checkbox" value="completed"> Completed work</label>
+          <fieldset id="ai-filters" aria-label="Work dates and sources">
+            <div class="ai-source-tabs" role="group" aria-label="Sources">
+              <button type="button" id="ai-source-auto" aria-pressed="true">Auto</button>
+              <button type="button" id="ai-source-daily" aria-pressed="false">Daily Work</button>
+              <button type="button" id="ai-context-summary" aria-expanded="false" aria-controls="ai-context">More sources</button>
             </div>
-            <div class="ai-range" id="ai-dates" hidden>
-              <label>Start date<input id="ai-start-date" type="date"></label>
-              <label>End date<input id="ai-end-date" type="date"></label>
-            </div>
-            <div class="ai-range" id="ai-hours" hidden>
+            <div class="ai-range">
+              <label>Start date<input id="ai-start-date" type="date" required></label>
+              <label>End date<input id="ai-end-date" type="date" required></label>
               <label>Daily Work from<input id="ai-from-time" type="time"></label>
               <label>Daily Work to<input id="ai-to-time" type="time"></label>
             </div>
-            <p id="ai-context-note" class="ai-note"></p>
-            <label id="ai-auto-option" class="ai-note" hidden><input type="checkbox" id="ai-auto-lookup"> Allow additional lookups and Daily Work actions</label>
-            <p class="ai-note">GitHub lookups send search terms to GitHub. Your AI provider receives public matches and your verified GitHub username for personal lookups.</p>
-          </details>
+            <div id="ai-context" hidden>
+              <div class="ai-context-options" id="ai-context-options">
+                <label><input type="checkbox" value="daily"> Daily Work</label>
+                <label><input type="checkbox" value="prs"> Pull requests</label>
+                <label><input type="checkbox" value="issues"> Issues</label>
+                <label><input type="checkbox" value="contributions"> Contributions</label>
+                <label><input type="checkbox" value="notifications"> Notifications</label>
+                <label><input type="checkbox" value="completed"> Completed work</label>
+              </div>
+              <p id="ai-context-note" class="ai-note"></p>
+              <label id="ai-auto-option" class="ai-note" hidden><input type="checkbox" id="ai-auto-lookup"> Allow additional lookups and Daily Work actions</label>
+              <p class="ai-note">GitHub lookups send search terms to GitHub. Your AI provider receives public matches and your verified GitHub username for personal lookups.</p>
+            </div>
+          </fieldset>
           <div id="ai-search-scope" class="ai-zulip-option">
             <div class="ai-scope-line">
               <span id="ai-lookup-options">Auto lookup · Public GitHub &amp; Workdesk</span>
-              <span>No web search</span>
+              <span id="ai-zone"></span>
             </div>
             <div id="ai-zulip-option" hidden>
               <label><input id="ai-zulip-search" type="checkbox" aria-describedby="ai-lookup-options ai-zulip-note"> Allow Zulip search</label>

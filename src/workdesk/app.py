@@ -1878,7 +1878,7 @@ def phone_chat(path, query, payload):
     if path == '/api/ai/chat/interrupt':
         return AI.interrupt(payload, active_only=True)
     fields = {visibility.KEY, 'provider', 'connection', 'chat_id', 'revision', 'messages', 'context',
-              'context_only', 'daily_summary', 'work_snapshot', 'work_queries', 'turn_id', 'refined'}
+              'context_only', 'daily_summary', 'work_snapshot', 'work_queries', 'work_range', 'turn_id', 'refined'}
     if path != '/api/ai/chat' or not isinstance(payload, dict) or 'chat_id' not in payload or payload.keys() - fields:
         raise ai_assistant.AIError('Only text chat is available on this device.', 400)
     with closing(db_conn()) as con:

@@ -156,9 +156,23 @@ body:has(.toast-stack:not(:empty)) #ai-panel {
 .ai-markdown input[type=checkbox] { vertical-align:middle; accent-color:var(--accent); margin:0 }
 .ai-task-progress { display:inline-block; min-width:13px; text-align:center; color:var(--accent) }
 .ai-compose { padding:10px 15px 12px; border-top:1px solid var(--border); background:var(--surface2); overflow:auto; max-height:75% }
-.ai-compose details { margin-bottom:9px; border:1px solid var(--border); border-radius:9px; background:var(--surface); padding:7px 9px }
-.ai-compose summary { color:var(--text); cursor:pointer; font-size:12px; font-weight:650; padding:2px 0 }
+#ai-filters { min-width:0; margin:0; padding:0; border:0; container-type:inline-size }
+.ai-source-tabs { display:grid; grid-template-columns:1fr 1.25fr 1.4fr; gap:3px; padding:3px;
+  border:1px solid var(--border); border-radius:9px; background:var(--surface) }
+.ai-source-tabs button { min-width:0; padding:5px 3px; border:1px solid transparent; border-radius:6px;
+  font:inherit; font-size:12px; font-weight:600; color:var(--sub); background:transparent; cursor:pointer }
+.ai-source-tabs button:hover, .ai-source-tabs button[aria-expanded=true] { color:var(--text); background:var(--surface2) }
+.ai-source-tabs :is([aria-pressed=true], .selected) { color:var(--accent); background:var(--surface2); border-color:var(--border) }
+#ai-context-summary::after { content:' ▾' }
+#ai-context-summary[aria-expanded=true]::after { content:' ▴' }
+#ai-context { margin:8px 0; background:var(--surface); border:1px solid var(--border); border-radius:9px; padding:2px 9px 5px }
 .ai-context-options, .ai-range { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px 8px; margin-top:8px }
+@container (min-width:580px) {
+  .ai-range { grid-template-columns:1.1fr 1.1fr 1fr 1fr }
+}
+@container (max-width:320px) {
+  .ai-panel .ai-range input:not([type=checkbox]) { font-size:12px; padding-inline:2px }
+}
 .ai-context-options label { display:flex; align-items:center; gap:5px; font-size:12px; color:var(--text) }
 .ai-context-options input { margin:0; width:auto; accent-color:var(--accent) }
 .ai-panel .ai-note { margin:5px 0; color:var(--sub); font-size:11px; line-height:1.55 }

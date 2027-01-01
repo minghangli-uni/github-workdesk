@@ -63,6 +63,24 @@ class WorkQueryTests(unittest.TestCase):
         self.assertEqual(result['lookups'], ['workspace'])
         self.assertEqual(self.ai.history(result['chat_id'])['messages'][-1]['content'], reply)
 
+    def test_date_controls_apply_to_historical_queries_without_overriding_requested_dates(self):
+        selected = {'start':'2026-12-01', 'end':'2026-12-10'}
+        for view, period, expected in (
+            ('contributions', 'all', None),
+            ('activity', 'selected', (date(2026,12,1), date(2026,12,10))),
+            ('notifications', 'today', (TODAY,TODAY)),
+            ('prs', 'selected', None),
+        ):
+            workspace = Mock(return_value='Work records')
+            with patch.object(self.ai, 'complete', return_value=json.dumps(dict(view=view, period=period))):
+                self.ai.chat(dict(self.payload, work_range=selected), workspace=workspace, today=TODAY)
+            self.assertEqual(workspace.call_args.args[0]['dates'], expected)
+        workspace = Mock()
+        with patch.object(self.ai, 'complete', return_value='{"view":"completed"}'):
+            self.ai.chat(dict(self.payload, work_range={'start':'invalid','end':'2026-12-01'}),
+                         workspace=workspace, today=TODAY)
+        workspace.assert_not_called()
+
     def test_missing_draft_flags_and_workspace_date_boundary(self):
         self.client.search.side_effect = [([item(1, draft=None), item(2, draft=None)], True), ([item(2)], False)]
         text = self.ask(query(dates=(date(2026,12,1),)*2))

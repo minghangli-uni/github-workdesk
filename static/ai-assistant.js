@@ -60,22 +60,39 @@ function setAIRange(range) {
   $('ai-to-time').value = range.to;
 }
 
+function showAISourceOptions(open) {
+  $('ai-context').hidden = !open;
+  $('ai-context-summary').setAttribute('aria-expanded', String(open));
+}
+
+function selectAISources(sources) {
+  for (const input of $('ai-context-options').querySelectorAll('input')) input.checked = sources.includes(input.value);
+  $('ai-auto-lookup').checked = false;
+  $('ai-zulip-search').checked = false;
+  showAISourceOptions(false);
+  renderAISources();
+}
+
 function renderAISources() {
   const sources = aiSources();
   const zone = workspaceTimeZone(state.data.settings);
-  $('ai-context-summary').textContent = sources.length ? 'Extra context · ' + sources.map(key => AI_SOURCES[key]).join(', ')
-    : 'Extra context · Off';
-  $('ai-hours').hidden = !sources.includes('daily');
-  $('ai-dates').hidden = !sources.length;
+  const dailyOnly = sources.length === 1 && sources[0] === 'daily';
+  $('ai-source-auto').setAttribute('aria-pressed', String(!sources.length));
+  $('ai-source-daily').setAttribute('aria-pressed', String(dailyOnly));
+  $('ai-context-summary').textContent = sources.length && !dailyOnly ? 'Sources (' + sources.length + ')' : 'More sources';
+  $('ai-context-summary').classList.toggle('selected', !!sources.length && !dailyOnly);
+  $('ai-zone').textContent = workspaceTimeZoneLabel(zone, state.data.settings);
+  for (const id of ['ai-from-time','ai-to-time']) $(id).required = sources.includes('daily');
+  if (!sources.length) $('ai-auto-lookup').checked = false;
   $('ai-auto-option').hidden = !sources.length;
   showAIZulipNote();
   const provider = aiPanel.settings?.provider;
   const destination = provider === 'compatible' && !aiPanel.settings.phone ? new URL(aiPanel.settings.providers.compatible.endpoint).host
     : aiProviders[provider] || 'the connected model';
-  const ranges = 'Dates use ' + workspaceTimeZoneLabel(zone, state.data.settings) + '. Open PRs and issues show the current snapshot.';
+  const ranges = 'Daily hours apply to Daily Work. Open PRs and issues show the current snapshot.';
   $('ai-context-note').textContent = sources.length
     ? `Selected titles, statuses, dates and links are sent to ${destination} with this message. ${ranges}`
-    : 'Select sources to include Workdesk records with this conversation.';
+    : 'Auto uses public records. Select sources to attach saved records, including visible private work. ' + ranges;
 }
 
 function applyAISettings(settings) {
@@ -377,9 +394,11 @@ async function disconnectAI() {
 
 function showAIZulipNote() {
   const enabled = $('ai-zulip-search').checked;
-  $('ai-lookup-options').textContent = aiSources().length && !enabled && !$('ai-auto-lookup').checked
-    ? 'Selected records only · No actions' : enabled
-    ? 'Auto lookup · Public GitHub, Workdesk, Zulip' : 'Auto lookup · Public GitHub & Workdesk';
+  const sources = aiSources();
+  const scope = enabled ? 'Public GitHub, Workdesk, Zulip' : 'Public GitHub & Workdesk';
+  const attached = sources.map(key => AI_SOURCES[key]).join(', ');
+  $('ai-lookup-options').textContent = !attached ? 'Auto · ' + scope
+    : attached + (enabled || $('ai-auto-lookup').checked ? ' + ' + scope : ' only');
   $('ai-zulip-note').hidden = !enabled;
 }
 
@@ -822,10 +841,7 @@ function resetAIComposer() {
   if (!phoneAI()) cancelAIVoice();
   setAIWorkItemMode(false);
   setAIPrompt('');
-  $('ai-context').open = false;
-  $('ai-auto-lookup').checked = false;
-  $('ai-context-options').querySelectorAll('input').forEach(input => {input.checked = false;});
-  renderAISources();
+  selectAISources([]);
 }
 
 function startAIChat() {
@@ -925,7 +941,8 @@ function setAIWorkItemMode(active) {
   if (active && !owner.value) owner.value = state.data.contributions?.username || '';
   $('ai-work-item-options').hidden = !active;
   $('ai-work-item-toggle').setAttribute('aria-pressed', String(active));
-  $('ai-context').hidden = active;
+  $('ai-filters').hidden = active;
+  $('ai-filters').disabled = active;
   $('ai-send').firstChild.textContent = active ? 'Extract ' : 'Send ';
 }
 
@@ -1094,6 +1111,7 @@ async function runAIAnalysis(turn, settings) {
   const contextOnly = sources.length && !settings.search_zulip && !$('ai-auto-lookup').checked;
   let snapshot;
   const range = aiRange();
+  if (range.start > range.end) throw Error('Choose a start date on or before the end date.');
   const context = await buildAIContext(state.data, sources, range, data => {snapshot = data;});
   while (turn.parts.length) {
     const count = turn.parts.length;
@@ -1102,6 +1120,7 @@ async function runAIAnalysis(turn, settings) {
     turn.interrupting = false;
     const payload = {...settings, work_queries:true, messages:aiRecentMessages(text), context, turn_id:turn.id,
       chat_id:aiPanel.chat?.id ?? null, revision:aiPanel.messages.length};
+    if (!sources.length && range.start && range.end) payload.work_range = {start:range.start, end:range.end};
     if (contextOnly) {
       payload.context_only = true;
       const starter = count === 1 && !turn.parts[0].dictated ? turn.starter : null;
@@ -1206,7 +1225,8 @@ async function sendAIMessage(event) {
   if (extracting) controls.push('ai-send', 'ai-prompt');
   else $('ai-send').firstChild.textContent = 'Add details ';
   for (const id of controls) $(id).disabled = true;
-  $('ai-context').open = false;
+  showAISourceOptions(false);
+  $('ai-filters').disabled = true;
   aiStatus('ai-chat-status', 'Preparing your message…');
   displayPending(turn);
   setAIPrompt('');
@@ -1233,6 +1253,7 @@ async function sendAIMessage(event) {
     if (!extracting) $('ai-send').firstChild.textContent = 'Send ';
     resetAIChatCopy();
     for (const id of controls) $(id).disabled = false;
+    $('ai-filters').disabled = aiPanel.extractWorkItems;
     if (!phoneAI()) showAIVoice(aiRecording?.phase || '');
     if (restoreFocus && document.activeElement === document.body && !$('ai-panel').hidden && !aiRecording) {
       $('ai-prompt').focus({preventScroll:true});
@@ -1247,14 +1268,10 @@ function applyAIStarter(key) {
   const untouched = Object.values(aiStarters).some(example => example.prompt === prompt.value);
   if (prompt.value.trim() && !untouched && !window.confirm('Replace your draft with this example?')) return;
   setAIWorkItemMode(false);
-  $('ai-auto-lookup').checked = false;
-  $('ai-zulip-search').checked = false;
-  $('ai-context-options').querySelectorAll('input').forEach(input => {input.checked = starter.sources.includes(input.value);});
-  if (starter.sources.includes('daily') && state.view === 'daily-work' && dailyView.report) {
+  if (!aiPanel.rangeEdited && starter.sources.includes('daily') && state.view === 'daily-work' && dailyView.report) {
     setAIRange(dailyView.report);
   }
-  renderAISources();
-  $('ai-context').open = false;
+  selectAISources(starter.sources);
   setAIPrompt(starter.prompt);
   aiPanel.starter = key;
   prompt.focus();
@@ -1503,6 +1520,12 @@ function bindAIAssistant() {
     setAIWorkItemMode(!aiPanel.extractWorkItems);
     (aiPanel.extractWorkItems ? $('ai-work-item-owner') : $('ai-prompt')).focus();
   };
+  for (const id of ['ai-start-date','ai-end-date','ai-from-time','ai-to-time']) {
+    $(id).oninput = () => { aiPanel.rangeEdited = true; };
+  }
+  $('ai-source-auto').onclick = () => selectAISources([]);
+  $('ai-source-daily').onclick = () => selectAISources(['daily']);
+  $('ai-context-summary').onclick = () => showAISourceOptions($('ai-context').hidden);
   $('ai-context-options').onchange = renderAISources;
   $('ai-auto-lookup').onchange = showAIZulipNote;
   $('ai-zulip-search').onchange = showAIZulipNote;
