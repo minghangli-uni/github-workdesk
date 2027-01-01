@@ -82,15 +82,13 @@ async function buildAIContext(data, sources, range, onSnapshot) {
     const report = dailyWorkReport({...data, tasks}, range, dailySnapshot);
     dailyReport = report;
     const [activity, ...queues] = report.sections;
-    const groups = [
-      {title:'Completed work', items:activity.items.filter(i => i.status === 'done' && !i.id.startsWith('reviewed:'))},
-      {title:'In progress', items:activity.items.filter(i => i.status === 'doing')},
-      {title:'Not started', items:activity.items.filter(i => i.status === 'todo')},
-      {title:'Reviews submitted', items:activity.items.filter(i => i.id.startsWith('reviewed:'))},
-      ...queues,
-    ];
+    const groups = Object.entries({
+      completed:'Completed work', doing:'In progress', todo:'Not started', opened:'Opened in range',
+      closed:'Closed without merge or unconfirmed', reviewed:'Reviews submitted',
+    }).map(([key,title]) => ({title, items:activity.items.filter(item => aiDailyGroup(item) === key)}));
+    groups.push(...queues);
     for (const {title, items} of groups) {
-      sections.push({title:'Daily Work · ' + title, rows:[...items].reverse().map(item =>
+      sections.push({title:'Daily Work · ' + title, dailyItems:[...items].reverse(), rows:[...items].reverse().map(item =>
         aiRow({...item, url:item.link || item.url}, item.day, item.time, item.description,
           item.status, item.reviewers?.length ? 'Reviewers ' + item.reviewers.join(', ') : ''))});
     }
@@ -169,7 +167,7 @@ async function buildAIContext(data, sources, range, onSnapshot) {
     remaining -= section.text.length;
   });
   onSnapshot?.({header, sections, dailyReport, groupsByView, missingRoles, account:currentAccount,
-    hidden:data.settings.hide_private_repositories});
+    partial:!last || last.status !== 'success', hidden:data.settings.hide_private_repositories});
   const totals = sections.map(section => section.title + ' = ' + section.rows.length).join(' | ');
   return [header, ...sections.map(section => section.text), 'Totals by section (entries): ' + totals].join('\n\n');
 }
@@ -211,7 +209,7 @@ function aiSnapshotDetails({header, sections}) {
   const note = document.createElement('p');
   note.textContent = header.split('\n').slice(1).join(' ');
   details.append(note);
-  for (const {title, rows, summary} of sections) {
+  for (const {title, rows, summary, dailyItems} of sections) {
     const group = document.createElement('details');
     const label = document.createElement('summary');
     label.textContent = title + ' (' + rows.length + ')';
@@ -220,17 +218,25 @@ function aiSnapshotDetails({header, sections}) {
     group.ontoggle = () => {
       if (!group.open || group.querySelector('ul')) return;
       const list = document.createElement('ul');
-      for (const row of rows) {
+      for (const [index, row] of rows.entries()) {
         const item = document.createElement('li');
-        const url = row.split(' | ').at(-1);
+        const daily = dailyItems?.[index];
+        const url = daily ? daily.link : row.split(' | ').at(-1);
         if (url && aiGitHubLink(url) === url) {
           const link = document.createElement('a');
           link.href = url;
           link.target = '_blank';
           link.rel = 'noopener noreferrer';
-          link.textContent = row.slice(0, -url.length - 3) || url;
+          link.textContent = daily ? daily.title : row.slice(0, -url.length - 3) || url;
           item.append(link);
-        } else item.textContent = row;
+        } else item.textContent = daily ? daily.title : row;
+        if (daily) {
+          const meta = document.createElement('small');
+          const ref = daily.repo && daily.number ? daily.repo + ' #' + daily.number : '';
+          meta.textContent = [daily.description || DAILY_STATES[daily.status]?.[1], ref, daily.day,
+            daily.time, daily.reviewers?.join(', ')].filter(Boolean).join(' · ');
+          item.append(meta);
+        }
         list.append(item);
       }
       group.append(list);
@@ -240,12 +246,23 @@ function aiSnapshotDetails({header, sections}) {
   return details;
 }
 
+// A task's current state is not evidence it finished during the selected hours.
+function aiDailyGroup(item) {
+  if (item.id.startsWith('reviewed:')) return 'reviewed';
+  if (item.status !== 'done') return item.status === 'doing' ? 'doing' : 'todo';
+  if (!item.manual) {
+    if (['Opened PR','Draft PR','Opened issue'].includes(item.description)) return 'opened';
+    if (['Closed without merge','PR closed'].includes(item.description)) return 'closed';
+  }
+  return 'completed';
+}
+
 // Daily Work records activity by day. The summary counts distinct work and
 // review targets, while the expandable source list keeps the full timeline.
 function aiDailySummary(report) {
   const [activity, ...queues] = report.sections;
   const sections = {
-    completed:[], doing:[], todo:[], reviewed:[],
+    completed:[], doing:[], todo:[], reviewed:[], opened:[], closed:[],
     waiting:[], unassigned:[], requested:[],
   };
   for (const {items} of queues) {
@@ -261,7 +278,7 @@ function aiDailySummary(report) {
     const id = (review ? 'review:' : 'work:') + (item.key || item.id);
     if (seen.has(id)) continue;
     seen.add(id);
-    sections[review ? 'reviewed' : item.status === 'done' ? 'completed' : item.status].push(item);
+    sections[aiDailyGroup(item)].push(item);
   }
   const groups = {};
   for (const [key, items] of Object.entries(sections)) {
@@ -273,11 +290,14 @@ function aiDailySummary(report) {
       repos.add(item.repo);
     }
     groups[key] = {count:items.length, examples:first.concat(rest).slice(0, 3).map(item => ({
-      title:aiContextText(item.title, 150), link:item.link || '',
+      title:aiContextText(item.title, 150), link:item.link || '', day:item.day,
+      event:aiContextText(item.description, 48),
     }))};
   }
   const dates = new Intl.DateTimeFormat('en-GB', {day:'numeric', month:'short', year:'numeric', timeZone:'UTC'});
   const period = dates.formatRange(new Date(report.start), new Date(report.end));
   const blockers = queues.flatMap(section => section.items).filter(item => item.id.startsWith('blocker:')).length;
-  return {period, blockers, hours:report.from + '–' + report.to, zone:report.zoneLabel, groups};
+  const merged = sections.completed.filter(item => item.description === 'Merged').length;
+  const issues = sections.completed.filter(item => item.description === 'Issue closed').length;
+  return {period, merged, issues, blockers, hours:report.from + '–' + report.to, zone:report.zoneLabel, groups};
 }

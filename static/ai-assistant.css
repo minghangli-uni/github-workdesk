@@ -252,3 +252,16 @@ body:has(.toast-stack:not(:empty)) #ai-panel {
 .ai-work-group { margin:8px 0; border-top:1px solid var(--border); padding-top:8px }
 .ai-work-group summary { cursor:pointer; font-weight:600 }
 .ai-work-group li { margin:6px 0 }
+.ai-daily-section { --tone:var(--sub); margin:14px 0; padding:0 0 0 12px; border-left:3px solid var(--tone) }
+.ai-daily-section[data-tone="completed"] { --tone:var(--green) }
+.ai-daily-section[data-tone="progress"] { --tone:var(--amber) }
+.ai-daily-section[data-tone="reviews"] { --tone:var(--accent2) }
+.ai-daily-section h3 { color:var(--tone) }
+.ai-daily-section ul { list-style:none; padding:0 }
+.ai-daily-section li { margin:8px 0; line-height:1.45 }
+.ai-daily-section li strong { color:var(--tone); font-size:.87em }
+.ai-daily-section li a { color:var(--text); text-decoration-color:var(--tone); text-underline-offset:3px }
+.ai-daily-section li a:hover { color:var(--tone) }
+.ai-daily-section small, .ai-snapshot small { display:block; color:var(--sub); margin-top:3px; font-size:.85em }
+.ai-daily-digest.ai-markdown > p:has(> em:first-child) { color:var(--sub); font-size:.87em }
+.ai-snapshot a { color:var(--accent); text-underline-offset:2px }

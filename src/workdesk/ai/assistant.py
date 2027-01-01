@@ -811,17 +811,23 @@ class Assistant:
                     raise
                 except ValueError:
                     query = 'I couldn’t verify the requested filters. Please specify the repository and date range.'
+            daily = payload.get('daily_summary') if context_only else None
+            mode = 'summary' if daily is True else None
+            if not query and isinstance(daily, dict):
+                mode = daily_summary.intent(payload['messages'][-1], daily, generate)
             if query:
                 self.check_visibility(payload)
                 check_turn(interrupted)
                 answer, plan = query, None
                 lookups = ['snapshot' if snapshot else 'workspace']
-            elif context_only and payload.get('daily_summary') is True:
+            elif mode:
                 try:
-                    summary = daily_summary.read(payload['context'])
+                    report = payload['context'] if daily is True else json.dumps(dict(daily, standup=mode == 'standup'))
+                    summary = daily_summary.read(report)
                 except ValueError:
                     raise AIError('Reload Daily Work and choose the summary again.') from None
                 answer = daily_summary.render(summary, generate, self.private_hidden())
+                lookups = ['daily']
                 plan = None
             elif link:
                 plan = {'lookup': 'zulip'}
@@ -903,10 +909,12 @@ class Assistant:
     def complete(self, provider, model, key, saved, messages, *, instructions=INSTRUCTIONS, interrupted=None):
         if provider in LOCAL_MODELS:
             try:
-                planning = instructions == work_queries.GUIDE
+                schema = {work_queries.GUIDE:work_queries.SCHEMA,
+                          daily_summary.CLASSIFY:daily_summary.SCHEMA}.get(instructions)
+                planning = schema is not None
                 data = json_response(OLLAMA_URL + '/api/chat', local=True, timeout=180, body={
                     'model': LOCAL_MODELS[provider], 'stream': False, 'think': False,
-                    **({'format': work_queries.SCHEMA} if planning else {}),
+                    **({'format': schema} if planning else {}),
                     'messages': [{'role': 'system', 'content': instructions}, *messages],
                     'options': {'num_ctx': 8192 if planning else 32768,
                                 'num_predict': 160 if planning else 128 if instructions == daily_summary.GUIDE else 4096,

@@ -401,6 +401,27 @@ function aiTextButton(label) {
   return button;
 }
 
+// Decorate server-rendered Daily Work sections without changing copyable Markdown or link targets.
+function styleDailyDigest(content) {
+  const tones = {'✓':'completed', '◐':'progress', '◎':'reviews', '○':'other'};
+  for (const heading of content.querySelectorAll('h3')) {
+    const section = document.createElement('section');
+    section.className = 'ai-daily-section';
+    section.dataset.tone = tones[heading.textContent[0]] || 'other';
+    heading.replaceWith(section);
+    section.append(heading);
+    if (section.nextElementSibling?.tagName === 'P') section.append(section.nextElementSibling);
+    if (section.nextElementSibling?.tagName === 'UL') section.append(section.nextElementSibling);
+    for (const link of section.querySelectorAll('li a')) {
+      const suffix = link.nextSibling;
+      if (suffix?.nodeType !== Node.TEXT_NODE) continue;
+      const meta = document.createElement('small');
+      meta.textContent = suffix.textContent.replace(/^ · /, '');
+      suffix.replaceWith(meta);
+    }
+  }
+}
+
 function aiMarkdownView(content, text, {always = false, raw = false, button, zulipSources = [], grouped = false} = {}) {
   const markdown = aiMessageMarkdown(text);
   const render = () => {
@@ -408,6 +429,7 @@ function aiMarkdownView(content, text, {always = false, raw = false, button, zul
     content.classList.toggle('ai-raw-markdown', raw);
     if (markdown && !raw) {
       content.innerHTML = markdown.html;
+      if (content.classList.contains('ai-daily-digest')) styleDailyDigest(content);
       if (grouped) {
         const headings = content.querySelectorAll('h3');
         headings.forEach((heading, index) => {
@@ -623,6 +645,7 @@ function appendSavedAIReviews(message, scope) {
 
 function aiReplyLabel(lookups) {
   if (!Array.isArray(lookups)) return 'Assistant';
+  if (lookups.includes('daily')) return 'DeskMate · Daily Work';
   const names = {workspace:'Public work', snapshot:'Selected records', github:'Public GitHub', workdesk:'Workdesk activity', zulip:'Zulip'};
   const used = lookups.filter(key => Object.hasOwn(names, key)).map(key => names[key]);
   return used.length ? 'Assistant · Lookup · ' + used.join(' + ') : 'Assistant · No new lookup';
@@ -669,6 +692,7 @@ function appendAIMessage(role, text, scroll = true, zulipSources = [], lookups, 
   label.textContent = role === 'user' ? 'You' : aiReplyLabel(lookups);
   const content = document.createElement('div');
   content.className = 'ai-message-content';
+  if (lookups?.includes('daily')) content.classList.add('ai-daily-digest');
   const toggle = aiMarkdownView(content, text, {always:role === 'user', zulipSources,
     grouped:lookups?.some(key => ['workspace','snapshot'].includes(key))});
   const actions = document.createElement('div');
@@ -1087,10 +1111,13 @@ async function runAIAnalysis(turn, settings) {
         payload.context = records;
       }
     }
-    if (contextOnly && sources.length === 1 && snapshot?.dailyReport && ['daily','standup'].includes(turn.starter) && count === 1 && !turn.parts[0].dictated) {
-      payload.daily_summary = true;
-      payload.context = JSON.stringify({...aiDailySummary(snapshot.dailyReport), missing_roles:snapshot.missingRoles,
-        standup:turn.starter === 'standup'});
+    if (contextOnly && sources.length === 1 && snapshot?.dailyReport) {
+      const preset = ['daily','standup'].includes(turn.starter) && count === 1 && !turn.parts[0].dictated;
+      const summary = {...aiDailySummary(snapshot.dailyReport), missing_roles:snapshot.missingRoles,
+        partial:snapshot.partial, standup:preset && turn.starter === 'standup'};
+      // Typed questions retain the full attachment for follow-ups and specific filters.
+      payload.daily_summary = preset ? true : summary;
+      if (preset) payload.context = JSON.stringify(summary);
     }
     if (turn.parts.some(part => part.dictated)) payload.dictated = true;
     if (count > 1) payload.refined = true;
@@ -1122,7 +1149,7 @@ async function runAIAnalysis(turn, settings) {
     aiPanel.messages.push({role:'user', content:text}, {role:'assistant', content:reply.reply,
       zulip_sources:reply.zulip_sources, lookups:reply.lookups, review_links:reply.review_links});
     const message = appendAIMessage('assistant', reply.reply, true, reply.zulip_sources, reply.lookups, reply.review_links);
-    if (snapshot) message.querySelector('.ai-message-content').before(aiSnapshotDetails(snapshot));
+    if (snapshot) message.querySelector('.ai-message-content').after(aiSnapshotDetails(snapshot));
     if (reply.review_fallback) appendSavedAIReviews(message, reply.review_fallback);
     if (reply.daily_work_saved) {
       dailyView.key = '';

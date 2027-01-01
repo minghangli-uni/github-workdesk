@@ -76,7 +76,12 @@ function dailyWorkReport(data, range, saved, now = new Date()) {
     const entry = {id:kind + ':' + page.key, day:local.day, title:item.title, ...page,
       timestamp, time:local.time.slice(0, 5), description, status};
     const key = dailyItemKey(entry);
-    if (!work.has(key) || +new Date(work.get(key).timestamp) < +new Date(timestamp)) work.set(key, entry);
+    const previous = work.get(key);
+    const elapsed = previous ? Date.parse(timestamp) - Date.parse(previous.timestamp) : 0;
+    // GitHub timestamps can tie. Keep the closing event over the opening record.
+    if (!previous || elapsed > 0 || (elapsed === 0 && ['Merged','Issue closed','Closed without merge','PR closed'].includes(description))) {
+      work.set(key, entry);
+    }
   }
 
   for (const task of tasks) {

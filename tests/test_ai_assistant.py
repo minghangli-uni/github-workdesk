@@ -103,7 +103,7 @@ class TestAssistant(unittest.TestCase):
         self.assertEqual(reply.count(url), 1)
         self.assertEqual(reply.count('Work focused on previews.'), 1)
         self.assertIn('Completed (20)', reply)
-        self.assertIn('Reviewed (1)', reply)
+        self.assertIn('You reviewed 1 PR.', reply)
         self.assertEqual(self.assistant.history(result['chat_id'])['messages'][-1]['content'], reply)
         with patch.object(self.assistant, 'complete') as model:
             standup = self.assistant.chat({**payload, 'context':json.dumps(dict(summary, standup=True, blockers=1))})
@@ -118,6 +118,32 @@ class TestAssistant(unittest.TestCase):
         item['link'] = 'https://example.org/untrusted'
         with self.assertRaises(ai.AIError):
             self.assistant.chat({**payload, 'context':json.dumps(summary)})
+
+    def test_typed_daily_work_summary_uses_selected_records_and_rejects_generated_link_lists(self):
+        url = 'https://github.com/sample/demo/pull/4'
+        groups = {key:{'count':0, 'examples':[]} for key in
+                  ('completed','doing','todo','reviewed','waiting','requested','unassigned')}
+        groups['completed'] = {'count':1, 'examples':[{'title':'Improve navigation', 'link':url, 'event':'Merged'}]}
+        summary = dict(period='December', hours='07:00–19:00', zone='UTC', groups=groups, merged=1, partial=True)
+        payload = dict(provider='nemotron', connection='', context_only=True, daily_summary=summary,
+                       context='Daily snapshot', messages=[{'role':'user','content':'Give me a recap with links.'}])
+        with patch.object(self.assistant, 'complete', side_effect=[
+                '{"mode":"summary"}', '{"completed_work":["https://github.com/sample/demo/pull/999"]}']) as model:
+            result = self.assistant.chat(payload)
+        prompt = model.call_args_list[0].args[4][0]['content']
+        for field in ('December','07:00–19:00','UTC','Give me a recap with links.'):
+            self.assertIn(field, prompt)
+        self.assertNotIn('Improve navigation', prompt)
+        with patch.object(self.assistant, 'complete', return_value='{"mode":"standup"}'):
+            with self.assertRaisesRegex(ai.AIError, 'Reload Daily Work'):
+                self.assistant.chat(payload)
+        self.assertEqual(result['lookups'], ['daily'])
+        self.assertIn('1 pull request was merged', result['reply'])
+        self.assertIn('[Improve navigation](' + url + ')', result['reply'])
+        self.assertIn('sync is incomplete', result['reply'])
+        self.assertNotIn('999', result['reply'])
+        with patch.object(self.assistant, 'complete', side_effect=['{"mode":"other"}', 'Specific answer']):
+            self.assertEqual(self.assistant.chat(payload)['reply'], 'Specific answer')
 
     def test_selected_records_are_not_replaced_by_lookups_or_actions(self):
         payload = {'provider':'nemotron','connection':'','context_only':True, 'chat_id':None,

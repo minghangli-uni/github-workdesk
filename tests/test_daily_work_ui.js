@@ -325,3 +325,18 @@ test('DeskMate scopes roles to the synced account and preserves mixed manual att
   assert.match(groups.reviews[0].url,/pull\/1$/);
   assert.ok(!text.includes('Example 3'));
 });
+
+test('DeskMate separates actual completions from opening events and unmerged closures', () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/ai-context.js'),'utf8'), ctx);
+  const items = ['Opened PR','Merged','Closed without merge','Opened issue','Issue closed','PR closed'].map((description,i) => ({
+    id:'work:'+i, key:'item-'+(i===1 ? 0 : i), day:'2026-12-03', title:'Example '+i, status:'done', description
+  }));
+  const result = ctx.aiDailySummary({start:'2026-12-01',end:'2026-12-31',from:'07:00',to:'19:00',
+    zoneLabel:'UTC',sections:[{items}]});
+  assert.equal(result.groups.completed.count,2);
+  assert.equal(result.merged,1);
+  assert.equal(result.issues,1);
+  assert.equal(result.groups.opened.count,1);
+  assert.equal(result.groups.closed.count,2);
+});
